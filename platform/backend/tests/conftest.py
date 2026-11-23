@@ -16,6 +16,7 @@ os.environ["PLATFORM_SCRAPE_HOST_INTERVAL_SECONDS"] = "0"
 os.environ["PLATFORM_SCRAPE_BROWSER_ENABLED"] = "false"
 # Tests drive the scheduler by calling tick() themselves.
 os.environ["PLATFORM_WORKFLOW_SCHEDULER_ENABLED"] = "false"
+os.environ["PLATFORM_REPORTS_DIR"] = str(_TMP / "reports")
 
 import pytest  # noqa: E402
 
