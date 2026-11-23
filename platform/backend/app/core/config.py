@@ -82,6 +82,14 @@ class Settings(BaseSettings):
     scrape_feed_mb: int = 10
     scrape_feed_pages: int = 50
 
+    # Workflow engine (scheduled refreshes). The scheduler thread checks for
+    # due workflows every `workflow_tick_seconds`; schedule times are read in
+    # `workflow_timezone`. Turn the scheduler off where another process runs it.
+    workflow_scheduler_enabled: bool = True
+    workflow_tick_seconds: int = 60
+    workflow_timezone: str = "Asia/Kolkata"
+    reports_dir: Path = EXPORTS_DIR / "reports"
+
     model_config = {
         "env_prefix": "PLATFORM_",
         "env_file": BACKEND_DIR / ".env",

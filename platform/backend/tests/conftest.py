@@ -14,6 +14,8 @@ os.environ["PLATFORM_SCRAPE_DIR"] = str(_TMP / "staging")
 os.environ["PLATFORM_SCRAPE_HOST_INTERVAL_SECONDS"] = "0"
 # Browser tests opt in (the `browser_ok` fixture); the rest stay plain HTTP.
 os.environ["PLATFORM_SCRAPE_BROWSER_ENABLED"] = "false"
+# Tests drive the scheduler by calling tick() themselves.
+os.environ["PLATFORM_WORKFLOW_SCHEDULER_ENABLED"] = "false"
 
 import pytest  # noqa: E402
 

@@ -5,12 +5,16 @@ from app.models.kpi import KpiRequest
 from app.models.scrape import ScrapeFinding, ScrapeScan
 from app.models.source import Source
 from app.models.web_warehouse import WebClean, WebMaster, WebRaw, WebTable
+from app.models.workflow import (MetricSnapshot, Notification, Workflow, WorkflowRun,
+                                 WorkflowStep)
 
 __all__ = [
     "Dataset",
     "Profile",
     "Job",
     "KpiRequest",
+    "MetricSnapshot",
+    "Notification",
     "ScrapeFinding",
     "ScrapeScan",
     "Source",
@@ -18,6 +22,9 @@ __all__ = [
     "WebMaster",
     "WebRaw",
     "WebTable",
+    "Workflow",
+    "WorkflowRun",
+    "WorkflowStep",
     "dataset_table_name",
     "new_id",
     "utcnow",
