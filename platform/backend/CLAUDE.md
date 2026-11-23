@@ -100,6 +100,20 @@ There are three KPI surfaces, all deterministic at execution time:
 - **Browser setup:** `pip install -r requirements.txt` brings Playwright; the server also needs Chromium: `.venv/bin/python -m playwright install --with-deps chromium` (about 300–400 MB of disk, 0.5–1 GB of memory while a browser Search runs). Without it, Searches still work and report `browser_unavailable`. Set `PLATFORM_SCRAPE_BROWSER_SANDBOX=false` only where Chromium's sandbox can't start (e.g. running as root in Docker); `PLATFORM_SCRAPE_BROWSER_ENABLED=false` turns browser mode off. Browser tests are marked `browser` and skip when Chromium can't launch.
 - **Merge and Dashboard:** `POST /datasets/merge` with `web_tables` (`merging/web_join.py`) joins HMIS and Website rows on district + year (shared `year` column) and Census on district. Website columns are `web_<table name>_<indicator>`; `kpi/aggregation.py` counts them once per district per year, and `/kpi/aggregate` adds their source itself. Merge refuses past 1,400 `dashboard_master` columns. The 28 fixed cards stay Census + HMIS. Base spec: `docs/superpowers/specs/2026-11-03-website-tab-design.md`.
 
+### Workflows (`modules/workflows/`)
+Scheduled flows that run by themselves. Spec: `docs/superpowers/specs/2026-11-23-etl-agent-design.md`.
+- **Engine vs types:** the engine (`workflows/*.py`) stores workflows, runs and per-step records, schedules them, keeps KPI history (`metric_snapshots`), compares runs, builds PDFs and writes notifications. It must not import from `workflows/etl/` or name ETL concepts. A type registers a config model plus its steps (`registry.register`). `etl_refresh` (`workflows/etl/`) is the first type: fetch → clean/master → merge → KPIs → checks → report → notify. Monitoring is meant to register as another type.
+- **Runs** use their own `ThreadPoolExecutor(max_workers=1)` in `runner.py`, never the jobs pool. A manual run while one is going is a 409; a scheduled one is recorded `skipped`. Startup marks cut-off runs `interrupted` (`lifecycle.start`), and skips the engine with a warning if its tables are missing (migration not applied yet).
+- **Scheduler:** a daemon thread ticks every `PLATFORM_WORKFLOW_TICK_SECONDS` (60). It claims a due workflow with a conditional UPDATE on `next_run_at` and computes the next slot from now, so downtime gives one catch-up run. Times are IST (`PLATFORM_WORKFLOW_TIMEZONE`). Default slots are spread over 01:00–05:00. `PLATFORM_WORKFLOW_SCHEDULER_ENABLED=false` turns it off; tests do.
+- **Refresh safety:**
+  - HMIS sources re-pull the last N years per year folder, and a year's old rows are deleted only after its new pull succeeded (`etl/hmis_refresh.py`).
+  - A source that failed this run is not rebuilt, so its last good master stays.
+  - The merge runs only when every rebuild succeeded.
+  - `once` sources (Census) are fetched once.
+- **Snapshots** are stored per period (`report_year_hmis` + `period_hmis` after a merge) and never summed across periods. India and state rows are kept for every period. District rows are kept only for the latest `district_periods`. Website values are kept per district and year only.
+- **Partners:** new tables carry nullable `partner_id` (the partners table lives outside this backend), and every endpoint filters with `scope.partner_filter`, where None matches only NULL.
+- Reports go to `PLATFORM_REPORTS_DIR` (default `data/exports/reports/`), named `workflow_<id>_run_<id>.pdf`.
+
 ### Exports
 CSV exports are split by acquisition method into `data/exports/{api,web,file,merged}/`, with filenames `<method>__<connector>__<name>__<id>.csv` (`reports/naming.py`). They are written as UTF-8 with BOM so Excel shows Indian place names correctly.
 

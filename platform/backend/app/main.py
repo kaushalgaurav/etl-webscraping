@@ -10,13 +10,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.db.init_db import init_db
 from app.modules.jobs.service import shutdown as shutdown_jobs
+from app.modules.workflows import lifecycle as workflows
 from app.routes import api_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    workflows.start()
     yield
+    workflows.stop()
     shutdown_jobs()
 
 
