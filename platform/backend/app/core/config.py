@@ -5,7 +5,7 @@ working directory (uvicorn, pytest, scripts).
 """
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -89,6 +89,15 @@ class Settings(BaseSettings):
     workflow_tick_seconds: int = 60
     workflow_timezone: str = "Asia/Kolkata"
     reports_dir: Path = EXPORTS_DIR / "reports"
+
+    # The agent's model: gpt-oss-120b on AWS Bedrock Mantle (Mumbai). The key
+    # is a standard Bedrock API key (starts "ABSK"); never log it.
+    llm_base_url: str = "https://bedrock-mantle.ap-south-1.api.aws/v1"
+    llm_model: str = "openai.gpt-oss-120b"
+    llm_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("PLATFORM_LLM_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"))
+    llm_timeout_seconds: int = 60
 
     model_config = {
         "env_prefix": "PLATFORM_",
