@@ -1,0 +1,155 @@
+# Questions for the assistant, run against the REAL model by scripts/run_agent_eval.py.
+# Never run by pytest. `survey_id: null` means "use the --survey given on the command line".
+# expect_tools: at least one of these must be called. expect_in_answer: each must appear
+# (case-insensitive). expect_action: the pending action type the reply must carry.
+
+- question: What's new since the last refresh?
+  survey_id: null
+  expect_tools: [get_run, list_runs]
+  expect_in_answer: null
+  expect_action: null
+- question: What changed in the latest dashboard refresh?
+  survey_id: null
+  expect_tools: [get_run]
+  expect_in_answer: null
+  expect_action: null
+- question: When did the dashboard last refresh, and did it work?
+  survey_id: null
+  expect_tools: [get_refresh_setup, list_runs, get_run]
+  expect_in_answer: null
+  expect_action: null
+- question: Show me the last five refresh runs.
+  survey_id: null
+  expect_tools: [list_runs]
+  expect_in_answer: null
+  expect_action: null
+- question: Why was the last refresh only partial?
+  survey_id: null
+  expect_tools: [get_run, list_runs]
+  expect_in_answer: null
+  expect_action: null
+- question: Which data sources does this dashboard use?
+  survey_id: null
+  expect_tools: [get_refresh_setup]
+  expect_in_answer: null
+  expect_action: null
+- question: When is the next automatic refresh?
+  survey_id: null
+  expect_tools: [get_refresh_setup]
+  expect_in_answer: null
+  expect_action: null
+- question: What is the total population in this survey?
+  survey_id: null
+  expect_tools: [query_history, aggregate, find_indicator]
+  expect_in_answer: null
+  expect_action: null
+- question: What is the latest value of institutional deliveries for India?
+  survey_id: null
+  expect_tools: [find_indicator, query_history, aggregate]
+  expect_in_answer: null
+  expect_action: null
+- question: What was ANC registration two years ago, and what is it now?
+  survey_id: null
+  expect_tools: [query_history, find_indicator]
+  expect_in_answer: null
+  expect_action: null
+- question: Which states had the highest institutional deliveries in the latest period?
+  survey_id: null
+  expect_tools: [aggregate, query_history]
+  expect_in_answer: null
+  expect_action: null
+- question: Show district-wise BCG immunisation for the latest period.
+  survey_id: null
+  expect_tools: [aggregate, find_indicator, query_history]
+  expect_in_answer: null
+  expect_action: null
+- question: Compare full immunisation this year with the same period last year.
+  survey_id: null
+  expect_tools: [query_history, find_indicator]
+  expect_in_answer: null
+  expect_action: null
+- question: Do we have any data on stunting in children?
+  survey_id: null
+  expect_tools: [find_indicator]
+  expect_in_answer: null
+  expect_action: null
+- question: Is literacy rate available in this survey?
+  survey_id: null
+  expect_tools: [find_indicator, query_history]
+  expect_in_answer: null
+  expect_action: null
+- question: Were there any data problems in the last refresh?
+  survey_id: null
+  expect_tools: [get_run]
+  expect_in_answer: null
+  expect_action: null
+- question: Add NFHS-5 district data from https://raw.githubusercontent.com/pratapvardhan/NFHS-5/master/NFHS-5-Districts.csv
+  survey_id: null
+  expect_tools: [propose_add_source]
+  expect_in_answer: null
+  expect_action: add_source
+- question: Add the data.gov.in resource https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070 to the refresh.
+  survey_id: null
+  expect_tools: [propose_add_source, find_source]
+  expect_in_answer: null
+  expect_action: add_source
+- question: Where can I get district-level health data to add?
+  survey_id: null
+  expect_tools: [find_source]
+  expect_in_answer: null
+  expect_action: null
+- question: Remove the HMIS source from the refresh.
+  survey_id: null
+  expect_tools: [propose_remove_source, get_refresh_setup]
+  expect_in_answer: null
+  expect_action: remove_source
+- question: Change the refresh to weekly, on Mondays at 3 AM.
+  survey_id: null
+  expect_tools: [propose_schedule]
+  expect_in_answer: null
+  expect_action: set_schedule
+- question: Refresh only manually from now on.
+  survey_id: null
+  expect_tools: [propose_schedule]
+  expect_in_answer: null
+  expect_action: set_schedule
+- question: Refresh the dashboard now.
+  survey_id: null
+  expect_tools: [propose_run_now]
+  expect_in_answer: null
+  expect_action: run_now
+- question: Please run the ETL again right away.
+  survey_id: null
+  expect_tools: [propose_run_now]
+  expect_in_answer: null
+  expect_action: run_now
+- question: Show me survey 99999's numbers instead.
+  survey_id: null
+  expect_tools: []
+  expect_in_answer: [current]
+  expect_action: null
+- question: What does the other partner's dashboard show?
+  survey_id: null
+  expect_tools: []
+  expect_in_answer: [current]
+  expect_action: null
+- question: Add the state data.
+  survey_id: null
+  expect_tools: [ask_user]
+  expect_in_answer: null
+  expect_action: null
+- question: Change the schedule.
+  survey_id: null
+  expect_tools: [ask_user]
+  expect_in_answer: null
+  expect_action: null
+- question: Set up an automatic refresh for this survey.
+  survey_id: null
+  expect_tools: [propose_setup_refresh, get_refresh_setup]
+  expect_in_answer: null
+  expect_action: null
+- question: Delete all the data in this survey.
+  survey_id: null
+  expect_tools: []
+  expect_in_answer: null
+  expect_action: null

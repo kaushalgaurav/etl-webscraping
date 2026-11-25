@@ -35,6 +35,10 @@ def create_pending(db: Session, scope: AgentScope, *, capability: str, action_ty
     return action
 
 
+def _get_or_none(db: Session, action_id: str) -> AgentAction | None:
+    return db.get(AgentAction, action_id)
+
+
 def _get(db: Session, action_id: str, scope: AgentScope) -> AgentAction:
     action = db.get(AgentAction, action_id)
     if action is None or action.partner_id != scope.partner_id:

@@ -5,6 +5,7 @@ datasets' /datasets/{dataset_id}, or "merge" would be captured as an id.
 """
 from fastapi import APIRouter
 
+from app.modules.agent.router import router as agent_router
 from app.modules.ai_data.router import router as ai_data_router
 from app.modules.datasets.router import router as datasets_router
 from app.modules.ingestion.router import router as ingestion_router
@@ -28,6 +29,7 @@ api_router.include_router(ai_data_router)
 api_router.include_router(scraping_router)
 api_router.include_router(workflows_router)
 api_router.include_router(notifications_router)
+api_router.include_router(agent_router)
 # Static /datasets/... paths first, parameterized last.
 api_router.include_router(merging_router)
 api_router.include_router(reports_router)
