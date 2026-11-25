@@ -24,7 +24,8 @@ from app.modules.workflows.context import RunContext, StepResult
 from app.modules.workflows.etl import fetch
 from app.modules.workflows.etl.diff import build_diff
 from app.modules.workflows.etl.metrics import compute_metric_rows
-from app.modules.workflows.etl.report import build_sections, summary_text
+from app.modules.workflows.etl.narrative import model_summary
+from app.modules.workflows.etl.report import build_sections, headline_facts, summary_text
 from app.modules.workflows.registry import Step
 from app.modules.workflows.report_pdf import build_pdf
 
@@ -164,7 +165,10 @@ def report(ctx: RunContext) -> StepResult:
         return StepResult("skipped", result={"reason": "report turned off"})
     diff = _diff(ctx)
     frame = snapshots.load_run_frame(ctx.db, ctx.run.id)
-    sections = build_sections(ctx, diff, frame)
+    model_text = None
+    if ctx.status_so_far() != "failed":
+        model_text = model_summary({"diff": diff, "headlines": headline_facts(ctx, diff, frame)})
+    sections = build_sections(ctx, diff, frame, model_text=model_text)
     pdf = build_pdf(f"Dashboard refresh: {ctx.workflow.name}",
                     f"Survey {ctx.config.survey_id} · run {ctx.run.id}", sections)
     folder = settings.reports_dir
@@ -173,7 +177,8 @@ def report(ctx: RunContext) -> StepResult:
     path.write_bytes(pdf)
     ctx.run.report_path = str(path)
     ctx.db.commit()
-    return StepResult("succeeded", result={"path": str(path), "bytes": len(pdf)})
+    return StepResult("succeeded", result={"path": str(path), "bytes": len(pdf),
+                                           "model_summary": model_text is not None})
 
 
 def notify(ctx: RunContext) -> StepResult:

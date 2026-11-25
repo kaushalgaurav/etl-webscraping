@@ -98,6 +98,8 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("PLATFORM_LLM_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"))
     llm_timeout_seconds: int = 60
+    # Let the model write the report's summary paragraph (checked by the number guard).
+    llm_report_summary: bool = True
 
     model_config = {
         "env_prefix": "PLATFORM_",

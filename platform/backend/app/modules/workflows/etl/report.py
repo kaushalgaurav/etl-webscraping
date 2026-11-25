@@ -180,12 +180,27 @@ def _value(frame: pd.DataFrame, key: str, period: str | None, level="india", gro
     return None if _is_missing(value) else float(value)
 
 
-def _headlines(ctx, diff, frame, previous_frame):
+def _chosen(ctx, diff, frame):
+    """(latest period, its India KPI rows, the ones with a value, the headline ones)."""
     latest = diff.get("latest_period")
     india = _india(frame)
     current = india[india["period"] == latest] if latest is not None else india.iloc[0:0]
     available = current[current["value"].notna()].sort_values("metric_key")
-    chosen = available.head(ctx.config.report.headline_count)
+    return latest, current, available, available.head(ctx.config.report.headline_count)
+
+
+def headline_facts(ctx: RunContext, diff: dict, frame: pd.DataFrame) -> list[dict]:
+    """The headline KPIs as plain facts, for the model-written summary."""
+    latest, _, _, chosen = _chosen(ctx, diff, frame)
+    before = _previous_period(frame, latest)
+    return [{"metric_key": r["metric_key"], "metric_name": r["metric_name"],
+             "value": float(r["value"]), "unit": r["unit"], "period": latest,
+             "previous_period_value": _value(frame, r["metric_key"], before)}
+            for r in chosen.to_dict(orient="records")]
+
+
+def _headlines(ctx, diff, frame, previous_frame):
+    latest, current, available, chosen = _chosen(ctx, diff, frame)
     before = _previous_period(frame, latest)
     rows = [[r["metric_name"], fmt(r["value"], r["unit"]),
              _change(_value(previous_frame, r["metric_key"], latest), r["value"], r["unit"]),
@@ -253,13 +268,16 @@ def _sources_section(ctx: RunContext) -> ReportSection:
         ReportTable(["Source", "Address", "Last fetched", "Last status"], rows)])
 
 
-def build_sections(ctx: RunContext, diff: dict, frame: pd.DataFrame) -> list[ReportSection]:
+def build_sections(ctx: RunContext, diff: dict, frame: pd.DataFrame,
+                   model_text: str | None = None) -> list[ReportSection]:
+    """The report's sections; `model_text` (already number-checked) leads the Summary."""
     head = [_survey_section(ctx), _whats_new(ctx, diff)]
     if ctx.status_so_far() == "failed":
         return head + [_issues(ctx, diff)]
     previous_frame = (snapshots.load_run_frame(ctx.db, ctx.previous_run.id)
                       if ctx.previous_run is not None else pd.DataFrame(columns=snapshots.FIELDS))
     headlines, keys, latest, before = _headlines(ctx, diff, frame, previous_frame)
-    return head + [ReportSection("Summary", [summary_text(diff)]), headlines,
+    summary = ([model_text] if model_text else []) + [summary_text(diff)]
+    return head + [ReportSection("Summary", summary), headlines,
                    _movers(ctx, frame, keys, latest, before), _issues(ctx, diff),
                    _sources_section(ctx)]

@@ -182,3 +182,25 @@ def test_once_source_skipped_on_second_run(db, fake_services):
     assert fake_services["fetch"] == ["census", "hmis", "hmis"]
     assert second.summary["first_run"] is False
     assert "census" in second.summary["sources"]["skipped"]
+
+
+def test_report_step_asks_model_with_diff_and_headlines(db, fake_services, monkeypatch):
+    seen = []
+
+    def fake_summary(facts):
+        seen.append(facts)
+        return "The refresh added data."
+
+    monkeypatch.setattr(steps, "model_summary", fake_summary)
+    run, by = _run(db, _workflow(db, 1408))
+    assert by["report"].status == "succeeded" and len(seen) == 1
+    assert seen[0]["diff"]["first_run"] is True
+    assert {h["metric_key"] for h in seen[0]["headlines"]} >= {"KPI-01"}
+    assert by["report"].result["model_summary"] is True
+
+
+def test_failed_run_report_does_not_ask_model(db, fake_services, monkeypatch):
+    monkeypatch.setattr(steps, "model_summary", lambda facts: pytest.fail("model asked"))
+    fake_services["merge_error"] = "refused"
+    run, by = _run(db, _workflow(db, 1409))
+    assert run.status == "failed" and by["report"].status == "succeeded"
