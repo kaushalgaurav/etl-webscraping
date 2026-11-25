@@ -127,9 +127,10 @@ class EtlConfig(BaseModel):
                              "would erase the first.")
         if self.merge.connectors is not None:
             warehouses &= set(self.merge.connectors)
-        has_web = any(s.kind == "web" for s in self.sources)
-        if len(warehouses) + (1 if has_web else 0) < 2:
-            have = sorted(warehouses) + (["website"] if has_web else [])
+        # Each website source is its own source: two dashboard links make a survey.
+        web = sum(1 for s in self.sources if s.kind == "web")
+        if len(warehouses) + web < 2:
+            have = sorted(warehouses) + (["website"] * web)
             raise ValueError(
                 "A dashboard needs at least two sources to merge (e.g. Census + HMIS, or "
                 f"HMIS + a website table). This survey has: {', '.join(have) or 'none'}.")

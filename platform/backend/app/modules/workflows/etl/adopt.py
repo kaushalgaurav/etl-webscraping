@@ -53,6 +53,34 @@ def _fetch_source(request: dict, taken: set[str]) -> FetchSource:
                        refresh=refresh)
 
 
+def _web_sources(db: Session, survey_id: int, taken: set[str]) -> list[tuple[WebSource, object]]:
+    """One source per page and kind: live feeds refresh every run, tables found
+    on a page or in a file once. (source, when last saved)."""
+    groups: dict[tuple[str, str], list[WebTable]] = {}
+    for table in (db.query(WebTable).filter(WebTable.survey_id == survey_id)
+                  .order_by(WebTable.id).all()):
+        groups.setdefault((table.page_url, table.kind or "table"), []).append(table)
+    out = []
+    for (page_url, kind), tables in groups.items():
+        host = urlparse(page_url).hostname or page_url
+        live = kind == "feed"
+        source = WebSource(
+            key=_unique_key(f"web-{_slug(host)}{'-live' if live else ''}", taken),
+            label=f"{host} (live)" if live else host, page_url=page_url,
+            refresh="every_run" if live else "once",
+            tables=[WebTableMapping(
+                locator=t.source_locator or {}, name=t.name, place_column=t.place_column,
+                state_name=t.state_name, state_column=t.state_column, year=t.year,
+                year_column=t.year_column, indicator_column=t.indicator_column,
+                columns=t.kept_columns) for t in tables])
+        out.append((source, max(t.updated_at or t.created_at for t in tables)))
+    return out
+
+
+def web_sources(db: Session, survey_id: int, taken: set[str]) -> list[WebSource]:
+    return [source for source, _ in _web_sources(db, survey_id, taken)]
+
+
 def _when(job: Job):
     return job.finished_at or job.created_at
 
@@ -94,22 +122,8 @@ def draft_from_history(db: Session, survey_id: int) -> tuple[EtlConfig, dict]:
         sources.append(source)
         state[source.key] = {"last_fetched_at": _when(job).isoformat(), "last_status": "fetched"}
 
-    pages: dict[str, list[WebTable]] = {}
-    for table in (db.query(WebTable).filter(WebTable.survey_id == survey_id)
-                  .order_by(WebTable.id).all()):
-        pages.setdefault(table.page_url, []).append(table)
-    for page_url, tables in pages.items():
-        host = urlparse(page_url).hostname or page_url
-        source = WebSource(
-            key=_unique_key(f"web-{_slug(host)}", taken), label=host, page_url=page_url,
-            refresh="once",
-            tables=[WebTableMapping(
-                locator=t.source_locator or {}, name=t.name, place_column=t.place_column,
-                state_name=t.state_name, state_column=t.state_column, year=t.year,
-                year_column=t.year_column, indicator_column=t.indicator_column,
-                columns=t.kept_columns) for t in tables])
+    for source, latest in _web_sources(db, survey_id, taken):
         sources.append(source)
-        latest = max(t.updated_at or t.created_at for t in tables)
         state[source.key] = {"last_fetched_at": latest.isoformat(), "last_status": "fetched"}
 
     if not sources:
