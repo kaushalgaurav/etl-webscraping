@@ -162,3 +162,90 @@ def test_tool_results_truncated(db):
     handle_message(db, SCOPE, "q", client=fake)
     tool_msg = next(m for m in fake.calls[1] if m["role"] == "tool")
     assert len(tool_msg["content"]) <= 6000
+
+
+def test_ask_user_text_is_number_checked(db):
+    fields = [{"field": "period", "label": "Which period?"}]
+    fake = FakeLlm([LlmReply(content="Patna had about 4,20,000 deliveries; which period?",
+                             tool_calls=[ToolCall("q", "ask_user", {"fields": fields},
+                                                  json.dumps({"fields": fields}))])])
+    reply = handle_message(db, SCOPE, "deliveries in Patna?", client=fake)
+    assert reply.needs_input == fields
+    assert "4,20,000" not in reply.text
+
+
+def test_only_tool_results_and_user_words_are_facts(db):
+    """An unchecked number in an earlier assistant message (or the summary) must
+    not make the same number acceptable later."""
+    first = FakeLlm([LlmReply(content="I will look that up.",
+                              tool_calls=[ToolCall("c1", "get_kpi", {"kpi": "x"}, '{"kpi": "x"}')]),
+                     LlmReply(content="It is 88.46.")])
+    reply = handle_message(db, SCOPE, "coverage?", client=first)
+    from app.models import AgentConversation
+    convo = db.get(AgentConversation, reply.conversation_id)
+    convo.summary = "Earlier the assistant said coverage was 97.3%."
+    db.commit()
+    scope = AgentScope(partner_id=3, user_id="u1", survey_id=7, conversation_id=convo.id)
+    later = FakeLlm([LlmReply(content="Coverage is 97.3%."), LlmReply(content="Still 97.3%.")])
+    text = handle_message(db, scope, "and now?", client=later).text
+    assert text.startswith("Here is what the data shows:")
+
+
+def test_numbers_from_earlier_tool_results_still_count(db):
+    first = FakeLlm([call("get_kpi", {"kpi": "x"}), LlmReply(content="It is 88.46.")])
+    reply = handle_message(db, SCOPE, "coverage?", client=first)
+    scope = AgentScope(partner_id=3, user_id="u1", survey_id=7,
+                       conversation_id=reply.conversation_id)
+    later = FakeLlm([LlmReply(content="As I said, 88.46.")])
+    assert handle_message(db, scope, "repeat?", client=later).text == "As I said, 88.46."
+
+
+def test_fallback_table_shows_aggregate_values():
+    from app.modules.agent.loop import _table
+    result = {"summary": "sum of inst_del_hmis by state, 2024-2025 UpToMarch",
+              "period": "2024-2025 UpToMarch",
+              "overall": {"inst_del_hmis": {"value": 70.0, "numerator": 70.0, "denominator": None,
+                                            "reporting": 3, "note": None}},
+              "groups": [{"state": "Bihar", "kpis": {"inst_del_hmis": {"value": 60.0}}},
+                         {"state": "Jharkhand", "kpis": {"inst_del_hmis": {"value": 10.0}}}],
+              "groups_total": 2}
+    text = _table(result)
+    assert "70.0" in text and "60.0" in text and "Bihar" in text and "10.0" in text
+
+
+def test_fallback_table_shows_runs_and_history():
+    from app.modules.agent.loop import _table
+    runs = {"summary": "Last 2 runs", "runs": [
+        {"id": "r1", "date": "2026-11-24", "status": "succeeded", "summary": "ok"},
+        {"id": "r2", "date": "2026-11-25", "status": "partial", "summary": "HMIS failed"}]}
+    text = _table(runs)
+    assert "r1" in text and "partial" in text and "| id |" in text
+
+
+def test_slow_model_hits_the_turn_deadline(db, monkeypatch):
+    import time
+    from app.core.config import settings
+    from app.llm.client import LlmUnavailable
+    monkeypatch.setattr(settings, "llm_chat_turn_seconds", 0.3)
+
+    def slow(messages):
+        time.sleep(0.4)
+        return call("get_kpi", {"kpi": "x"}, id=f"s{len(messages)}")
+
+    fake = FakeLlm([slow, LlmReply(content="too late")])
+    with pytest.raises(LlmUnavailable):
+        handle_message(db, SCOPE, "q", client=fake)
+    assert len(fake.calls) == 1
+
+
+def test_model_that_never_stops_calling_tools_is_cut_off(db):
+    fake = FakeLlm([call("get_kpi", {"kpi": "x"}, id=f"c{i}") for i in range(30)])
+    reply = handle_message(db, SCOPE, "everything", client=fake)
+    assert len(fake.calls) <= 10
+    assert reply.text  # an answer, not a hang
+
+
+def test_each_model_call_gets_the_remaining_time(db):
+    fake = FakeLlm([LlmReply(content="Hi.")])
+    handle_message(db, SCOPE, "hello", client=fake)
+    assert 0 < fake.timeouts[0] <= 45

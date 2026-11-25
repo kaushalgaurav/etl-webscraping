@@ -81,14 +81,17 @@ class LlmClient:
         except Exception:  # noqa: BLE001 — logging a call must never break it
             log.warning("recording an LLM call failed", exc_info=True)
 
-    def _post(self, body: dict) -> requests.Response:
+    def _post(self, body: dict, timeout: float) -> requests.Response:
         return self.session.post(f"{self.base_url}/chat/completions", json=body,
-                                 timeout=self.timeout,
+                                 timeout=timeout,
                                  headers={"Authorization": f"Bearer {self.api_key}",
                                           "Content-Type": "application/json"})
 
     def chat(self, messages: list[dict], *, tools: list[dict] | None = None,
-             reasoning: Reasoning = "low", purpose: str, max_tokens: int = 4000) -> LlmReply:
+             reasoning: Reasoning = "low", purpose: str, max_tokens: int = 4000,
+             timeout: float | None = None) -> LlmReply:
+        """`timeout` is the whole call's budget (both attempts); default `self.timeout`."""
+        budget = min(timeout, self.timeout) if timeout else self.timeout
         if not self.api_key:
             raise LlmUnavailable("No model API key is configured (PLATFORM_LLM_API_KEY).")
         body = {"model": self.model, "messages": messages, "reasoning_effort": reasoning,
@@ -98,14 +101,20 @@ class LlmClient:
         started = time.monotonic()
         response, error = None, None
         for attempt in range(2):
+            left = budget - (time.monotonic() - started)
+            if left <= 0.5:
+                error = error or "out of time"
+                break
             try:
-                response = self._post(body)
+                response = self._post(body, left)
                 error = None
             except requests.RequestException as exc:
                 response, error = None, f"{type(exc).__name__}: {exc}"
             retryable = error is not None or response.status_code in self.RETRY_STATUSES
             if not retryable or attempt == 1:
                 break
+            if time.monotonic() - started + self.retry_wait >= budget:
+                break  # no time for a retry
             time.sleep(self.retry_wait)
         latency = int((time.monotonic() - started) * 1000)
         if error is not None or response.status_code != 200:
@@ -136,10 +145,13 @@ class FakeLlm(LlmClient):
         self.replies = list(replies)
         self.calls: list[list[dict]] = []
         self.tools_seen: list[list[dict] | None] = []
+        self.timeouts: list[float | None] = []
 
-    def chat(self, messages, *, tools=None, reasoning="low", purpose, max_tokens=4000):
+    def chat(self, messages, *, tools=None, reasoning="low", purpose, max_tokens=4000,
+             timeout=None):
         self.calls.append([dict(m) for m in messages])
         self.tools_seen.append(tools)
+        self.timeouts.append(timeout)
         assert self.replies, "FakeLlm ran out of scripted replies"
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
@@ -161,6 +173,25 @@ def record_call(purpose: str, model: str, input_tokens: int, output_tokens: int,
             db.close()
     except Exception:  # noqa: BLE001
         log.warning("could not record an LLM call", exc_info=True)
+
+
+class DeadlineClient:
+    """Wraps a client so every call fits in what is left of one overall budget
+    (one chat turn); past the deadline a call fails as unavailable."""
+
+    def __init__(self, inner: LlmClient, seconds: float):
+        self.inner = inner
+        self.deadline = time.monotonic() + seconds
+
+    def remaining(self) -> float:
+        return self.deadline - time.monotonic()
+
+    def chat(self, messages, **kwargs) -> LlmReply:
+        left = self.remaining()
+        if left <= 0.05:
+            raise LlmUnavailable("The model is taking too long right now.")
+        kwargs["timeout"] = min(kwargs.get("timeout") or left, left)
+        return self.inner.chat(messages, **kwargs)
 
 
 _client: LlmClient | None = None

@@ -121,3 +121,15 @@ def test_conversation_of_other_user_404(db, fake):
 def test_index_endpoint(db):
     response = client.post("/agent/index", params={"user_id": "admin"})
     assert response.status_code == 200 and response.json()["indexed"] > 200
+
+
+def test_history_hides_text_sent_with_tool_calls(db, fake):
+    _workflow(db, 2307)
+    fake(LlmReply(content="Population is 99,99,999 I think.",
+                  tool_calls=[ToolCall("c1", "get_refresh_setup", {}, "{}")]),
+         LlmReply(content="This survey has two sources."))
+    reply = client.post("/agent/chat", params={"partner_id": 5, "user_id": "u1"},
+                        json={"survey_id": 2307, "message": "sources?"}).json()
+    convo = client.get(f"/agent/conversations/{reply['conversation_id']}",
+                       params={"partner_id": 5, "user_id": "u1", "survey_id": 2307}).json()
+    assert [m["content"] for m in convo["messages"]] == ["sources?", "This survey has two sources."]

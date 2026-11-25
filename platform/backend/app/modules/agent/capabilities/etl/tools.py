@@ -97,9 +97,8 @@ def query_history(db: Session, scope: AgentScope, args: dict) -> dict:
 
 
 def _survey_columns(db: Session, scope: AgentScope) -> set[str]:
-    hits = get_store(db).search(db, "columns", "", partner_id=scope.partner_id,
-                                survey_id=scope.survey_id, k=5000)
-    return {h.doc.doc_key for h in hits if h.doc.survey_id == scope.survey_id}
+    return get_store(db).keys(db, "columns", partner_id=scope.partner_id,
+                              survey_id=scope.survey_id)
 
 
 def find_indicator(db: Session, scope: AgentScope, args: dict) -> dict:

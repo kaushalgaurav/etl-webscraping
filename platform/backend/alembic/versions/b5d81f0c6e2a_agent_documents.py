@@ -48,9 +48,10 @@ def upgrade() -> None:
             "SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")).first()
         if available:
             op.execute('CREATE EXTENSION IF NOT EXISTS vector')
+            # No approximate (HNSW/IVF) index: it returns a fixed number of rows
+            # before the collection/partner/survey filter, so scoped searches
+            # could come back empty. An exact scan suits a few thousand rows.
             op.execute('ALTER TABLE agent_documents ADD COLUMN embedding vector(384)')
-            op.execute('CREATE INDEX ix_agent_documents_embedding ON agent_documents '
-                       'USING hnsw (embedding vector_cosine_ops)')
 
 
 def downgrade() -> None:

@@ -13,7 +13,8 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.llm import client as llm_client
-from app.llm.client import LlmClient, ToolCall
+from app.core.config import settings
+from app.llm.client import DeadlineClient, LlmClient, ToolCall
 from app.llm.guard import unsupported_numbers
 from app.llm.redact import redact
 from app.modules.agent import conversations, registry
@@ -29,6 +30,8 @@ BASE_RULES = (
     "or removing a source, schedule, running a refresh) are only ever proposed for the user "
     "to approve. If something required is missing, call ask_user.")
 MAX_TOOL_CALLS = 8
+MAX_ROUNDS = MAX_TOOL_CALLS + 2  # model calls per turn, whatever the model does
+CUT_OFF = "I could not finish that in one go. Please ask a narrower question."
 MAX_RESULT_CHARS = 6000
 TABLE_INTRO = "Here is what the data shows:"
 
@@ -81,18 +84,55 @@ def _run_tool(db: Session, scope: AgentScope, tool: Tool | None, call: ToolCall)
         return {"error": "The tool failed."}
 
 
+def _cell(value) -> str:
+    if isinstance(value, dict) and "value" in value:
+        value = value["value"]
+    if isinstance(value, (dict, list)):
+        value = json.dumps(value, default=str, ensure_ascii=False)[:80]
+    return "" if value is None else str(value).replace("|", "/").replace("\n", " ")
+
+
+def _flat(row: dict) -> dict:
+    """One level of nesting opened up: aggregate groups carry {"kpis": {id: {"value": v}}}."""
+    out = {}
+    for key, value in row.items():
+        if isinstance(value, dict) and value and all(isinstance(v, dict) for v in value.values()):
+            out.update({k: v for k, v in value.items()})
+        else:
+            out[key] = value
+    return out
+
+
+def _markdown(rows: list[dict], limit: int = 20) -> list[str]:
+    rows = [_flat(r) for r in rows[:limit]]
+    headers = list(dict.fromkeys(k for r in rows for k in r))
+    return (["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+            + ["| " + " | ".join(_cell(r.get(h)) for h in headers) + " |" for r in rows])
+
+
 def _table(result: dict | None) -> str:
+    """The last read-tool result as Markdown tables: every number in it is a fact."""
     if not result:
         return f"{TABLE_INTRO}\n\n(no data)"
-    rows = result.get("rows") if isinstance(result.get("rows"), list) else None
-    if rows and all(isinstance(r, dict) for r in rows):
-        headers = list(dict.fromkeys(k for r in rows[:20] for k in r))
-        lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
-        lines += ["| " + " | ".join(str(r.get(h, "")) for h in headers) + " |" for r in rows[:20]]
-    else:
-        flat = {k: v for k, v in result.items() if not isinstance(v, (dict, list))}
-        lines = ["| field | value |", "|---|---|"] + [f"| {k} | {v} |" for k, v in flat.items()]
-    return f"{TABLE_INTRO}\n\n" + "\n".join(lines)
+    parts = []
+    scalars = {k: v for k, v in result.items() if not isinstance(v, (dict, list))}
+    if scalars:
+        parts.append("\n".join(["| field | value |", "|---|---|"]
+                               + [f"| {k} | {_cell(v)} |" for k, v in scalars.items()]))
+    for key, value in result.items():
+        if isinstance(value, dict) and value and all(isinstance(v, dict) for v in value.values()):
+            parts.append("\n".join(_markdown([{"name": k, **v} for k, v in value.items()])))
+        elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+            parts.append("\n".join(_markdown(value)))
+    return f"{TABLE_INTRO}\n\n" + "\n\n".join(parts or ["(no data)"])
+
+
+def _facts(results: list, past: list[dict], user_text: str) -> list:
+    """What numbers may come from: tool results (this turn's and earlier ones) and
+    the user's own words. Never assistant text or the running summary — those
+    were written by the model and would let an unchecked number vouch for itself."""
+    earlier = [m.get("content") for m in past if m.get("role") == "tool"]
+    return [results, earlier, user_text]
 
 
 def _call_dicts(calls: list[ToolCall]) -> list[dict]:
@@ -102,7 +142,7 @@ def _call_dicts(calls: list[ToolCall]) -> list[dict]:
 
 def handle_message(db: Session, scope: AgentScope, message: str,
                    client: LlmClient | None = None) -> AgentReply:
-    client = client or llm_client.get_client()
+    client = DeadlineClient(client or llm_client.get_client(), settings.llm_chat_turn_seconds)
     convo = conversations.get_or_create(db, scope)
     scope = dataclasses.replace(scope, conversation_id=convo.id)
     clean = redact(message)
@@ -122,7 +162,12 @@ def handle_message(db: Session, scope: AgentScope, message: str,
     last_read = None
     used = 0
     reply = None
+    rounds = 0
     while True:
+        rounds += 1
+        if rounds > MAX_ROUNDS:
+            reply = None
+            break
         reply = client.chat(messages, tools=openai_tools if used < MAX_TOOL_CALLS else None,
                             reasoning="low", purpose="chat")
         if not reply.tool_calls:
@@ -155,13 +200,17 @@ def handle_message(db: Session, scope: AgentScope, message: str,
             conversations.append(db, convo, "tool", content, tool_name=call.name,
                                  tool_call_id=call.id)
         if asked is not None:
-            text = reply.content.strip() or "I need a bit more information."
+            text = reply.content.strip()
+            if not text or unsupported_numbers(text, _facts(results, past, clean)):
+                text = "I need a bit more information."
             conversations.append(db, convo, "assistant", text)
             return AgentReply(conversation_id=convo.id, text=text, sources=sources,
                               pending_action=pending, needs_input=asked)
 
-    text = reply.content.strip()
-    facts = [results, [m.get("content") for m in past], clean]
+    text = reply.content.strip() if reply is not None else ""
+    if reply is None:  # the model kept asking for tools: show what the tools returned
+        text = _table(last_read) if last_read else CUT_OFF
+    facts = _facts(results, past, clean)
     bad = unsupported_numbers(text, facts)
     if bad:
         retry = messages + [{"role": "assistant", "content": text},

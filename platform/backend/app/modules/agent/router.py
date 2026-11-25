@@ -78,10 +78,14 @@ def get_conversation(conversation_id: str, survey_id: int | None = None,
         convo = get_or_create(db, scope)
     except ConversationNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    messages = (db.query(AgentMessage)
-                .filter(AgentMessage.conversation_id == convo.id,
-                        AgentMessage.role.in_(("user", "assistant")), AgentMessage.content != "")
-                .order_by(AgentMessage.created_at, AgentMessage.id).all())
+    # Text the model wrote alongside a tool call never passed the number guard,
+    # so only user messages and final answers are shown.
+    messages = [m for m in (db.query(AgentMessage)
+                            .filter(AgentMessage.conversation_id == convo.id,
+                                    AgentMessage.role.in_(("user", "assistant")),
+                                    AgentMessage.content != "")
+                            .order_by(AgentMessage.created_at, AgentMessage.id).all())
+                if not m.tool_calls]
     return ConversationOut(id=convo.id, survey_id=convo.survey_id,
                            messages=[MessageOut.model_validate(m) for m in messages])
 

@@ -118,3 +118,13 @@ def test_fake_llm_accepts_callables_and_records():
     assert fake.chat([{"role": "user", "content": "a"}], purpose="t").content == "echo 1"
     with pytest.raises(AssertionError):
         fake.chat([], purpose="t")
+
+
+def test_no_retry_when_the_budget_has_no_room(httpserver):
+    httpserver.expect_request("/v1/chat/completions").respond_with_response(
+        Response("busy", status=503))
+    client = LlmClient(base_url=httpserver.url_for("/v1"), model="m", api_key="k", timeout=60,
+                       retry_wait=2.0)
+    with pytest.raises(LlmUnavailable):
+        client.chat([{"role": "user", "content": "q"}], purpose="t", timeout=1.0)
+    assert len(httpserver.log) == 1

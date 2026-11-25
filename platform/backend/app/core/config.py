@@ -98,6 +98,9 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("PLATFORM_LLM_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"))
     llm_timeout_seconds: int = 60
+    # One chat turn (routing, tool rounds, answer) must finish within this, or
+    # the user gets "unavailable" instead of a gateway timeout.
+    llm_chat_turn_seconds: float = 45
     # Let the model write the report's summary paragraph (checked by the number guard).
     llm_report_summary: bool = True
     # Assistant search (RAG). "auto" uses pgvector when the database is Postgres

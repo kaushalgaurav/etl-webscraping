@@ -224,6 +224,7 @@ def test_sample_fetch_writes_nothing(db, monkeypatch):
     monkeypatch.setattr(ingestion_service, "ingest_from_url",
                         lambda url, connector_override=None: IngestResult(frame, "csv_excel", url))
     monkeypatch.setattr(hmis_reports, "plan_chunks", lambda path: [("a", "p1"), ("b", "p2")])
+    monkeypatch.setattr(sample, "check_public_url", lambda url: None)  # no DNS in tests
     chunk = hmis_reports.Chunk(label="a", path="p1", dataframe=frame, files=1)
     monkeypatch.setattr(hmis_reports, "iter_chunks",
                         lambda path, **kw: (seen.setdefault("hmis", kw), iter([chunk]))[1])
@@ -317,3 +318,43 @@ def test_find_indicator_maps_catalogue_hit_to_survey_column(db, monkeypatch):
     found = tool("find_indicator").handler(db, scope(2103), {"text": "institutional deliveries"})
     top = found["matches"][0]
     assert top["column"] == "inst_del_hmis" and top["in_this_survey"] is True
+
+
+@pytest.mark.parametrize("url", ["http://169.254.169.254/latest/meta-data/iam/",
+                                 "http://127.0.0.1:8000/workflows", "http://10.0.0.5/x.csv",
+                                 "file:///etc/passwd"])
+def test_sample_refuses_private_and_non_http_addresses(db, monkeypatch, url):
+    from app.modules.ingestion import service as ingestion_service
+    from app.modules.workflows.etl.config import FetchSource
+    monkeypatch.setattr(ingestion_service, "ingest_from_url",
+                        lambda *a, **k: pytest.fail("fetched a private address"))
+    source = FetchSource(key="x", label="x", refresh="once",
+                         request={"survey_id": 2401, "type": "api", "url": url})
+    with pytest.raises(ValueError, match="(?i)address|http"):
+        sample.sample_fetch(db, 2401, source)
+
+
+def test_propose_add_source_private_url_creates_no_action(db, monkeypatch):
+    from app.modules.ingestion import service as ingestion_service
+    monkeypatch.setattr(ingestion_service, "ingest_from_url",
+                        lambda *a, **k: pytest.fail("fetched a private address"))
+    make_workflow(db, 2402)
+    before = db.query(AgentAction).count()
+    with pytest.raises(ToolError):
+        tool("propose_add_source").handler(db, scope(2402), {
+            "request": {"type": "api", "url": "http://169.254.169.254/latest/meta-data/"}})
+    assert db.query(AgentAction).count() == before
+
+
+def test_web_source_sample_does_not_scan_inside_the_request(db, monkeypatch):
+    from app.modules.scraping import scan as scan_module, service as scraping_service
+    from app.modules.workflows.etl.config import WebSource
+    monkeypatch.setattr(scraping_service, "create_scan",
+                        lambda *a, **k: pytest.fail("scanned inside the chat request"))
+    monkeypatch.setattr(scan_module, "run_scan", lambda *a, **k: pytest.fail("scanned"))
+    source = WebSource(key="w", label="NFHS", page_url="https://example.org/nfhs",
+                       tables=[{"locator": {"kind": "table", "index": 0}, "name": "nfhs5"}])
+    monkeypatch.setattr(sample, "check_public_url", lambda url: None)  # no DNS in tests
+    out = sample.sample_fetch(db, 2403, source)
+    assert out["rows"] == 0 and out["preview"] == []
+    assert "first refresh" in out["warnings"][0]

@@ -1,8 +1,8 @@
 """Try a source on a small sample before it is added, writing nothing to the warehouse.
 
 Census: one state. HMIS: the first folder, one file. CSV / API / web page
-table: the connector's own read. Website: a scan (it stays in the scan
-staging area and expires as usual).
+table: the connector's own read, public addresses only. Website: no live scan
+(see `_web`).
 """
 import pandas as pd
 from sqlalchemy.orm import Session
@@ -14,6 +14,31 @@ from app.modules.ingestion.service import FETCH_TYPE_CONNECTORS
 from app.modules.workflows.etl.config import FetchSource, WebSource, connector_for
 
 PREVIEW_ROWS = 20
+PUBLIC_ONLY = ("Only public web addresses can be added as a source; this one is a private, "
+               "local or non-http address.")
+
+
+def check_public_url(url: str) -> None:
+    """Refuse non-http(s) URLs and hosts that resolve to private, loopback or
+    cloud-metadata addresses — the same address guard the Website tab uses.
+
+    The sample runs while a change is only being proposed, and its rows go back
+    to the model and the user, so without this a chat message could read
+    internal services. (The generic connectors resolve again when fetching; a
+    DNS-rebinding host could still differ — those connectors have no guard.)
+    """
+    from urllib.parse import urlsplit
+
+    from app.modules.scraping import safety
+    try:
+        safety.check_url(url)
+        parts = urlsplit(url)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        safety.resolve_checked(parts.hostname, port, safety.is_public_address)
+    except OSError as exc:
+        raise ValueError(f"Could not find the address {parts.hostname}.") from exc
+    except (safety.ScrapeBlocked, ValueError) as exc:
+        raise ValueError(PUBLIC_ONLY) from exc
 DEFAULT_CENSUS_STATE = 10  # Bihar
 
 
@@ -24,21 +49,13 @@ def _result(df: pd.DataFrame | None, warnings: list[str] | None = None) -> dict:
 
 
 def _web(db: Session, source: WebSource) -> dict:
-    from app.models import ScrapeFinding
-    from app.modules.scraping import scan as scan_module, service as scraping_service
-    scan = scraping_service.create_scan(db, source.page_url, include_files=True,
-                                        render=source.render)
-    scan_module.run_scan(db, scan.key)
-    findings = db.query(ScrapeFinding).filter(ScrapeFinding.scan_id == scan.id).all()
-    wanted = [m.locator for m in source.tables]
-    matched = [f for f in findings if (f.locator or {}) in wanted]
-    missing = [m.name for m in source.tables if m.locator not in [f.locator for f in matched]]
-    if not matched:
-        raise ValueError("None of the chosen tables were found on the page.")
-    first = matched[0]
-    return {"rows": int(first.rows or 0), "columns": first.column_names or [],
-            "preview": (first.preview or [])[:PREVIEW_ROWS],
-            "warnings": [f"Table '{name}' was not found on the page." for name in missing]}
+    """No live scan here: a scan can take minutes (and a browser), far too long
+    for a chat request. The tables were chosen from a Website-tab scan already;
+    the first refresh reads the page and reports any table it can't find."""
+    check_public_url(source.page_url)
+    return {"rows": 0, "columns": [], "preview": [], "warnings": [
+        f"The page is read on the first refresh; {len(source.tables)} table(s) chosen: "
+        + ", ".join(m.name for m in source.tables) + "."]}
 
 
 def sample_fetch(db: Session, survey_id: int, source: FetchSource | WebSource) -> dict:
@@ -61,6 +78,7 @@ def sample_fetch(db: Session, survey_id: int, source: FetchSource | WebSource) -
                                               file_pattern=request.get("file_pattern")):
             return _result(chunk.dataframe)
         return _result(None, ["The first HMIS folder had no readable reports."])
+    check_public_url(request["url"])
     override = None if request["type"] == "api" else FETCH_TYPE_CONNECTORS.get(request["type"])
     result = ingestion_service.ingest_from_url(request["url"], connector_override=override)
     return _result(result.dataframe, result.warnings)

@@ -84,3 +84,19 @@ def test_runner_listener_called_and_errors_swallowed(db, monkeypatch):
     db.expire_all()
     assert seen == ["succeeded"]
     assert db.get(WorkflowRun, run.id).status == "succeeded"
+
+
+def test_keys_lists_a_surveys_documents_without_searching(db):
+    store = KeywordStore()
+    store.upsert(db, [Doc("t_keys", f"col_{i}", f"column {i}", {}, 3, 7) for i in range(60)]
+                 + [Doc("t_keys", "other", "x", {}, 3, 8), Doc("t_keys", "shared", "x", {})])
+    assert store.keys(db, "t_keys", partner_id=3, survey_id=7) == {f"col_{i}" for i in range(60)}
+
+
+def test_survey_columns_do_not_use_similarity_search(db, monkeypatch):
+    from app.modules.agent.capabilities.etl import tools
+    from app.modules.agent.scope import AgentScope
+    store = KeywordStore()
+    store.upsert(db, [Doc("columns", f"c{i}_hmis", f"c {i}", {}, 3, 2501) for i in range(50)])
+    monkeypatch.setattr(KeywordStore, "search", lambda *a, **k: pytest.fail("searched"))
+    assert len(tools._survey_columns(db, AgentScope(3, "u", 2501))) == 50

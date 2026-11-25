@@ -46,6 +46,8 @@ class VectorStore(Protocol):
     def delete(self, db: Session, collection: str, *, partner_id=None, survey_id=None) -> int: ...
     def search(self, db: Session, collection: str, query: str, *, partner_id: int | None,
                survey_id: int | None, k: int = 8) -> list[Hit]: ...
+    def keys(self, db: Session, collection: str, *, partner_id: int | None,
+             survey_id: int | None) -> set[str]: ...
 
 
 def _same(column, value):
@@ -99,6 +101,14 @@ class KeywordStore:
         db.commit()
         return removed
 
+    def keys(self, db: Session, collection: str, *, partner_id: int | None,
+             survey_id: int | None) -> set[str]:
+        """Every doc key in exactly this partner/survey scope (a plain query, no ranking)."""
+        return {k for (k,) in db.query(AgentDocument.doc_key)
+                .filter(AgentDocument.collection == collection,
+                        _same(AgentDocument.partner_id, partner_id),
+                        _same(AgentDocument.survey_id, survey_id))}
+
     def _candidates(self, db, collection, partner_id, survey_id):
         return (db.query(AgentDocument)
                 .filter(AgentDocument.collection == collection,
@@ -133,6 +143,10 @@ class PgVectorStore(KeywordStore):
 
     def search(self, db: Session, collection: str, query: str, *, partner_id: int | None,
                survey_id: int | None, k: int = 8) -> list[Hit]:
+        # An exact scan on purpose (the migration builds no approximate index):
+        # an HNSW scan returns ~40 rows before the collection/scope filter, so a
+        # survey's rows could be missed entirely. These tables hold thousands of
+        # rows, which an exact scan handles easily.
         vector = str(embedding.embed([query], is_query=True)[0])
         scope = ("(partner_id IS NULL OR partner_id = :p)" if partner_id is not None
                  else "partner_id IS NULL")

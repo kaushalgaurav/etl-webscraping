@@ -53,3 +53,24 @@ def test_flipped_sign_caught():
 
 def test_small_invented_number_not_matched_through_crore_rounding():
     assert unsupported_numbers("rose 9.7%", {"value": 106.2, "prev": 100.0}) == ["9.7%"]
+
+
+def test_small_percentages_are_checked():
+    assert unsupported_numbers("Coverage rose by 8%", {"change_pct": 2.1}) == ["8%"]
+    assert unsupported_numbers("Coverage rose by 2.1%", {"change_pct": 2.1}) == []
+    assert unsupported_numbers("3 KPIs rose", {}) == []
+
+
+def test_lakh_crore_rounding_only_when_written_that_way():
+    assert unsupported_numbers("100,000 births", {"births": 149_999}) == ["100,000"]
+    assert unsupported_numbers("1 lakh births", {"births": 149_999}) == ["1 lakh"]
+    assert unsupported_numbers("1.5 lakh births", {"births": 149_999}) == []
+    assert unsupported_numbers("2 crore people", {"people": 24_999_999}) == ["2 crore"]
+    assert unsupported_numbers("2.5 crore people", {"people": 24_999_999}) == []
+
+
+def test_numbers_in_year_range_checked_unless_used_as_a_year():
+    assert unsupported_numbers("2050 deliveries were reported", {"value": 12}) == ["2050"]
+    assert unsupported_numbers("In 2023 there were 12", {"value": 12}) == []
+    assert unsupported_numbers("refreshed on 16 Nov 2026", {}) == []
+    assert unsupported_numbers("since 2019, 12 more", {"value": 12}) == []
