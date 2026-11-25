@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import ScrapeFinding, ScrapeScan
 from app.models.common import utcnow
+from app.modules.live_feeds import discover as live_discover
 from app.modules.scraping import blocked, discover_browser, discover_http, feeds, files, scoring, store
 from app.modules.scraping.fetcher import Fetched, Fetcher
 from app.modules.scraping.items import TableItem, TextItem
@@ -133,6 +134,7 @@ class _Run:
         item.df = None  # let the original go as soon as the staged copy exists
         signals = scoring.score(df)
         signals["truncated"] = truncated
+        signals.update(item.extra_signals or {})
         self.tables.append(ScrapeFinding(
             external_id=fid, scan_id=self.scan.id, position=position, kind=item.kind,
             title=item.title, locator=item.locator,
@@ -222,7 +224,7 @@ class _Run:
             self.block("form_gated", page.final_url)
         self.say(f"Found {len(parsed.tables)} table(s) and {len(parsed.file_links)} file link(s)")
         if rendered is not None:
-            self.add_feeds(rendered.feeds)
+            self.add_feeds(rendered.feeds, rendered.calls)
             self.add_downloads(rendered.downloads)
 
         if self.scan.options.get("include_files", True):
@@ -272,7 +274,7 @@ class _Run:
         return dataclasses.replace(page, tables=tables, file_links=links,
                                    text=page.text or plain.text, js_shell=False)
 
-    def add_feeds(self, found: list) -> None:
+    def add_feeds(self, found: list, calls: list | None = None) -> None:
         """Feeds count against the scan's byte total like files, and are read
         one at a time, each released once its tables are staged."""
         if not found:
@@ -291,9 +293,20 @@ class _Run:
                                    byte_budget=budget - self.bytes_used)
             self.bytes_used += result.bytes
             for table in result.tables:
+                live = self._live(table, feed.payload, calls or [])
+                if live:
+                    table.extra_signals = {"live": live}
                 self.stage_table(table, None)
             for exc in result.blocked:
                 self.block_exc(exc)
+
+    def _live(self, table, payload, calls: list) -> dict | None:
+        """What this feed table is as a live source; never fails the Search."""
+        try:
+            return live_discover.describe(table.locator, payload, calls, self.fetcher)
+        except Exception:  # noqa: BLE001
+            log.debug("Live feed detection failed", exc_info=True)
+            return None
 
     def add_downloads(self, downloads: list[Fetched]) -> None:
         budget = settings.scrape_total_mb * MB
