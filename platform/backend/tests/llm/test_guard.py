@@ -49,3 +49,7 @@ def test_sign_of_change_may_be_dropped():
 
 def test_flipped_sign_caught():
     assert unsupported_numbers("it changed -10%", {"change_pct": 10.0}) == ["-10%"]
+
+
+def test_small_invented_number_not_matched_through_crore_rounding():
+    assert unsupported_numbers("rose 9.7%", {"value": 106.2, "prev": 100.0}) == ["9.7%"]

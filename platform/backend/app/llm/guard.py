@@ -65,9 +65,10 @@ def _close(value: float, fact: float) -> bool:
     """`value` is `fact` rounded to 0-2 decimals, as is or reworded in lakh/crore."""
     for scale in (1, 1e5, 1e7):
         for digits in (0, 1, 2):
-            if abs(round(fact / scale, digits) * scale - value) < 1e-6 * scale:
+            shown = round(fact / scale, digits) * scale
+            if shown and abs(shown - value) <= 1e-9 * max(1.0, value):
                 return True
-    return False
+    return value == 0 and fact == 0
 
 
 def _supported(value: float, facts: list[float]) -> bool:
