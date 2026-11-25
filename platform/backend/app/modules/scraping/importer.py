@@ -23,8 +23,14 @@ from sqlalchemy.orm import Session
 from app.constants import district_crosswalk
 from app.crud import dataset as dataset_crud
 from app.models import Dataset, Profile, ScrapeFinding, ScrapeScan, WebClean, WebMaster, WebRaw, WebTable
+from app.core.config import settings
+from app.models.common import utcnow
 from app.models.web_base import bulk_insert
+from app.modules.live_feeds import replay as live_replay, snapshot as live_snapshot
+from app.modules.live_feeds.replay import FetchAll
+from app.modules.live_feeds.template import FeedTemplate
 from app.modules.scraping import feeds, store
+from app.modules.scraping.fetcher import Deadline, Fetcher
 from app.modules.scraping.service import (
     TABLE_KINDS,
     ScanConflict,
@@ -78,7 +84,21 @@ def value_columns(finding: ScrapeFinding, item: dict) -> list[str]:
     return [c for c in kept if c not in own]
 
 
+def live_info(finding: ScrapeFinding) -> dict | None:
+    """The detection a feed finding got during the Search, when it is confident
+    enough to save with no column choices (a place level was found)."""
+    live = (finding.signals or {}).get("live") if finding.kind == "feed" else None
+    return live if live and live.get("level") else None
+
+
+def feed_fetcher() -> Fetcher:
+    """The Fetcher a feed Save replays the state loop with (tests swap it)."""
+    return Fetcher(deadline=Deadline(settings.scrape_scan_seconds))
+
+
 def _check_item(finding: ScrapeFinding, item: dict) -> None:
+    if live_info(finding):
+        return  # place, state and time come from the feed itself
     if bool(item.get("year")) == bool(item.get("year_column")):
         raise ScanRequestError(YEAR_MESSAGE)
     if item.get("year") and item["year"] not in financial_years():
@@ -189,8 +209,64 @@ def _raw_rows(df: pd.DataFrame, table: WebTable, survey_id: int, values: list[st
     return rows
 
 
+def _save_feed(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
+               survey_id: int, live: dict) -> dict:
+    """A live feed: one web_tables row per survey + feed, a dated snapshot per Save.
+    The default view comes from the Search; the state loop is replayed now."""
+    name = ((item.get("name") or "").strip() or live.get("name")
+            or default_name(scan, finding))[:MAX_NAME]
+    page_url = scan.final_url or scan.url
+    detected = live.get("indicators") or {}
+    wanted = item.get("indicators") or {f: {"name": f, "kind": k} for f, k in detected.items()}
+    meta = {f: {"name": (m.get("name") or f).strip() or f, "kind": m.get("kind") or detected.get(f)}
+            for f, m in wanted.items() if f in detected and m.get("keep", True)}
+
+    table = _same_table(db, survey_id, page_url, finding.locator, None)
+    replaced = table is not None
+    if table is None:
+        table = WebTable(survey_id=survey_id, page_url=page_url,
+                         source_locator=finding.locator or {}, year=None)
+        db.add(table)
+    table.name = name
+    table.finding_id = finding.id
+    table.kind = "feed"
+    table.template = live["template"]
+    table.level = live["level"]
+    table.place_column = live.get("place_field")
+    table.indicator_meta = meta
+    table.status = "saved"
+    table.match_summary = None
+    db.flush()
+
+    template = FeedTemplate(**live["template"])
+    fetched = FetchAll(default=store.read_table(scan.key, finding.storage_path).to_dict("records"))
+    if template.state_param and template.replay == "http":
+        loop = live_replay.fetch_all(template, feed_fetcher(), default=False)
+        fetched.by_state, fetched.failed = loop.by_state, loop.failed
+    snap = live_snapshot.write(db, table, fetched, utcnow(), default_path="$")
+
+    card = db.get(Dataset, table.dataset_id) if table.dataset_id else None
+    if card is None:
+        card = dataset_crud.create_dataset_shell(
+            db, name=name, stage="raw", connector=CONNECTOR_FOR_KIND[finding.kind],
+            source_ref=_source_ref(scan, finding), table_name=web_schema.RAW, survey_id=survey_id)
+        table.dataset_id = card.id
+    card.row_count = (card.row_count or 0) + snap.values
+    card.column_count = len(meta)
+    card.notes = (f"Live feed from {page_url}; latest snapshot {snap.rows} places, "
+                  f"{len(snap.states_failed)} state(s) not read")
+    finding.imported_dataset_id = card.id
+    db.commit()
+    return {"finding_id": finding.key, "web_table_id": table.key, "dataset_id": card.id,
+            "rows": snap.rows, "values": snap.values, "replaced": replaced,
+            "states_failed": snap.states_failed, "dropped": sorted(set(snap.dropped))}
+
+
 def _save_one(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
               survey_id: int) -> dict:
+    live = live_info(finding)
+    if live:
+        return _save_feed(db, scan, finding, item, survey_id, live)
     name = ((item.get("name") or "").strip() or default_name(scan, finding))[:MAX_NAME]
     page_url = scan.final_url or scan.url
     year = item.get("year") or None

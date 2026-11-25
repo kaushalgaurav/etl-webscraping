@@ -83,11 +83,13 @@ def fetch(template: FeedTemplate, fetcher, *, state_code: str | None = None,
     raise ReplayError("the feed could not be read")
 
 
-def fetch_all(template: FeedTemplate, fetcher) -> FetchAll:
-    """The default view, then every state when the feed drills down."""
+def fetch_all(template: FeedTemplate, fetcher, *, default: bool = True) -> FetchAll:
+    """The default view (unless `default=False`), then every state when the feed
+    drills down."""
     out = FetchAll()
     token = None
-    out.default, token = fetch(template, fetcher)
+    if default:
+        out.default, token = fetch(template, fetcher)
     if template.state_param:
         for code, _name in template.state_param.values:
             try:
