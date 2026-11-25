@@ -111,3 +111,22 @@ def test_unconfident_feed_still_needs_year(db, tmp_path, monkeypatch, fetcher):
     scan, finding = feed_finding(db, tmp_path, monkeypatch, live=False)
     with pytest.raises(ScanRequestError):
         importer.claim_for_import(db, scan.key, [{"finding_id": finding.key}])
+
+
+def test_search_results_never_send_the_template(db, tmp_path, monkeypatch, fetcher):
+    from app.modules.scraping import service
+    scan, finding = feed_finding(db, tmp_path, monkeypatch)
+    got = service.scan_results(db, scan.key) if hasattr(service, "scan_results") else None
+    if got is None:
+        from fastapi.testclient import TestClient
+        from app.main import app
+        got = TestClient(app).get(f"/scrape/scans/{scan.key}").json()
+    live = next(t for t in got["tables"] if t["finding_id"] == finding.key)["signals"]["live"]
+    assert "template" not in live and live["replay"] == "http" and live["level"] == "state"
+
+
+def test_import_item_accepts_indicators():
+    from app.modules.scraping.schemas import ImportItem
+    item = ImportItem(finding_id="x", indicators={"value": {"name": "ABHA", "kind": "count",
+                                                            "keep": True}})
+    assert item.model_dump()["indicators"]["value"]["name"] == "ABHA"
