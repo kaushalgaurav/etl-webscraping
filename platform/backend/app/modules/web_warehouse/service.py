@@ -14,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 
 import pandas as pd
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.constants import district_crosswalk
@@ -149,7 +149,14 @@ def _clean_feed_table(db: Session, table: WebTable) -> int:
     state and moment; cleaning matches the place at its level (states by name,
     districts within their state) and parses the value. The Clean pop-up's
     operations don't apply (there is no table shape to tidy)."""
-    raws = db.query(WebRaw).filter(WebRaw.web_table_id == table.id).order_by(WebRaw.id).all()
+    # Snapshots only ever get added, so only rows newer than the last cleaned one
+    # are read: each refresh costs one snapshot, not the whole history.
+    done = (db.query(func.max(WebClean.raw_id))
+            .filter(WebClean.web_table_id == table.id).scalar())
+    q = db.query(WebRaw).filter(WebRaw.web_table_id == table.id)
+    if done is not None:
+        q = q.filter(WebRaw.id > done)
+    raws = q.order_by(WebRaw.id).all()
     out: list[dict] = []
     places: dict[str, bool] = {}
     for r in raws:
@@ -171,9 +178,12 @@ def _clean_feed_table(db: Session, table: WebTable) -> int:
                     **geo, "matched": hit is not None, "year": r.year_text,
                     "indicator": r.column_name, "value": parse_number(r.value_text),
                     "level": r.level, "as_of": r.as_of})
-    db.query(WebClean).filter(WebClean.web_table_id == table.id).delete(synchronize_session=False)
-    bulk_insert(db.connection(), WebClean, out)
+    if out:
+        bulk_insert(db.connection(), WebClean, out)
     table.status = "cleaned"
+    if not out and table.match_summary:  # nothing new: keep the last summary
+        db.commit()
+        return 0
     table.match_summary = {
         "matched": sum(places.values()), "total": len(places),
         "unmatched": [name for name, ok in places.items() if not ok][:LIST_LIMIT],
@@ -265,10 +275,20 @@ def build_clean(db: Session, operations: list[str] | None = None, survey_id: int
 def _feed_master_rows(db: Session, table: WebTable) -> list[dict]:
     """Per place (state or district) + financial year + indicator, the latest
     snapshot within that year."""
+    usable = (WebClean.web_table_id == table.id, WebClean.matched.is_(True),
+              WebClean.year.is_not(None), WebClean.value.is_not(None))
+    uid, sid = func.coalesce(WebClean.unique_id, -1), func.coalesce(WebClean.state_id, -1)
+    newest = (select(WebClean.level.label("level"), uid.label("uid"), sid.label("sid"),
+                     WebClean.year.label("year"), WebClean.indicator.label("indicator"),
+                     func.max(WebClean.as_of).label("as_of"))
+              .where(*usable)
+              .group_by(WebClean.level, uid, sid, WebClean.year, WebClean.indicator).subquery())
     rows = (db.query(WebClean)
-            .filter(WebClean.web_table_id == table.id, WebClean.matched.is_(True),
-                    WebClean.year.is_not(None), WebClean.value.is_not(None))
-            .order_by(WebClean.as_of, WebClean.id).all())
+            .join(newest, and_(WebClean.level == newest.c.level, uid == newest.c.uid,
+                               sid == newest.c.sid, WebClean.year == newest.c.year,
+                               WebClean.indicator == newest.c.indicator,
+                               WebClean.as_of == newest.c.as_of))
+            .filter(*usable).order_by(WebClean.id).all())
     latest: dict[tuple, dict] = {}
     for c in rows:
         place_key = f"s:{c.state_id}" if c.level == "state" else f"d:{c.unique_id}"

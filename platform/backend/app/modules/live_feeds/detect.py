@@ -83,7 +83,11 @@ def _text_fields(records: list[dict]) -> list[str]:
                                    and parse_number(r.get(k)) is None for r in records)]
 
 
-def read_rows(payload, path: str, *, state_id: int | None) -> FeedRows:
+def read_rows(payload, path: str, *, state_id: int | None,
+              force: str | None = None) -> FeedRows:
+    """`force="district"`: the reply is known to list one state's districts (the
+    drill-down was verified), so its matched districts are kept however many of
+    its places are districts formed after 2011."""
     records = records_at(payload, path)
     out = FeedRows()
     if not records:
@@ -94,14 +98,16 @@ def read_rows(payload, path: str, *, state_id: int | None) -> FeedRows:
         if not texts:
             continue
         states = match_states(texts)
-        candidates = [(len(states) / len(texts), name, "state", states)]
+        candidates = [] if force == "district" else [(len(states) / len(texts), name, "state", states)]
         if state_id is not None:
             districts = match_districts(texts, state_id)
-            candidates.append((len(districts) / len(texts), name, "district", districts))
+            # A forced district reply still has to look like districts, not a state list.
+            if force != "district" or len(districts) > len(states):
+                candidates.append((len(districts) / len(texts), name, "district", districts))
         for cand in candidates:
             if best is None or cand[0] > best[0]:
                 best = cand
-    if best is None or best[0] < THRESHOLD:
+    if best is None or best[0] < (THRESHOLD if force is None else 1e-9):
         return out
     _, place, level, matches = best
     out.place_field, out.level = place, level

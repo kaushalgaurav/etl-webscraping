@@ -68,7 +68,7 @@ def write(db: Session, table: WebTable, fetched: FetchAll, as_of: datetime, *,
     if fetched.default is not None:
         add(detect.read_rows(fetched.default, default_path or template_path, state_id=None), None)
     for code, payload in fetched.by_state.items():
-        feed_rows = detect.read_rows(payload, template_path, state_id=int(code))
+        feed_rows = detect.read_rows(payload, template_path, state_id=int(code), force="district")
         if feed_rows.level == "district":
             add(feed_rows, code)
             result.states_ok.append(code)

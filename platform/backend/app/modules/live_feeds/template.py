@@ -6,7 +6,7 @@ is used only in memory to find which earlier reply carried it; templates store
 where the token comes from, never the token.
 """
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 
@@ -20,15 +20,24 @@ _DROP_PREFIXES = ("x-amz-", "x-forwarded-", "x-real-ip", "x-client-ip")
 
 def safe_headers(headers: dict) -> dict[str, str]:
     """The request headers a template may keep: content type, accept, origin,
-    referer, the site's own `x-*` headers, and `authorization` masked."""
+    referer, and `authorization` masked. A site's own `x-*` headers can carry keys,
+    tokens or per-request ids, so their values are never stored."""
     out: dict[str, str] = {}
     for name, value in (headers or {}).items():
         key = name.lower()
         if key == "authorization":
             out[key] = ("Bearer " if str(value).startswith("Bearer ") else "") + TOKEN_MARK
-        elif key in _KEEP or (key.startswith("x-") and not key.startswith(_DROP_PREFIXES)):
+        elif key in _KEEP:
             out[key] = value
     return out
+
+
+def secret_headers(headers: dict) -> dict[str, str]:
+    """Real values of headers that may carry a token (authorization, x-*), kept in
+    memory during a Search only, to find which earlier reply issued them."""
+    return {name.lower(): value for name, value in (headers or {}).items()
+            if name.lower() == "authorization"
+            or (name.lower().startswith("x-") and not name.lower().startswith(_DROP_PREFIXES))}
 
 
 @dataclass
@@ -41,6 +50,7 @@ class RecordedCall:
     headers: dict          # already safe_headers()
     text_head: str         # first 4 KB of the reply, for finding a token
     real_auth: str | None  # the real authorization value, in memory only
+    secrets: dict = field(default_factory=dict)  # secret_headers(), in memory only
 
 
 class TokenStep(BaseModel):
@@ -102,7 +112,8 @@ def _json_path(data, value: str, path: str = "$") -> str | None:
     return None
 
 
-def _token_step(calls: list[RecordedCall], upto: int, auth: str) -> TokenStep | None:
+def _token_step(calls: list[RecordedCall], upto: int, auth: str,
+                header: str = "authorization") -> TokenStep | None:
     prefix = "Bearer " if auth.startswith("Bearer ") else ""
     value = auth[len(prefix):]
     if not value or value in ("null", "undefined"):
@@ -120,7 +131,7 @@ def _token_step(calls: list[RecordedCall], upto: int, auth: str) -> TokenStep | 
             if where is None:
                 continue
         return TokenStep(url=call.url, method=call.method, body=call.body,
-                         headers=call.headers, where=where, prefix=prefix)
+                         headers=call.headers, where=where, header=header, prefix=prefix)
     return None
 
 
@@ -133,13 +144,17 @@ def learn(locator: dict, calls: list[RecordedCall]) -> FeedTemplate:
     template = FeedTemplate(url=locator["feed_url"], method=method, body=body,
                             headers={k: v for k, v in headers.items() if k != "authorization"},
                             path=locator.get("path") or "$")
-    if "authorization" not in headers:
-        return template
-    # The successful call for this feed holds the real token (in memory only).
+    # The successful call for this feed holds the real values (in memory only).
     index = next((i for i, c in enumerate(calls)
                   if c.url == template.url and c.method == method and c.body == body
-                  and c.status == 200 and c.real_auth), None)
-    step = _token_step(calls, index, calls[index].real_auth) if index is not None else None
-    if step is None:
+                  and c.status == 200), None)
+    secrets = dict(calls[index].secrets) if index is not None else {}
+    if index is not None and calls[index].real_auth:
+        secrets.setdefault("authorization", calls[index].real_auth)
+    for name in sorted(secrets, key=lambda n: n != "authorization"):
+        step = _token_step(calls, index, secrets[name], header=name)
+        if step is not None:
+            return template.model_copy(update={"token": step})
+    if "authorization" in headers:  # needs a token we can't get again directly
         return template.model_copy(update={"replay": "browser"})
-    return template.model_copy(update={"token": step})
+    return template

@@ -52,4 +52,5 @@ def describe(locator: dict, payload, calls: list[RecordedCall], fetcher) -> dict
     return {"template": template.model_dump(mode="json"), "level": rows.level,
             "place_field": rows.place_field, "indicators": rows.indicators, "drill": drill,
             "rows": len(rows.rows), "dropped": rows.dropped, "name": name,
+            "sample": [{"place": r["place_text"], "values": r["values"]} for r in rows.rows[:3]],
             "summary": summary(name, rows.level, len(rows.rows), drill)}

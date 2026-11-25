@@ -71,10 +71,13 @@ def load(db: Session, survey_id: int) -> pd.DataFrame:
 
 
 def kpi_values(db: Session, survey_id: int, kpis: list[dict], group_by: list[str],
-               year: str | None) -> dict:
-    """The sources' own state figures for KPIs whose columns live only in
-    dashboard_state. Grouped by state, or an India total (counts only); never at
-    district level."""
+               year: str | None, district_columns: set[str] | None = None) -> dict:
+    """The sources' own state figures for KPIs on dashboard_state columns: grouped
+    by state, or an India total (counts only). A drill-down feed's column also has
+    district values in dashboard_master; grouped by district those are used (the
+    KPI is left to the explorer), never a state figure."""
+    district_columns = district_columns or set()
+    by_state_or_overall = not group_by or group_by[0] == "state"
     frame = load(db, survey_id)
     kinds = column_kinds(db, survey_id)
     out = {}
@@ -82,6 +85,8 @@ def kpi_values(db: Session, survey_id: int, kpis: list[dict], group_by: list[str
         column = k["numerator"]
         if frame.empty or column not in frame.columns or k.get("denominator"):
             continue
+        if column in district_columns and not by_state_or_overall:
+            continue  # district figures exist: the explorer answers this one
         rows = frame[frame[column].notna()]
         chosen = year if year in set(rows["year"]) else (max(rows["year"]) if len(rows) else None)
         rows = rows[rows["year"] == chosen]

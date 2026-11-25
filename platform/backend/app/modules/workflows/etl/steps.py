@@ -82,6 +82,10 @@ def rebuild_layers(ctx: RunContext) -> StepResult:
     fetched = {o["connector"] for o in outcomes
                if o["status"] in ("fetched", "needs_review") and o["connector"]}
     failed = {o["connector"] for o in outcomes if o["status"] == "failed" and o["connector"]}
+    # Website sources are rebuilt table by table, so one failing link keeps its own
+    # last good rows while a healthy link's new snapshot is still rebuilt.
+    if "web" in fetched:
+        failed.discard("web")
     todo = [c for c in REBUILD_ORDER if c in fetched - failed]
     rebuilt, errors = [], []
     for connector in todo:
@@ -132,6 +136,10 @@ def merge(ctx: RunContext) -> StepResult:
 
 
 def compute_metrics(ctx: RunContext) -> StepResult:
+    if not dashboard_has_rows(ctx.db, ctx.config.survey_id):
+        return StepResult("skipped", result={
+            "reason": "no district dashboard rows (state-level sources only; their values "
+                      "are in dashboard_state)"})
     df = survey.load_dashboard(ctx.db, ctx.config.survey_id)
     rows = compute_metric_rows(df, ctx.config.kpis)
     written = snapshots.write_snapshots(ctx.db, ctx.run, rows)

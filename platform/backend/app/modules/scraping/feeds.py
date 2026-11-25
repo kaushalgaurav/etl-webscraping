@@ -9,6 +9,7 @@ stops when a page comes back empty or repeats the previous one, on any
 error, or at the page limit.
 """
 import json
+import re
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -37,13 +38,45 @@ class FeedResult:
     bytes: int = 0  # downloaded for further pages (the first page came with the feed)
 
 
+VOLATILE_KEYS = re.compile(
+    r"^(_|_t|t|ts|time|timestamp|nonce|rand|random|cache|cb|cachebuster|"
+    r"request_?id|correlation_?id|trace_?id)$", re.I)
+
+
+def _steady_url(url: str) -> str:
+    parts = urlsplit(url or "")
+    query = sorted((k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                   if not VOLATILE_KEYS.match(k))
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def _steady_body(body: str | None) -> str | None:
+    try:
+        data = json.loads(body) if body else None
+    except ValueError:
+        return body
+    if isinstance(data, dict):
+        return json.dumps({k: v for k, v in data.items() if not VOLATILE_KEYS.match(k)},
+                          sort_keys=True)
+    return body
+
+
 def locator_matches(saved: dict | None, found: dict | None) -> bool:
-    """Same table? Feed locators gained a `request` (method, body, headers) on
-    2026-11-25; a table saved before then matches the same feed found now."""
+    """Same table? A feed is the same feed when its address (minus cache-busting
+    parameters), records path, method and body (minus timestamps and request ids)
+    agree; headers never count. A feed table saved before requests were recorded
+    (2026-11-25) matches on address and path."""
     saved, found = dict(saved or {}), dict(found or {})
-    if found.get("source") == "feed" and "request" not in saved:
-        found.pop("request", None)
-    return saved == found
+    if saved.get("source") != "feed" or found.get("source") != "feed":
+        return saved == found
+    if (_steady_url(saved.get("feed_url")), saved.get("path")) != \
+            (_steady_url(found.get("feed_url")), found.get("path")):
+        return False
+    a, b = saved.get("request"), found.get("request")
+    if a is None or b is None:
+        return True
+    return ((a.get("method") or "GET").upper(), _steady_body(a.get("body"))) == \
+        ((b.get("method") or "GET").upper(), _steady_body(b.get("body")))
 
 
 def paging_param(url: str) -> tuple[str, str] | None:

@@ -42,7 +42,7 @@ def test_safe_headers_masks_token_and_drops_cookies():
                         "Authorization": f"Bearer {JWT}", "X-Api-Key": "k",
                         "X-Amz-Cf-Id": "z", "User-Agent": "u", "Origin": "https://a.gov.in"})
     assert got == {"content-type": "application/json", "authorization": "Bearer <token>",
-                   "x-api-key": "k", "origin": "https://a.gov.in"}
+                   "origin": "https://a.gov.in"}
 
 
 def _nha_calls():

@@ -85,8 +85,17 @@ def refresh_web_source(db: Session, survey_id: int, source: WebSource,
             db.commit()
     outcome.warnings += failed
     if rescan:
-        return _rescan_page(db, survey_id, source, rescan, progress, outcome,
-                            had_success=bool(fed))
+        frozen = [t.name for t in (_feed_table(db, survey_id, m) for m in rescan)
+                  if t is not None and (t.template or {}).get("state_param")]
+        outcome = _rescan_page(db, survey_id, source, rescan, progress, outcome,
+                               had_success=bool(fed))
+        if frozen:
+            outcome.warnings += [f"'{name}': district figures can't be refreshed while the feed "
+                                 "is read through the browser; they keep their last values"
+                                 for name in frozen]
+            if outcome.status == "fetched":
+                outcome.status = "needs_review"
+        return outcome
     if failed and not fed:
         outcome.status = "failed"
         outcome.error = "; ".join(failed)

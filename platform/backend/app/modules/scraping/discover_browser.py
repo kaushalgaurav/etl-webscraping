@@ -37,7 +37,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from app.core.config import settings
-from app.modules.live_feeds.template import RecordedCall, safe_headers
+from app.modules.live_feeds.template import RecordedCall, safe_headers, secret_headers
 from app.modules.scraping.browser_proxy import FilteringProxy
 from app.modules.scraping.fetcher import Deadline, Fetched
 from app.modules.scraping.files import FILE_EXTS
@@ -348,7 +348,8 @@ def _record_calls(responses) -> list[RecordedCall]:
         calls.append(RecordedCall(
             url=response.url, method=request.method, body=request.post_data,
             status=response.status, headers=safe_headers(headers), text_head=head,
-            real_auth=next((v for k, v in headers.items() if k.lower() == "authorization"), None)))
+            real_auth=next((v for k, v in headers.items() if k.lower() == "authorization"), None),
+            secrets=secret_headers(headers)))
     return calls
 
 
