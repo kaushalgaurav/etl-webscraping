@@ -1,0 +1,355 @@
+"""The ETL capability's tools: read the survey's refresh and history; propose changes.
+
+Every handler gets the survey and partner from the request scope; the model
+only chooses what to look at within it.
+"""
+from urllib.parse import urlparse
+
+from pydantic import ValidationError
+from sqlalchemy.orm import Session
+
+from app.models import WorkflowRun, WorkflowStep
+from app.modules.agent import actions
+from app.modules.agent.capabilities.etl import sample
+from app.modules.agent.capabilities.etl.common import based_on, find_workflow, require_workflow
+from app.modules.agent.capability import Tool, ToolError
+from app.modules.agent.rag.store import get_store
+from app.modules.agent.scope import AgentScope
+from app.modules.kpi import explorer
+from app.modules.kpi.service import KpiAggregateRequest, aggregate_for_survey
+from app.modules.merging import survey
+from app.modules.workflows import snapshots
+from app.modules.workflows.etl.adopt import NothingToAdopt, _fetch_source, draft_from_history
+from app.modules.workflows.etl.config import EtlConfig, WebSource, WebTableMapping
+from app.modules.workflows.etl.metrics import YEAR_COLUMNS, PERIOD_COLUMNS, period_slices
+from app.modules.workflows.etl.report import summary_text
+from app.modules.workflows.schemas import Schedule
+
+CAPABILITY_NAME = "etl"
+
+
+def _error_text(exc: ValidationError) -> str:
+    return "; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors())
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if value else None
+
+
+# ---------------------------------------------------------------- read tools
+
+def get_refresh_setup(db: Session, scope: AgentScope, args: dict) -> dict:
+    wf = require_workflow(db, scope)
+    state = wf.source_state or {}
+    last = (db.query(WorkflowRun).filter(WorkflowRun.workflow_id == wf.id)
+            .order_by(WorkflowRun.created_at.desc()).first())
+    return {"summary": f"Refresh setup of survey {scope.survey_id}",
+            "name": wf.name, "enabled": wf.enabled, "version": wf.version,
+            "sources": [{"key": s["key"], "label": s["label"], "kind": s.get("kind", "fetch"),
+                         "refresh": s.get("refresh"),
+                         "last_status": (state.get(s["key"]) or {}).get("last_status"),
+                         "last_fetched_at": (state.get(s["key"]) or {}).get("last_fetched_at")}
+                        for s in wf.config.get("sources", [])],
+            "schedule": wf.schedule, "next_run_at": _iso(wf.next_run_at),
+            "last_run": last and {"id": last.id, "status": last.status,
+                                  "finished_at": _iso(last.finished_at)}}
+
+
+def list_runs(db: Session, scope: AgentScope, args: dict) -> dict:
+    wf = require_workflow(db, scope)
+    limit = max(1, min(int(args.get("limit") or 10), 20))
+    runs = (db.query(WorkflowRun).filter(WorkflowRun.workflow_id == wf.id)
+            .order_by(WorkflowRun.created_at.desc()).limit(limit).all())
+    return {"summary": f"Last {len(runs)} refresh run(s)", "runs": [
+        {"id": r.id, "date": _iso(r.finished_at or r.created_at), "status": r.status,
+         "trigger": r.trigger,
+         "summary": summary_text(r.summary) if r.summary else (r.error or r.status)}
+        for r in runs]}
+
+
+def get_run(db: Session, scope: AgentScope, args: dict) -> dict:
+    wf = require_workflow(db, scope)
+    run_id = args.get("run_id") or "latest"
+    q = db.query(WorkflowRun).filter(WorkflowRun.workflow_id == wf.id)
+    run = (q.order_by(WorkflowRun.created_at.desc()).first() if run_id == "latest"
+           else q.filter(WorkflowRun.id == run_id).first())
+    if run is None:
+        raise ToolError("No run with that id for this survey.")
+    steps = (db.query(WorkflowStep).filter(WorkflowStep.run_id == run.id)
+             .order_by(WorkflowStep.position).all())
+    return {"summary": f"Refresh run {run.id} ({run.status})", "id": run.id,
+            "status": run.status, "trigger": run.trigger, "error": run.error,
+            "started_at": _iso(run.started_at), "finished_at": _iso(run.finished_at),
+            "steps": [{"name": s.name, "status": s.status, "error": s.error,
+                       "warnings": s.warnings} for s in steps],
+            "diff": run.summary, "report_available": bool(run.report_path)}
+
+
+def query_history(db: Session, scope: AgentScope, args: dict) -> dict:
+    wf = require_workflow(db, scope)
+    rows = snapshots.query(db, wf.id, metric_key=args.get("metric_key"),
+                           group_level=args.get("group_level"), group_key=args.get("group_key"),
+                           period=args.get("period"), run_id=args.get("run_id"), limit=200)
+    for row in rows:
+        row.pop("flags", None)
+    return {"summary": f"History of {args.get('metric_key')} ({args.get('group_level')})",
+            "rows": rows}
+
+
+def _survey_columns(db: Session, scope: AgentScope) -> set[str]:
+    hits = get_store(db).search(db, "columns", "", partner_id=scope.partner_id,
+                                survey_id=scope.survey_id, k=5000)
+    return {h.doc.doc_key for h in hits if h.doc.survey_id == scope.survey_id}
+
+
+def find_indicator(db: Session, scope: AgentScope, args: dict) -> dict:
+    query = str(args.get("text") or "")
+    store = get_store(db)
+    columns = _survey_columns(db, scope)
+    wf = find_workflow(db, scope)
+    snapped = {r["metric_key"] for r in snapshots.query(db, wf.id, limit=5000)} if wf else set()
+    hits = (store.search(db, "indicators", query, partner_id=scope.partner_id,
+                         survey_id=scope.survey_id, k=5)
+            + store.search(db, "columns", query, partner_id=scope.partner_id,
+                           survey_id=scope.survey_id, k=5))
+    hits.sort(key=lambda h: h.score, reverse=True)
+    out = []
+    for hit in hits[:5]:
+        meta = hit.doc.metadata or {}
+        key = hit.doc.doc_key
+        if hit.doc.collection == "columns":
+            here, column = True, key
+        elif meta.get("kind") == "hmis":
+            column = f"{meta.get('variable')}_hmis"
+            here = column in columns
+        else:
+            column, here = None, key in snapped or key.removeprefix("template:") in snapped
+        out.append({"key": key, "text": hit.doc.text, "column": column,
+                    "kind": meta.get("kind") or hit.doc.collection, "in_this_survey": here})
+    return {"summary": f"Indicators matching '{query}'", "matches": out}
+
+
+def aggregate(db: Session, scope: AgentScope, args: dict) -> dict:
+    column = str(args.get("column") or "")
+    agg = args.get("agg") or "sum"
+    group = args.get("group_by") or "none"
+    if agg not in ("sum", "mean") or group not in ("none", "state", "district"):
+        raise ToolError("agg must be sum or mean; group_by none, state or district.")
+    try:
+        df = survey.load_dashboard(db, scope.survey_id)
+    except survey.SurveyMergeError as exc:
+        raise ToolError(str(exc))
+    if column not in df.columns:
+        raise ToolError(f"Column '{column}' is not in this survey's data; use find_indicator.")
+    slices = period_slices(df)
+    period = args.get("period") or slices[-1][0]
+    year_col = next((c for c in YEAR_COLUMNS if c in df.columns), None)
+    period_col = next((c for c in PERIOD_COLUMNS if c in df.columns), None)
+    time = None
+    if period != "all" and year_col and period_col:
+        if period not in [s[0] for s in slices]:
+            raise ToolError(f"Unknown period '{period}'. Known: {', '.join(s[0] for s in slices)}")
+        year, _, name = period.partition(" ")
+        time = {year_col: year, period_col: name}
+    dims = {"state": {"columns": [c for c in ("state_name_census", "state_name_hmis")
+                                  if c in df.columns] or ["unique_id"]},
+            "district": {"columns": ["unique_id"]}}
+    body = KpiAggregateRequest(
+        survey_id=scope.survey_id,
+        kpis=[{"id": column, "aggregation": agg, "numerator": column}],
+        sources=[{"suffix": "_census", "place_key": ["unique_id"]},
+                 {"suffix": "_hmis", "place_key": ["unique_id"],
+                  "time": [c for c in (year_col, period_col) if c]},
+                 {"suffix": "", "place_key": ["unique_id"]}],
+        dimensions=dims, time=time, group_by=[] if group == "none" else [group],
+        labels={"name": [c for c in ("district_name_census", "district_name_hmis")
+                         if c in df.columns]} if group == "district" else {})
+    try:
+        result = aggregate_for_survey(db, body)
+    except explorer.ExplorerError as exc:
+        raise ToolError(str(exc))
+    groups = result.get("groups") or []
+    return {"summary": f"{agg} of {column}" + (f" by {group}" if group != "none" else "")
+                       + f", {period}",
+            "period": period, "overall": result.get("overall"),
+            "groups": groups[:50], "groups_total": len(groups)}
+
+
+KNOWN_HOSTS = [
+    {"name": "Census of India 2011 (API)", "url": "https://censusindia.gov.in/nada/index.php/api/",
+     "type": "api", "notes": "District-level population and literacy. Fetched once."},
+    {"name": "HMIS Standard Reports", "url": "https://hmis.mohfw.gov.in/", "type": "api",
+     "notes": "Monthly health service data; the latest years are re-pulled each refresh."},
+    {"name": "data.gov.in", "url": "https://data.gov.in/", "type": "api",
+     "notes": "Open government datasets (needs an API key)."},
+    {"name": "Any web page", "url": None, "type": "web",
+     "notes": "A page with tables or linked files; pick the tables and how to file them."},
+]
+
+
+def find_source(db: Session, scope: AgentScope, args: dict) -> dict:
+    query = str(args.get("text") or "")
+    hits = get_store(db).search(db, "sources", query, partner_id=scope.partner_id,
+                                survey_id=scope.survey_id, k=5)
+    return {"summary": f"Sources matching '{query}'",
+            "registered": [{"name": h.doc.doc_key, "text": h.doc.text, **h.doc.metadata}
+                           for h in hits],
+            "known_hosts": KNOWN_HOSTS}
+
+
+# ---------------------------------------------------------------- propose tools
+
+def _pending(db, scope, wf, action_type, payload, summary, preview=None) -> dict:
+    action = actions.create_pending(db, scope, capability=CAPABILITY_NAME,
+                                    action_type=action_type, payload=payload, summary=summary,
+                                    preview=preview, based_on=based_on(wf))
+    return {"pending_action": {"id": action.id, "summary": action.summary,
+                               "preview": action.preview},
+            "note": "Proposed. Nothing changes until the user approves it."}
+
+
+def propose_setup_refresh(db: Session, scope: AgentScope, args: dict) -> dict:
+    if find_workflow(db, scope) is not None:
+        raise ToolError("This survey already has an automatic refresh.")
+    try:
+        config, _ = draft_from_history(db, scope.survey_id)
+    except NothingToAdopt as exc:
+        raise ToolError(str(exc))
+    except ValidationError as exc:
+        raise ToolError(_error_text(exc))
+    schedule = _schedule(args.get("schedule") or {"kind": "daily"})
+    preview = {"sources": [{"key": s.key, "label": s.label, "refresh": s.refresh}
+                           for s in config.sources], "schedule": schedule}
+    labels = ", ".join(s.label for s in config.sources)
+    return _pending(db, scope, None, "setup_refresh", {"schedule": schedule},
+                    f"Set up an automatic {schedule['kind']} refresh of {labels}", preview)
+
+
+def _new_source(db, scope, wf, args):
+    taken = {s["key"] for s in wf.config.get("sources", [])}
+    if args.get("request"):
+        request = {**args["request"], "survey_id": scope.survey_id}
+        try:
+            return _fetch_source(request, taken)
+        except ValidationError as exc:
+            raise ToolError(f"That request is not valid: {_error_text(exc)}")
+    if args.get("page_url") and args.get("tables"):
+        host = urlparse(args["page_url"]).hostname or "page"
+        key, n = f"web-{host}", 2
+        while key in taken:
+            key, n = f"web-{host}-{n}", n + 1
+        try:
+            return WebSource(key=key, label=host, page_url=args["page_url"],
+                             tables=[WebTableMapping(**t) for t in args["tables"]])
+        except (ValidationError, TypeError) as exc:
+            raise ToolError(f"Those tables are not valid: {exc}")
+    raise ToolError("Give either a fetch `request`, or a `page_url` with its `tables`.")
+
+
+def propose_add_source(db: Session, scope: AgentScope, args: dict) -> dict:
+    wf = require_workflow(db, scope)
+    source = _new_source(db, scope, wf, args)
+    try:
+        EtlConfig.model_validate({**wf.config, "sources": [*wf.config["sources"],
+                                                          source.model_dump(mode="json")]})
+    except ValidationError as exc:
+        raise ToolError(_error_text(exc))
+    try:
+        preview = sample.sample_fetch(db, scope.survey_id, source)
+    except Exception as exc:  # noqa: BLE001 — the reason goes back to the user
+        db.rollback()
+        raise ToolError(f"Trying a sample of this source failed: {exc}")
+    return _pending(db, scope, wf, "add_source", {"source": source.model_dump(mode="json")},
+                    f"Add source '{source.label}' to the refresh ({source.refresh})", preview)
+
+
+def propose_remove_source(db: Session, scope: AgentScope, args: dict) -> dict:
+    wf = require_workflow(db, scope)
+    key = args.get("key")
+    source = next((s for s in wf.config.get("sources", []) if s["key"] == key), None)
+    if source is None:
+        raise ToolError(f"No source '{key}' in this refresh.")
+    return _pending(db, scope, wf, "remove_source", {"key": key},
+                    f"Remove source '{source['label']}' from the refresh")
+
+
+def _schedule(raw: dict) -> dict:
+    try:
+        return Schedule(**raw).model_dump()
+    except (ValidationError, TypeError) as exc:
+        raise ToolError(f"That schedule is not valid: {exc}")
+
+
+def propose_schedule(db: Session, scope: AgentScope, args: dict) -> dict:
+    wf = require_workflow(db, scope)
+    schedule = _schedule({k: args.get(k) for k in ("kind", "time", "weekday") if k in args})
+    when = schedule["kind"] if schedule["kind"] == "manual" else \
+        f"{schedule['kind']} at {schedule['time'] or 'a night-time slot'} IST"
+    return _pending(db, scope, wf, "set_schedule", {"schedule": schedule},
+                    f"Change the refresh schedule to {when}")
+
+
+def propose_run_now(db: Session, scope: AgentScope, args: dict) -> dict:
+    wf = require_workflow(db, scope)
+    return _pending(db, scope, wf, "run_now", {}, f"Refresh '{wf.name}' now")
+
+
+NO_ARGS = {"type": "object", "properties": {}}
+FETCH_REQUEST = {"type": "object", "description":
+                 "A fetch request as POST /ingest/fetch takes it (type api/csv/html, url, and "
+                 "for Census level/state, for HMIS path), without survey_id.",
+                 "properties": {"type": {"type": "string", "enum": ["api", "csv", "html"]},
+                                "url": {"type": "string"}}, "required": ["type", "url"]}
+TABLE_MAPPING = {"type": "object", "required": ["locator", "name"], "properties": {
+    "locator": {"type": "object"}, "name": {"type": "string"},
+    "place_column": {"type": "string"}, "state_name": {"type": "string"},
+    "state_column": {"type": "string"}, "year": {"type": "string"},
+    "year_column": {"type": "string"}, "indicator_column": {"type": "string"}}}
+
+
+def _obj(properties: dict, required: list[str] | None = None) -> dict:
+    out = {"type": "object", "properties": properties}
+    if required:
+        out["required"] = required
+    return out
+
+
+TOOLS = (
+    Tool("get_refresh_setup", "This survey's automatic refresh: sources, schedule, last run.",
+         NO_ARGS, get_refresh_setup),
+    Tool("list_runs", "Recent refresh runs with a one-line summary each.",
+         _obj({"limit": {"type": "integer", "minimum": 1, "maximum": 20}}), list_runs),
+    Tool("get_run", "One refresh run: steps, findings and what changed. run_id or 'latest'.",
+         _obj({"run_id": {"type": "string"}}), get_run),
+    Tool("query_history", "Stored KPI values over time. group_level: india, state or district. "
+         "Periods look like '2024-2025 UpToMarch'; HMIS periods are cumulative within a year.",
+         _obj({"metric_key": {"type": "string"}, "group_level": {"type": "string"},
+               "group_key": {"type": "string"}, "period": {"type": "string"},
+               "run_id": {"type": "string"}}, ["metric_key", "group_level"]), query_history),
+    Tool("find_indicator", "Find indicators or data columns by meaning, and whether this "
+         "survey has them.", _obj({"text": {"type": "string"}}, ["text"]), find_indicator),
+    Tool("aggregate", "Sum or average one data column of this survey, overall or by state or "
+         "district, for one period (default: the latest).",
+         _obj({"column": {"type": "string"}, "agg": {"type": "string", "enum": ["sum", "mean"]},
+               "group_by": {"type": "string", "enum": ["none", "state", "district"]},
+               "period": {"type": "string"}}, ["column"]), aggregate),
+    Tool("find_source", "Find a data source to add (registered sources and known sites).",
+         _obj({"text": {"type": "string"}}, ["text"]), find_source),
+    Tool("propose_setup_refresh", "Propose an automatic refresh built from this survey's past "
+         "fetches.", _obj({"schedule": {"type": "object"}}), propose_setup_refresh,
+         kind="propose"),
+    Tool("propose_add_source", "Propose adding a data source. A small sample is fetched first "
+         "and shown to the user.",
+         _obj({"request": FETCH_REQUEST, "page_url": {"type": "string"},
+               "tables": {"type": "array", "items": TABLE_MAPPING}}),
+         propose_add_source, kind="propose"),
+    Tool("propose_remove_source", "Propose removing a source by its key.",
+         _obj({"key": {"type": "string"}}, ["key"]), propose_remove_source, kind="propose"),
+    Tool("propose_schedule", "Propose a new refresh schedule (daily/weekly/manual, time HH:MM "
+         "IST, weekday 0=Monday).",
+         _obj({"kind": {"type": "string", "enum": ["daily", "weekly", "manual"]},
+               "time": {"type": "string"}, "weekday": {"type": "integer"}}, ["kind"]),
+         propose_schedule, kind="propose"),
+    Tool("propose_run_now", "Propose refreshing the dashboard now.", NO_ARGS, propose_run_now,
+         kind="propose"),
+)
