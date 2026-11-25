@@ -35,10 +35,14 @@ def setup_refresh(db: Session, scope: AgentScope, action: AgentAction) -> dict:
     if find_workflow(db, scope) is not None:
         raise StaleAction("This survey already has an automatic refresh.")
     try:
-        config, source_state = draft_from_history(db, scope.survey_id)
+        if "config" in action.payload:  # exactly what was previewed
+            config, source_state = action.payload["config"], action.payload.get("source_state")
+        else:  # proposals made before the setup was stored with them
+            draft, source_state = draft_from_history(db, scope.survey_id)
+            config = draft.model_dump(mode="json")
         workflow = service.create_workflow(
             db, type=TYPE_NAME, partner_id=scope.partner_id, survey_id=scope.survey_id,
-            name=f"Survey {scope.survey_id}", config=config.model_dump(mode="json"),
+            name=f"Survey {scope.survey_id}", config=config,
             schedule=action.payload.get("schedule") or {"kind": "daily"},
             source_state=source_state)
     except (NothingToAdopt, service.WorkflowExists) as exc:

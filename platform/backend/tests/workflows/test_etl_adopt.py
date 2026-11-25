@@ -58,6 +58,22 @@ def test_newest_job_wins_per_source(db):
     assert state[census[0].key]["last_fetched_at"].startswith("2026-11-03")
 
 
+def test_only_the_newest_census_fetch_is_adopted(db):
+    # Survey 1 on a real machine: all India in early November, then Bihar.
+    # Each Census fetch replaced the survey's Census rows, so only Bihar is
+    # in the data, and a setup may hold one Census source.
+    _job(db, "fetch", _census(503, state=10), finished_at=T0 + timedelta(days=22))
+    _job(db, "fetch", _census(503), finished_at=T0)
+    _job(db, "fetch", _census(503, level="subdistrict"), finished_at=T0 + timedelta(days=5))
+    _job(db, "hmis_crawl", _hmis(503))
+    config, state = draft_from_history(db, 503)
+    census = [s for s in config.sources if s.request["url"] == CENSUS_URL]
+    assert len(census) == 1
+    assert census[0].key == "census" and census[0].request["state"] == 10
+    assert state["census"]["last_fetched_at"].startswith("2026-11-23")
+    assert len(config.sources) == 2
+
+
 def test_adopts_web_tables_grouped_by_page(db):
     _job(db, "hmis_crawl", _hmis(503))
     for name, page in (("t1", "https://a.example/p"), ("t2", "https://a.example/p"),

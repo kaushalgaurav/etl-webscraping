@@ -6,7 +6,7 @@
   GET  /agent/conversations/{id}         The conversation's user/assistant messages
   POST /agent/index                      Re-index the shared search collections
 
-The portal passes `partner_id` (optional) and `user_id` on every call; the
+The portal passes `partner_id` (optional; omitted = Nimbli) and `user_id` on every call; the
 assistant only ever sees that partner's and user's data.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -25,7 +25,7 @@ from app.modules.agent.scope import AgentScope
 router = APIRouter(prefix="/agent", tags=["assistant"])
 
 UNAVAILABLE = "The assistant is unavailable right now."
-PartnerParam = Query(default=None, description="White-label partner; omit for none.")
+PartnerParam = Query(default=None, description="White-label partner; omit for Nimbli (the default partner).")
 UserParam = Query(min_length=1, max_length=64, description="The portal user asking.")
 
 

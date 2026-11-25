@@ -13,7 +13,8 @@
   GET  /notifications                   Notifications for a user / partner
   POST /notifications/{id}/read         Mark read
 
-Every endpoint takes an optional `partner_id` and only sees that partner's rows.
+Every endpoint takes an optional `partner_id` (omitted = Nimbli, the default
+partner) and only sees that partner's rows.
 """
 from pathlib import Path
 
@@ -35,7 +36,7 @@ from app.modules.workflows.scope import partner_filter
 router = APIRouter(prefix="/workflows", tags=["workflows"])
 notifications_router = APIRouter(prefix="/notifications", tags=["workflows"])
 
-PartnerParam = Query(default=None, description="White-label partner; omit for none.")
+PartnerParam = Query(default=None, description="White-label partner; omit for Nimbli (the default partner).")
 
 
 @router.post("/etl_refresh/adopt")

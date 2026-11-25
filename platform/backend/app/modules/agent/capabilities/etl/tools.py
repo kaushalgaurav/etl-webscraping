@@ -207,20 +207,70 @@ def _pending(db, scope, wf, action_type, payload, summary, preview=None) -> dict
             "note": "Proposed. Nothing changes until the user approves it."}
 
 
+def _source_names(source) -> tuple[set[str], str]:
+    """(exact names, free text) a person or the model may call a source by."""
+    url = (source.request.get("url") if source.kind == "fetch" else source.page_url) or ""
+    host = (urlparse(url).hostname or "").lower()
+    exact = {source.key.lower(), source.label.lower(), host, host.removeprefix("www."),
+             url.lower()} - {""}
+    return exact, f"{source.label} {url}".lower()
+
+
+def _pick_sources(sources: list, include: list[str], exclude: list[str]) -> list:
+    """Keep the sources named in `include` (all when empty), minus those in `exclude`.
+
+    A name is a source key, its label or its address (host or full URL). A name
+    that matches nothing is an error, so a typo can't silently keep a source.
+    """
+    def matching(name: str) -> list:
+        wanted = name.strip().lower()
+        hits = [s for s in sources if wanted in _source_names(s)[0]]
+        return hits or [s for s in sources if wanted and wanted in _source_names(s)[1]]
+
+    def resolve(names: list[str]) -> set[str]:
+        keys: set[str] = set()
+        for name in names:
+            hits = matching(str(name))
+            if not hits:
+                listed = "; ".join(f"{s.key} ({s.label})" for s in sources)
+                raise ToolError(f"No source matches '{name}'. This survey's sources: {listed}.")
+            keys |= {s.key for s in hits}
+        return keys
+
+    keep = resolve(include) if include else {s.key for s in sources}
+    keep -= resolve(exclude)
+    return [s for s in sources if s.key in keep]
+
+
 def propose_setup_refresh(db: Session, scope: AgentScope, args: dict) -> dict:
     if find_workflow(db, scope) is not None:
         raise ToolError("This survey already has an automatic refresh.")
     try:
-        config, _ = draft_from_history(db, scope.survey_id)
+        draft, state = draft_from_history(db, scope.survey_id)
     except NothingToAdopt as exc:
         raise ToolError(str(exc))
+    except ValidationError as exc:
+        raise ToolError(_error_text(exc))
+    picked = _pick_sources(draft.sources, list(args.get("include") or []),
+                           list(args.get("exclude") or []))
+    try:
+        config = EtlConfig.model_validate({**draft.model_dump(mode="json"),
+                                           "sources": [s.model_dump(mode="json") for s in picked]})
     except ValidationError as exc:
         raise ToolError(_error_text(exc))
     schedule = _schedule(args.get("schedule") or {"kind": "daily"})
     preview = {"sources": [{"key": s.key, "label": s.label, "refresh": s.refresh}
                            for s in config.sources], "schedule": schedule}
+    left_out = [s.label for s in draft.sources if s.key not in {p.key for p in picked}]
+    if left_out:
+        preview["left_out"] = left_out
     labels = ", ".join(s.label for s in config.sources)
-    return _pending(db, scope, None, "setup_refresh", {"schedule": schedule},
+    # The exact setup is stored, so Approve creates what was previewed even if
+    # the survey's history changes in between.
+    payload = {"schedule": schedule, "config": config.model_dump(mode="json"),
+               "source_state": {k: v for k, v in state.items()
+                                if k in {s.key for s in config.sources}}}
+    return _pending(db, scope, None, "setup_refresh", payload,
                     f"Set up an automatic {schedule['kind']} refresh of {labels}", preview)
 
 
@@ -335,8 +385,13 @@ TOOLS = (
     Tool("find_source", "Find a data source to add (registered sources and known sites).",
          _obj({"text": {"type": "string"}}, ["text"]), find_source),
     Tool("propose_setup_refresh", "Propose an automatic refresh built from this survey's past "
-         "fetches.", _obj({"schedule": {"type": "object"}}), propose_setup_refresh,
-         kind="propose"),
+         "fetches. By default every past source is included; to leave sources out pass "
+         "`exclude`, or pass `include` to keep only some. Names are source keys, labels or "
+         "website addresses (e.g. raw.githubusercontent.com).",
+         _obj({"schedule": {"type": "object"},
+               "include": {"type": "array", "items": {"type": "string"}},
+               "exclude": {"type": "array", "items": {"type": "string"}}}),
+         propose_setup_refresh, kind="propose"),
     Tool("propose_add_source", "Propose adding a data source. A small sample is fetched first "
          "and shown to the user.",
          _obj({"request": FETCH_REQUEST, "page_url": {"type": "string"},

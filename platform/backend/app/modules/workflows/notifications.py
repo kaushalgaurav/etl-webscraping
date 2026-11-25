@@ -5,13 +5,14 @@ The portal reads them; sending email or SMS is left to the portal.
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.core.partner import resolve_partner_id
 from app.models import Notification, utcnow
 from app.modules.workflows.scope import partner_filter
 
 
 def notify(db: Session, partner_id: int | None, kind: str, title: str, body: str,
            link: dict | None = None, user_id: str | None = None) -> Notification:
-    note = Notification(partner_id=partner_id, user_id=user_id, kind=kind, title=title,
+    note = Notification(partner_id=resolve_partner_id(partner_id), user_id=user_id, kind=kind, title=title,
                         body=body, link=link)
     db.add(note); db.commit(); db.refresh(note)
     return note

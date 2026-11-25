@@ -28,7 +28,9 @@ BASE_RULES = (
     "and number; never state a number that is not in a tool result. If the user asks about "
     "another survey or partner, say you can only help with the current one. Changes (adding "
     "or removing a source, schedule, running a refresh) are only ever proposed for the user "
-    "to approve. If something required is missing, call ask_user.")
+    "to approve. A proposal contains exactly what its tool result says: describe it only "
+    "that way, and if a tool can't do what the user asked, say so instead of claiming it "
+    "did. If something required is missing, call ask_user.")
 MAX_TOOL_CALLS = 8
 MAX_ROUNDS = MAX_TOOL_CALLS + 2  # model calls per turn, whatever the model does
 CUT_OFF = "I could not finish that in one go. Please ask a narrower question."

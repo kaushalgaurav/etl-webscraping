@@ -7,8 +7,9 @@ runs (and the agent) can compare against history. Nothing here knows what an
 ETL refresh is — the workflow `type` decides that.
 
 `partner_id` points at the partners table that lives outside this backend
-(white-label clients on one shared deployment). It is nullable and has no
-foreign key until that table exists here.
+(white-label clients on one shared deployment). It is required, defaults to
+Nimbli's row (`PLATFORM_DEFAULT_PARTNER_ID`), and has no foreign key until
+that table exists here.
 """
 from datetime import datetime
 
@@ -16,6 +17,7 @@ from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Index, Integ
                         Text, func, text)
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.partner import default_partner_id
 from app.db.base import Base
 from app.models.common import new_id, utcnow
 
@@ -25,7 +27,8 @@ class Workflow(Base):
 
     id: Mapped[str] = mapped_column(String(16), primary_key=True, default=new_id)
     type: Mapped[str] = mapped_column(String(32))
-    partner_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
+                                            default=default_partner_id)
     survey_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(255))
     config: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -45,7 +48,8 @@ class Workflow(Base):
 
     # One workflow of a type per survey per partner. A plain unique constraint
     # would not do: Postgres and SQLite treat NULLs as distinct, so rows with
-    # no partner (or no survey) would never clash. Coalescing to 0 makes them.
+    # no survey would never clash. Coalescing to 0 makes them. (partner_id is
+    # NOT NULL now; its coalesce is kept so the migration's index matches.)
     __table_args__ = (
         Index("uq_workflows_partner_type_survey",
               func.coalesce(partner_id, 0), type, func.coalesce(survey_id, 0), unique=True),
@@ -126,7 +130,8 @@ class Notification(Base):
     __tablename__ = "notifications"
 
     id: Mapped[str] = mapped_column(String(16), primary_key=True, default=new_id)
-    partner_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
+                                            default=default_partner_id)
     # None = everyone in the partner.
     user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     kind: Mapped[str] = mapped_column(String(32))

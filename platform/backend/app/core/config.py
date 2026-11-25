@@ -85,6 +85,9 @@ class Settings(BaseSettings):
     # Workflow engine (scheduled refreshes). The scheduler thread checks for
     # due workflows every `workflow_tick_seconds`; schedule times are read in
     # `workflow_timezone`. Turn the scheduler off where another process runs it.
+    # Nimbli's row in the partners table (that table lives outside this
+    # backend). A request or job that names no partner belongs to Nimbli.
+    default_partner_id: int = 1
     workflow_scheduler_enabled: bool = True
     workflow_tick_seconds: int = 60
     workflow_timezone: str = "Asia/Kolkata"

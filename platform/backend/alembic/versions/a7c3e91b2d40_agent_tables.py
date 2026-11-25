@@ -25,7 +25,7 @@ def upgrade() -> None:
     """Upgrade schema."""
     op.create_table('agent_conversations',
     sa.Column('id', sa.String(length=16), nullable=False),
-    sa.Column('partner_id', sa.Integer(), nullable=True),
+    sa.Column('partner_id', sa.Integer(), nullable=False),
     sa.Column('user_id', sa.String(length=64), nullable=False),
     sa.Column('survey_id', sa.Integer(), nullable=True),
     sa.Column('summary', sa.Text(), nullable=True),
@@ -51,7 +51,7 @@ def upgrade() -> None:
     op.create_index(op.f('ix_agent_messages_conversation_id'), 'agent_messages', ['conversation_id'], unique=False)
     op.create_table('agent_actions',
     sa.Column('id', sa.String(length=16), nullable=False),
-    sa.Column('partner_id', sa.Integer(), nullable=True),
+    sa.Column('partner_id', sa.Integer(), nullable=False),
     sa.Column('user_id', sa.String(length=64), nullable=False),
     sa.Column('survey_id', sa.Integer(), nullable=True),
     sa.Column('conversation_id', sa.String(length=16), nullable=True),

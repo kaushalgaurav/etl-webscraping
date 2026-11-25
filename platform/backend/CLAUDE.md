@@ -111,7 +111,7 @@ Scheduled flows that run by themselves. Spec: `docs/superpowers/specs/2026-11-23
   - The merge runs only when every rebuild succeeded.
   - `once` sources (Census) are fetched once.
 - **Snapshots** are stored per period (`report_year_hmis` + `period_hmis` after a merge) and never summed across periods. India and state rows are kept for every period. District rows are kept only for the latest `district_periods`. Website values are kept per district and year only.
-- **Partners:** new tables carry nullable `partner_id` (the partners table lives outside this backend), and every endpoint filters with `scope.partner_filter`, where None matches only NULL.
+- **Partners:** every workflow and agent table carries a required `partner_id` (the partners table lives outside this backend). Nimbli has its own row there and is the default: no partner given (request, job, internal caller) means `PLATFORM_DEFAULT_PARTNER_ID` (`app/core/partner.py`), and `scope.partner_filter(col, None)` matches Nimbli's rows. Only `agent_documents` keeps NULL, meaning shared by every partner.
 - Reports go to `PLATFORM_REPORTS_DIR` (default `data/exports/reports/`), named `workflow_<id>_run_<id>.pdf`.
 
 ### Agent (`modules/agent/`, `app/llm/`)

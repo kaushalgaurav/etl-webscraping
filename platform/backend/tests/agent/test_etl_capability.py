@@ -193,6 +193,56 @@ def test_propose_setup_refresh_and_approve(db):
         tool("propose_setup_refresh").handler(db, scope(1913), {})
 
 
+def _history_with_websites(db, survey_id):
+    from app.models import Job, WebTable
+    for job_type, request in (("fetch", {"survey_id": survey_id, "type": "api", "url": CENSUS_URL}),
+                              ("hmis_crawl", {"survey_id": survey_id, "type": "api", "url": HMIS_URL})):
+        db.add(Job(job_type=job_type, status="succeeded", result={"request": request}))
+    for page in ("https://raw.githubusercontent.com/x/NFHS-5.csv",
+                 "https://esankhyiki.mospi.gov.in/macroindicators?product=nfhs"):
+        db.add(WebTable(survey_id=survey_id, page_url=page, name=f"t{len(page)}",
+                        source_locator={"kind": "table", "index": 0}))
+    db.commit()
+
+
+def test_propose_setup_refresh_leaves_out_named_sources(db):
+    _history_with_websites(db, 1931)
+    out = tool("propose_setup_refresh").handler(
+        db, scope(1931), {"exclude": ["raw.githubusercontent.com", "esankhyiki.mospi.gov.in"]})
+    pending = out["pending_action"]
+    assert {s["key"] for s in pending["preview"]["sources"]} == {"census", "hmis"}
+    assert "githubusercontent" not in pending["summary"] and "esankhyiki" not in pending["summary"]
+    # A website table saved after the proposal must not sneak in on approval.
+    from app.models import WebTable
+    db.add(WebTable(survey_id=1931, page_url="https://state.bihar.gov.in/t.pdf", name="late",
+                    source_locator={"kind": "table", "index": 0}))
+    db.commit()
+    done = actions.approve(db, pending["id"], scope(1931))
+    assert done.status == "approved", done.error
+    wf = db.query(Workflow).filter_by(survey_id=1931, partner_id=3).one()
+    assert [s["key"] for s in wf.config["sources"]] == ["census", "hmis"]
+    assert set(wf.source_state) == {"census", "hmis"}
+
+
+def test_propose_setup_refresh_include_only(db):
+    _history_with_websites(db, 1932)
+    out = tool("propose_setup_refresh").handler(db, scope(1932), {"include": ["HMIS", "census"]})
+    assert {s["key"] for s in out["pending_action"]["preview"]["sources"]} == {"census", "hmis"}
+
+
+def test_propose_setup_refresh_unknown_name_lists_the_sources(db):
+    _history_with_websites(db, 1933)
+    with pytest.raises(ToolError, match="nfhs.gov.in.*census"):
+        tool("propose_setup_refresh").handler(db, scope(1933), {"exclude": ["nfhs.gov.in"]})
+
+
+def test_propose_setup_refresh_must_still_merge(db):
+    _history_with_websites(db, 1934)
+    with pytest.raises(ToolError, match="two sources"):
+        tool("propose_setup_refresh").handler(db, scope(1934), {"include": ["hmis"]})
+    assert db.query(AgentAction).filter_by(survey_id=1934).count() == 0
+
+
 def test_context_block(db):
     make_workflow(db, 1914)
     block = CAPABILITY.context(db, scope(1914))

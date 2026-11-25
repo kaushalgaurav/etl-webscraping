@@ -53,6 +53,10 @@ def _fetch_source(request: dict, taken: set[str]) -> FetchSource:
                        refresh=refresh)
 
 
+def _when(job: Job):
+    return job.finished_at or job.created_at
+
+
 def draft_from_history(db: Session, survey_id: int) -> tuple[EtlConfig, dict]:
     """(config, source_state) for the survey. Raises NothingToAdopt or a validation error."""
     jobs = (db.query(Job)
@@ -69,9 +73,17 @@ def draft_from_history(db: Session, survey_id: int) -> tuple[EtlConfig, dict]:
             continue
         key = _dedupe_key(request)
         kept = newest.get(key)
-        if kept is None or (job.finished_at or job.created_at) > (kept[0].finished_at
-                                                                    or kept[0].created_at):
+        if kept is None or _when(job) > _when(kept[0]):
             newest[key] = (job, request)
+
+    # Each Census fetch replaces the survey's Census rows, so only the newest
+    # one is in the data (and a setup may hold one Census source).
+    census = [k for k, (_, request) in newest.items() if connector_for(request) == "census"]
+    if len(census) > 1:
+        keep = max(census, key=lambda k: _when(newest[k][0]))
+        for k in census:
+            if k != keep:
+                del newest[k]
 
     taken: set[str] = set()
     sources: list = []
@@ -80,8 +92,7 @@ def draft_from_history(db: Session, survey_id: int) -> tuple[EtlConfig, dict]:
         clean = FetchRequest(**request).model_dump(mode="json")
         source = _fetch_source(clean, taken)
         sources.append(source)
-        when = job.finished_at or job.created_at
-        state[source.key] = {"last_fetched_at": when.isoformat(), "last_status": "fetched"}
+        state[source.key] = {"last_fetched_at": _when(job).isoformat(), "last_status": "fetched"}
 
     pages: dict[str, list[WebTable]] = {}
     for table in (db.query(WebTable).filter(WebTable.survey_id == survey_id)

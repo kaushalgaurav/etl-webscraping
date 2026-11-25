@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.models import Workflow, WorkflowRun, new_id, utcnow
 from app.modules.workflows.registry import UnknownWorkflowType, get_type
 from app.modules.workflows.scheduler import default_slot, next_run_after
+from app.core.partner import resolve_partner_id
 from app.modules.workflows.scope import partner_filter
 
 
@@ -64,7 +65,8 @@ def create_workflow(db: Session, *, type: str, partner_id: int | None, survey_id
     survey_id = _survey_of(clean, survey_id)
     workflow_id = new_id()
     schedule = _schedule(workflow_id, schedule)
-    workflow = Workflow(id=workflow_id, type=type, partner_id=partner_id, survey_id=survey_id,
+    workflow = Workflow(id=workflow_id, type=type, partner_id=resolve_partner_id(partner_id),
+                        survey_id=survey_id,
                         name=name, config=clean, schedule=schedule, enabled=enabled,
                         source_state=source_state or {},
                         next_run_at=next_run_after(schedule, utcnow()) if enabled else None)
