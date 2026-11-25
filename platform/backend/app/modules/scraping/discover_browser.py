@@ -37,6 +37,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from app.core.config import settings
+from app.modules.live_feeds.template import RecordedCall, safe_headers
 from app.modules.scraping.browser_proxy import FilteringProxy
 from app.modules.scraping.fetcher import Deadline, Fetched
 from app.modules.scraping.files import FILE_EXTS
@@ -89,6 +90,8 @@ class Feed:
     method: str
     payload: object
     size: int = 0  # bytes of the body, counted against the scan's total
+    request_body: str | None = None
+    request_headers: dict = field(default_factory=dict)  # live_feeds.template.safe_headers()
 
 
 @dataclass
@@ -98,6 +101,9 @@ class Rendered:
     feeds: list[Feed] = field(default_factory=list)
     downloads: list[Fetched] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
+    # Every xhr/fetch call the page made (for learning feed templates and token
+    # steps). Holds real authorization values in memory only; never stored.
+    calls: list[RecordedCall] = field(default_factory=list)
     over_budget: bool = False
 
 
@@ -238,6 +244,10 @@ def _render_page(browser, url: str, clock: _Clock, proxy: FilteringProxy,
         responses = []
         page.on("response", lambda r: responses.append(r)
                 if len(responses) < settings.scrape_feed_max and _looks_like_feed(r) else None)
+        calls_raw = []
+        page.on("response", lambda r: calls_raw.append(r)
+                if len(calls_raw) < 2 * settings.scrape_feed_max
+                and r.request.resource_type in ("xhr", "fetch") else None)
         say("Opening the page in a browser")
         host = urlsplit(url).hostname or ""
         refused = ScrapeBlocked("private_address", message("private_address"), host)
@@ -266,8 +276,10 @@ def _render_page(browser, url: str, clock: _Clock, proxy: FilteringProxy,
         html = page.content()
         final_url = page.url
         feeds = _read_feeds(responses)
+        calls = _record_calls(calls_raw)
         downloads = _click_exports(page, clock) if click_exports else []
-        return Rendered(final_url=final_url, html=html, feeds=feeds, downloads=downloads)
+        return Rendered(final_url=final_url, html=html, feeds=feeds, downloads=downloads,
+                        calls=calls)
     finally:
         try:
             context.close()
@@ -317,6 +329,29 @@ def _submit_form(page, clock: _Clock, say: Callable[[str], None]) -> None:
         log.debug("Form submit failed", exc_info=True)  # the page as it was is still read
 
 
+def _request_headers(request) -> dict:
+    try:
+        return request.all_headers()
+    except Exception:
+        return dict(request.headers or {})
+
+
+def _record_calls(responses) -> list[RecordedCall]:
+    calls = []
+    for response in responses:
+        request = response.request
+        headers = _request_headers(request)
+        try:
+            head = response.text()[:4096]
+        except Exception:
+            head = ""
+        calls.append(RecordedCall(
+            url=response.url, method=request.method, body=request.post_data,
+            status=response.status, headers=safe_headers(headers), text_head=head,
+            real_auth=next((v for k, v in headers.items() if k.lower() == "authorization"), None)))
+    return calls
+
+
 def _read_feeds(responses) -> list[Feed]:
     feeds = []
     cap = settings.scrape_feed_mb * MB
@@ -337,7 +372,8 @@ def _read_feeds(responses) -> list[Feed]:
             continue
         total += len(body)
         feeds.append(Feed(url=response.url, method=response.request.method, payload=payload,
-                          size=len(body)))
+                          size=len(body), request_body=response.request.post_data,
+                          request_headers=safe_headers(_request_headers(response.request))))
     return feeds
 
 

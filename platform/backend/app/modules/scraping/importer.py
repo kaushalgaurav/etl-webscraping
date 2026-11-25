@@ -24,7 +24,7 @@ from app.constants import district_crosswalk
 from app.crud import dataset as dataset_crud
 from app.models import Dataset, Profile, ScrapeFinding, ScrapeScan, WebClean, WebMaster, WebRaw, WebTable
 from app.models.web_base import bulk_insert
-from app.modules.scraping import store
+from app.modules.scraping import feeds, store
 from app.modules.scraping.service import (
     TABLE_KINDS,
     ScanConflict,
@@ -133,7 +133,7 @@ def _source_ref(scan: ScrapeScan, finding: ScrapeFinding) -> str:
     locator = finding.locator or {}
     base = locator.get("file_url") or locator.get("feed_url") or scan.final_url or scan.url
     extra = ", ".join(f"{k}={v}" for k, v in locator.items()
-                      if k not in ("source", "file_url", "feed_url"))
+                      if k not in ("source", "file_url", "feed_url", "request"))
     return f"{base} [{extra}]" if extra else base
 
 
@@ -153,7 +153,7 @@ def _same_table(db: Session, survey_id: int, page_url: str, locator: dict,
     candidates = db.query(WebTable).filter(
         WebTable.survey_id == survey_id, WebTable.page_url == page_url,
         WebTable.year.is_(None) if year is None else WebTable.year == year)
-    return next((t for t in candidates if (t.source_locator or {}) == (locator or {})), None)
+    return next((t for t in candidates if feeds.locator_matches(t.source_locator, locator)), None)
 
 
 def _clear_rows(db: Session, table: WebTable) -> None:

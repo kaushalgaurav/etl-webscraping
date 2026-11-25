@@ -11,7 +11,7 @@ from collections.abc import Callable
 from sqlalchemy.orm import Session
 
 from app.models import ScrapeFinding
-from app.modules.scraping import importer, scan as scan_module, service as scraping_service
+from app.modules.scraping import feeds, importer, scan as scan_module, service as scraping_service
 from app.modules.workflows.etl.config import WebSource
 from app.modules.workflows.etl.fetch import SourceOutcome
 
@@ -30,7 +30,8 @@ def refresh_web_source(db: Session, survey_id: int, source: WebSource,
         findings = db.query(ScrapeFinding).filter(ScrapeFinding.scan_id == scan.id).all()
         items, missing = [], []
         for mapping in source.tables:
-            finding = next((f for f in findings if (f.locator or {}) == mapping.locator), None)
+            finding = next((f for f in findings
+                            if feeds.locator_matches(mapping.locator, f.locator)), None)
             if finding is None:
                 missing.append(mapping.name)
                 continue

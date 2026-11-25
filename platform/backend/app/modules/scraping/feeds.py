@@ -37,6 +37,15 @@ class FeedResult:
     bytes: int = 0  # downloaded for further pages (the first page came with the feed)
 
 
+def locator_matches(saved: dict | None, found: dict | None) -> bool:
+    """Same table? Feed locators gained a `request` (method, body, headers) on
+    2026-11-25; a table saved before then matches the same feed found now."""
+    saved, found = dict(saved or {}), dict(found or {})
+    if found.get("source") == "feed" and "request" not in saved:
+        found.pop("request", None)
+    return saved == found
+
+
 def paging_param(url: str) -> tuple[str, str] | None:
     """(query key as written, "page" | "offset"), if the URL pages."""
     query = parse_qsl(urlsplit(url).query, keep_blank_values=True)
@@ -117,6 +126,8 @@ def collect(feed: Feed, fetcher: Fetcher | None, *, max_pages: int, max_bytes: i
     path_name = urlsplit(feed.url).path or "/"
     for path, rows in stacked.items():
         title = f"Data feed {path_name}" + (f" {path}" if path != "$" else "")
-        locator = {"source": "feed", "feed_url": feed.url, "path": path, "pages": result.pages}
+        locator = {"source": "feed", "feed_url": feed.url, "path": path, "pages": result.pages,
+                   "request": {"method": feed.method, "body": feed.request_body,
+                               "headers": feed.request_headers}}
         result.tables.append(TableItem("feed", title, locator, pd.json_normalize(rows)))
     return result

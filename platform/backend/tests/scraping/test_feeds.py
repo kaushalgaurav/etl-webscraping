@@ -30,7 +30,8 @@ def test_collect_without_paging():
     assert len(result.tables) == 1 and result.pages == 1
     table = result.tables[0]
     assert table.kind == "feed" and table.title == "Data feed /api/rows $.data"
-    assert table.locator == {"source": "feed", "feed_url": "https://x/api/rows", "path": "$.data", "pages": 1}
+    assert table.locator == {"source": "feed", "feed_url": "https://x/api/rows", "path": "$.data", "pages": 1,
+                             "request": {"method": "GET", "body": None, "headers": {}}}
     assert len(table.df) == 3
 
 
@@ -109,3 +110,12 @@ def test_collect_stops_at_byte_budget(httpserver, loopback_ok):
                            byte_budget=2 * one_page)
     assert result.pages < 9 and result.bytes <= 2 * one_page
     assert [b.code for b in result.blocked] == ["too_large"]
+
+
+def test_old_feed_locator_still_matches_the_same_feed():
+    old = {"source": "feed", "feed_url": "https://x/api/rows", "path": "$.data", "pages": 1}
+    new = {**old, "request": {"method": "POST", "body": "{}", "headers": {}}}
+    assert feeds.locator_matches(old, new)
+    assert not feeds.locator_matches({**new, "request": {"method": "POST", "body": '{"a":1}',
+                                                         "headers": {}}}, new)
+    assert not feeds.locator_matches({**old, "path": "$.other"}, new)
