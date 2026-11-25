@@ -254,7 +254,7 @@ def _merged():
             rows.append({"unique_id": uid, "district_name_census": name,
                          "state_name_census": state, "total_population_both_sexes_census": pop,
                          "report_year_hmis": year, "period_hmis": period,
-                         "inst_deliveries_hmis": deliveries * (2 if "Dec" in period else 1),
+                         "inst_del_hmis": deliveries * (2 if "Dec" in period else 1),
                          "_dataset_id": "d1", "survey_id": 2101})
     return pd.DataFrame(rows)
 
@@ -263,19 +263,19 @@ def test_aggregate_tool_latest_period_census_counted_once(db, monkeypatch):
     from app.modules.merging import survey
     monkeypatch.setattr(survey, "load_dashboard", lambda db_, sid=None: _merged())
     s = scope(2101)
-    total = tool("aggregate").handler(db, s, {"column": "inst_deliveries_hmis"})
+    total = tool("aggregate").handler(db, s, {"column": "inst_del_hmis"})
     assert total["period"] == "2024-2025 UpToDecember"
-    assert total["overall"]["inst_deliveries_hmis"]["value"] == 70
+    assert total["overall"]["inst_del_hmis"]["value"] == 70
     pop = tool("aggregate").handler(db, s, {"column": "total_population_both_sexes_census"})
     assert pop["overall"]["total_population_both_sexes_census"]["value"] == 1200
-    by_state = tool("aggregate").handler(db, s, {"column": "inst_deliveries_hmis",
+    by_state = tool("aggregate").handler(db, s, {"column": "inst_del_hmis",
                                                  "group_by": "state",
                                                  "period": "2024-2025 UpToSeptember"})
     assert by_state["groups_total"] == 2
     with pytest.raises(ToolError, match="find_indicator"):
         tool("aggregate").handler(db, s, {"column": "nope"})
     with pytest.raises(ToolError, match="Unknown period"):
-        tool("aggregate").handler(db, s, {"column": "inst_deliveries_hmis", "period": "1999 X"})
+        tool("aggregate").handler(db, s, {"column": "inst_del_hmis", "period": "1999 X"})
 
 
 def test_index_run_writes_run_and_column_docs(db, monkeypatch):
@@ -295,8 +295,25 @@ def test_index_run_writes_run_and_column_docs(db, monkeypatch):
     cols = store.search(db, "columns", "institutional deliveries", partner_id=3, survey_id=2102,
                         k=50)
     keys = [h.doc.doc_key for h in cols]
-    assert sorted(keys) == ["inst_deliveries_hmis", "total_population_both_sexes_census"]
-    assert keys[0] == "inst_deliveries_hmis"
+    assert sorted(keys) == ["inst_del_hmis", "total_population_both_sexes_census"]
+    assert keys[0] == "inst_del_hmis"
     assert store.search(db, "columns", "x", partner_id=4, survey_id=2102) == []
     found = tool("find_indicator").handler(db, scope(2102), {"text": "institutional deliveries"})
     assert found["matches"][0]["in_this_survey"] is True
+
+
+def test_find_indicator_maps_catalogue_hit_to_survey_column(db, monkeypatch):
+    """With the shared catalogue indexed, the HMIS indicator itself is the top
+    hit, and it counts as present when the survey has its `<variable>_hmis` column."""
+    from app.modules.agent.capabilities.etl.indexing import index_run
+    from app.modules.agent.rag.indexer import index_catalogue
+    from app.modules.merging import survey
+    monkeypatch.setattr(survey, "load_dashboard", lambda db_, sid=None: _merged())
+    index_catalogue(db)
+    wf = make_workflow(db, 2103)
+    run = WorkflowRun(workflow_id=wf.id, workflow_version=1, trigger="manual", status="succeeded")
+    db.add(run); db.commit()
+    index_run(db, run)
+    found = tool("find_indicator").handler(db, scope(2103), {"text": "institutional deliveries"})
+    top = found["matches"][0]
+    assert top["column"] == "inst_del_hmis" and top["in_this_survey"] is True
