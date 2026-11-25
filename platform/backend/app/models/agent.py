@@ -22,6 +22,8 @@ class AgentConversation(Base):
     survey_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     # Running summary of the older turns, so long chats stay short for the model.
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # How many of the oldest messages the summary already covers.
+    summarised_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow,
                                                  onupdate=utcnow)

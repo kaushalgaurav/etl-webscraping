@@ -29,6 +29,7 @@ def upgrade() -> None:
     sa.Column('user_id', sa.String(length=64), nullable=False),
     sa.Column('survey_id', sa.Integer(), nullable=True),
     sa.Column('summary', sa.Text(), nullable=True),
+    sa.Column('summarised_count', sa.Integer(), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
     sa.PrimaryKeyConstraint('id')
