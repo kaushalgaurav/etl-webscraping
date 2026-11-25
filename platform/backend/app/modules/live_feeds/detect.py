@@ -83,6 +83,22 @@ def _text_fields(records: list[dict]) -> list[str]:
                                    and parse_number(r.get(k)) is None for r in records)]
 
 
+def looks_like_codes(rows: list[dict], indicators: dict[str, str]) -> bool:
+    """Every figure is a run of distinct small whole numbers (1, 2, … 36): the
+    site's own list of place codes (a drop-down), not data."""
+    if not indicators or len(rows) < 10:
+        return False
+    for field in indicators:
+        values = [r["values"].get(field) for r in rows]
+        if any(not isinstance(v, (int, float)) or v != int(v) or v < 0 for v in values):
+            return False
+        if len(set(values)) != len(values) or max(values) > 99:
+            return False
+        if max(values) - min(values) + 1 > 1.5 * len(values):
+            return False
+    return True
+
+
 def read_rows(payload, path: str, *, state_id: int | None,
               force: str | None = None) -> FeedRows:
     """`force="district"`: the reply is known to list one state's districts (the

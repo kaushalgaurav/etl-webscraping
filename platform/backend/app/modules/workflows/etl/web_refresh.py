@@ -102,6 +102,16 @@ def refresh_web_source(db: Session, survey_id: int, source: WebSource,
     return outcome
 
 
+def rescan_item(mapping, finding_key: str, table) -> dict:
+    """The Save item for a table found again by a re-scan. A saved table keeps
+    its current name and figure names (it may have been renamed since)."""
+    item = {"finding_id": finding_key, "name": table.name if table is not None else mapping.name,
+            **{k: getattr(mapping, k) for k in ITEM_FIELDS}}
+    if table is not None and table.indicator_meta:
+        item["indicators"] = table.indicator_meta
+    return item
+
+
 def _rescan_page(db: Session, survey_id: int, source: WebSource, mappings: list,
                  progress: Callable[[str], None], outcome: SourceOutcome,
                  had_success: bool = False) -> SourceOutcome:
@@ -120,12 +130,7 @@ def _rescan_page(db: Session, survey_id: int, source: WebSource, mappings: list,
             if finding is None:
                 missing.append(mapping.name)
                 continue
-            item = {"finding_id": finding.key, "name": mapping.name,
-                    **{k: getattr(mapping, k) for k in ITEM_FIELDS}}
-            table = _feed_table(db, survey_id, mapping)
-            if table is not None and table.indicator_meta:
-                item["indicators"] = table.indicator_meta
-            items.append(item)
+            items.append(rescan_item(mapping, finding.key, _feed_table(db, survey_id, mapping)))
         outcome.warnings += [f"The page changed; table '{name}' was not found." for name in missing]
         if not items:
             if not had_success:

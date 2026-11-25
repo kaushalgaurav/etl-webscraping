@@ -213,11 +213,13 @@ def _save_feed(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict
                survey_id: int, live: dict) -> dict:
     """A live feed: one web_tables row per survey + feed, a dated snapshot per Save.
     The default view comes from the Search; the state loop is replayed now."""
-    name = ((item.get("name") or "").strip() or live.get("name")
+    name = ((item.get("name") or "").strip() or live.get("suggested_name") or live.get("name")
             or default_name(scan, finding))[:MAX_NAME]
     page_url = scan.final_url or scan.url
     detected = live.get("indicators") or {}
-    wanted = item.get("indicators") or {f: {"name": f, "kind": k} for f, k in detected.items()}
+    found = live.get("labels") or {}
+    wanted = item.get("indicators") or {
+        f: {"name": (found.get(f) or {}).get("name") or f, "kind": k} for f, k in detected.items()}
     meta = {f: {"name": (m.get("name") or f).strip() or f, "kind": m.get("kind") or detected.get(f)}
             for f, m in wanted.items() if f in detected and m.get("keep", True)}
 

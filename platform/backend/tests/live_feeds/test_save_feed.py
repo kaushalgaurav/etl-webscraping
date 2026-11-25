@@ -130,3 +130,17 @@ def test_import_item_accepts_indicators():
     item = ImportItem(finding_id="x", indicators={"value": {"name": "ABHA", "kind": "count",
                                                             "keep": True}})
     assert item.model_dump()["indicators"]["value"]["name"] == "ABHA"
+
+
+def test_save_with_no_choices_uses_the_page_names(db, tmp_path, monkeypatch, fetcher):
+    scan, finding = feed_finding(db, tmp_path, monkeypatch)
+    live = dict(finding.signals["live"])
+    live["labels"] = {"value": {"name": "ABHA accounts", "how": "page"}}
+    live["suggested_name"] = "Ayushman Bharat Health Accounts"
+    finding.signals = {"live": live}
+    db.commit()
+    survey = next(_surveys)
+    importer.run_import(db, scan.key, survey, [{"finding_id": finding.key}])
+    table = db.query(WebTable).filter_by(survey_id=survey).one()
+    assert table.name == "Ayushman Bharat Health Accounts"
+    assert table.indicator_meta == {"value": {"name": "ABHA accounts", "kind": "count"}}

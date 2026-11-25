@@ -406,12 +406,85 @@ def list_tables(db: Session, survey_id: int) -> list[dict]:
             "indicator_column": t.indicator_column, "status": t.status,
             "rows": rows.get(t.id, 0), "values": values.get(t.id, 0),
             "match_summary": t.match_summary, "mergeable": reason is None, "reason": reason,
-            "kind": t.kind, "levels": levels.get(t.id, []),
+            "kind": t.kind, "levels": levels.get(t.id, []), "indicators": t.indicator_meta,
             "latest_as_of": latest[t.id].isoformat() if latest.get(t.id) else None,
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         })
     return out
+
+
+class TableNotFound(LookupError):
+    pass
+
+
+class NameTaken(ValueError):
+    pass
+
+
+KINDS = ("count", "rate", "unknown")
+
+
+def rename_table(db: Session, key: str, *, name: str | None = None,
+                 indicators: dict[str, dict] | None = None) -> dict:
+    """Rename a Website table and, for a live feed, its figures. A figure's name
+    is stored on every snapshot row, so raw, clean and master are renamed with
+    it in one commit. The merged dashboard keeps the old column names until the
+    next merge."""
+    table = db.query(WebTable).filter(WebTable.external_id == parse_key(key)).one_or_none() \
+        if parse_key(key) else None
+    if table is None:
+        raise TableNotFound(key)
+    if name is not None:
+        name = name.strip()
+        if not name:
+            raise ValueError("The name can't be empty.")
+        taken = db.query(WebTable).filter(WebTable.survey_id == table.survey_id,
+                                          WebTable.id != table.id,
+                                          func.lower(WebTable.name) == name.lower()).first()
+        if taken is not None:
+            raise NameTaken(f"Another table in this survey is already called '{taken.name}'.")
+    meta = {f: dict(m) for f, m in (table.indicator_meta or {}).items()}
+    if indicators:
+        if table.kind != "feed":
+            raise ValueError("Only a live feed's figures can be renamed here.")
+        for field, change in indicators.items():
+            if field not in meta:
+                raise ValueError(f"'{field}' is not one of this table's figures.")
+            if change.get("name") is not None:
+                if not change["name"].strip():
+                    raise ValueError(f"The name of '{field}' can't be empty.")
+                meta[field]["name"] = change["name"].strip()
+            if change.get("kind") is not None:
+                if change["kind"] not in KINDS:
+                    raise ValueError(f"Kind must be one of {', '.join(KINDS)}.")
+                meta[field]["kind"] = change["kind"]
+        names = [m["name"].lower() for m in meta.values()]
+        if len(names) != len(set(names)):
+            raise ValueError("Two figures can't have the same name.")
+        old = {f: (table.indicator_meta or {})[f].get("name") or f for f in meta}
+        moves = {old[f]: meta[f]["name"] for f in meta if old[f] != meta[f]["name"]}
+        # Through placeholder names, so swapping two names never collides.
+        for step in (lambda i, o, n: (o, f"\x00{i}"), lambda i, o, n: (f"\x00{i}", n)):
+            for i, (o, n) in enumerate(moves.items()):
+                src, dst = step(i, o, n)
+                db.query(WebRaw).filter(WebRaw.web_table_id == table.id, WebRaw.column_name == src) \
+                    .update({WebRaw.column_name: dst}, synchronize_session=False)
+                for model in (WebClean, WebMaster):
+                    db.query(model).filter(model.web_table_id == table.id, model.indicator == src) \
+                        .update({model.indicator: dst}, synchronize_session=False)
+        table.indicator_meta = meta
+    if name is not None:
+        table.name = name
+        if table.dataset_id:
+            from app.models import Dataset
+            card = db.get(Dataset, table.dataset_id)
+            if card is not None:
+                card.name = name
+    db.commit()
+    return {"web_table_id": table.key, "name": table.name, "indicators": table.indicator_meta,
+            "note": "Renamed. Merge again so the dashboard columns use the new names "
+                    "(and update any KPI that used the old column)."}
 
 
 def state_values(db: Session, survey_id: int, *, indicator: str | None = None,

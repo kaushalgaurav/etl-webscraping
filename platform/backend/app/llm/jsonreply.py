@@ -17,12 +17,12 @@ def strip_fences(text: str) -> str:
 
 
 def json_reply(client: LlmClient, messages: list[dict], model: type[T], *,
-               reasoning: Reasoning = "medium", purpose: str) -> T:
+               reasoning: Reasoning = "medium", purpose: str, max_tokens: int = 4000) -> T:
     schema = json.dumps(model.model_json_schema())
     convo = list(messages) + [{"role": "user", "content":
                                f"Reply with JSON only, no markdown, matching this schema: {schema}"}]
     for attempt in range(2):
-        reply = client.chat(convo, reasoning=reasoning, purpose=purpose)
+        reply = client.chat(convo, reasoning=reasoning, purpose=purpose, max_tokens=max_tokens)
         try:
             return model.model_validate_json(strip_fences(reply.content))
         except ValidationError as exc:

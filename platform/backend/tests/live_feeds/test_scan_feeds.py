@@ -77,3 +77,29 @@ def test_add_feeds_puts_live_signals_on_findings(db, fake_fetcher, tmp_path, mon
     run.add_feeds([feed], calls=[])
     live = run.tables[0].signals["live"]
     assert live["level"] == "state" and live["drill"] is True
+
+
+def test_add_feeds_names_figures_from_the_page(db, fake_fetcher, tmp_path, monkeypatch):
+    """The state figures add up to the card's "Overall", so the figure and the
+    table take the card's title; the assistant is not asked (nothing left open)."""
+    from app.llm import client as llm_client
+    from app.llm.client import FakeLlm
+    monkeypatch.setattr("app.core.config.settings.scrape_dir", tmp_path)
+    payload = json.loads(fixture_text("abdm_statewise.json"))
+    total = sum(float(r["value"]) for r in payload["list"])
+    shown = f"{int(total):,}"
+    html = (f"<div><span>Ayushman Bharat Health Accounts (ABHA)</span>"
+            f"<div>Overall <b>{shown}</b></div></div>")
+    scan = ScrapeScan(url="https://dashboard.abdm.gov.in/abdm/", options={}, status="running")
+    db.add(scan); db.commit()
+    run = scan_module._Run(db, scan, fake_fetcher(abdm_handler), lambda m: None)
+    feed = Feed(url=ABDM, method="POST", payload=payload, size=3000, request_body=HITS,
+                request_headers={"content-type": "application/json"})
+    llm_client.set_client(FakeLlm([]))  # would fail the test if called
+    try:
+        run.add_feeds([feed], calls=[], html=html)
+    finally:
+        llm_client.set_client(None)
+    live = run.tables[0].signals["live"]
+    assert live["labels"]["value"]["name"] == "Ayushman Bharat Health Accounts (ABHA)"
+    assert live["suggested_name"] == "Ayushman Bharat Health Accounts (ABHA)"

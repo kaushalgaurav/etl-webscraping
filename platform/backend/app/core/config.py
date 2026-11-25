@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     scrape_feed_max: int = 30
     scrape_feed_mb: int = 10
     scrape_feed_pages: int = 50
+    # Ask the assistant (PLATFORM_LLM_*) to match live feed figures to the page's chart titles.
+    scrape_suggest_names: bool = True
 
     # Workflow engine (scheduled refreshes). The scheduler thread checks for
     # due workflows every `workflow_tick_seconds`; schedule times are read in

@@ -5,7 +5,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from app.modules.live_feeds import detect, replay
+from app.modules.live_feeds import detect, labels, replay
 from app.modules.live_feeds.template import FeedTemplate, RecordedCall, learn
 
 
@@ -31,7 +31,8 @@ def summary(name: str, level: str, places: int, drill: bool) -> str:
     return text + " · as of each refresh"
 
 
-def describe(locator: dict, payload, calls: list[RecordedCall], fetcher) -> dict | None:
+def describe(locator: dict, payload, calls: list[RecordedCall], fetcher,
+             numbers: list[labels.PageNumber] | None = None) -> dict | None:
     """`signals["live"]` for a feed table, or None when its rows aren't places."""
     rows = detect.read_rows(payload, locator.get("path") or "$", state_id=None)
     if rows.level is None:
@@ -52,5 +53,9 @@ def describe(locator: dict, payload, calls: list[RecordedCall], fetcher) -> dict
     return {"template": template.model_dump(mode="json"), "level": rows.level,
             "place_field": rows.place_field, "indicators": rows.indicators, "drill": drill,
             "rows": len(rows.rows), "dropped": rows.dropped, "name": name,
+            "code_list": detect.looks_like_codes(rows.rows, rows.indicators),
+            "totals": {f: sum(v for v in (r["values"].get(f) for r in rows.rows)
+                              if isinstance(v, (int, float))) for f in rows.indicators},
+            "labels": labels.match_totals(rows.indicators, rows.rows, numbers or []),
             "sample": [{"place": r["place_text"], "values": r["values"]} for r in rows.rows[:3]],
             "summary": summary(name, rows.level, len(rows.rows), drill)}
