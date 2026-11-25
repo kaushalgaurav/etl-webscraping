@@ -144,7 +144,47 @@ def _check_operations(operations: list[str]) -> None:
                          f"Available: {', '.join(cleaning.OPERATIONS)}")
 
 
+def _clean_feed_table(db: Session, table: WebTable) -> int:
+    """A live feed's raw rows are already one value each, with their level, place,
+    state and moment; cleaning matches the place at its level (states by name,
+    districts within their state) and parses the value. The Clean pop-up's
+    operations don't apply (there is no table shape to tidy)."""
+    raws = db.query(WebRaw).filter(WebRaw.web_table_id == table.id).order_by(WebRaw.id).all()
+    out: list[dict] = []
+    places: dict[str, bool] = {}
+    for r in raws:
+        if r.level == "state":
+            hit = district_crosswalk.lookup_state(r.place_text or "")
+            geo = {"state_name": hit["state"] if hit else r.place_text,
+                   "state_id": hit["state_id"] if hit else None,
+                   "district_name": None, "district_id": None, "unique_id": None}
+        else:
+            hit = (district_crosswalk.lookup_district(r.state_text, r.place_text)
+                   if (r.state_text and r.place_text) else None)
+            geo = {"state_name": hit["state"] if hit else r.state_text,
+                   "state_id": hit["state_id"] if hit else None,
+                   "district_name": hit["district"] if hit else r.place_text,
+                   "district_id": hit["district_id"] if hit else None,
+                   "unique_id": hit["unique_id"] if hit else None}
+        places[r.place_text] = places.get(r.place_text, False) or hit is not None
+        out.append({"survey_id": table.survey_id, "web_table_id": table.id, "raw_id": r.id,
+                    **geo, "matched": hit is not None, "year": r.year_text,
+                    "indicator": r.column_name, "value": parse_number(r.value_text),
+                    "level": r.level, "as_of": r.as_of})
+    db.query(WebClean).filter(WebClean.web_table_id == table.id).delete(synchronize_session=False)
+    bulk_insert(db.connection(), WebClean, out)
+    table.status = "cleaned"
+    table.match_summary = {
+        "matched": sum(places.values()), "total": len(places),
+        "unmatched": [name for name, ok in places.items() if not ok][:LIST_LIMIT],
+        "year_unrecognised": [], "duplicate_places": []}
+    db.commit()
+    return len(out)
+
+
 def _clean_table(db: Session, table: WebTable, operations: list[str]) -> int:
+    if table.kind == "feed":
+        return _clean_feed_table(db, table)
     frame, slots, raw_ids, repeated = _rebuild(db, table)
     indicators = _indicators(list(slots.values()))
     frame = _clean_frame(frame, operations)
@@ -222,9 +262,30 @@ def build_clean(db: Session, operations: list[str] | None = None, survey_id: int
 
 
 # Master ----------------------------------------------------------------------
+def _feed_master_rows(db: Session, table: WebTable) -> list[dict]:
+    """Per place (state or district) + financial year + indicator, the latest
+    snapshot within that year."""
+    rows = (db.query(WebClean)
+            .filter(WebClean.web_table_id == table.id, WebClean.matched.is_(True),
+                    WebClean.year.is_not(None), WebClean.value.is_not(None))
+            .order_by(WebClean.as_of, WebClean.id).all())
+    latest: dict[tuple, dict] = {}
+    for c in rows:
+        place_key = f"s:{c.state_id}" if c.level == "state" else f"d:{c.unique_id}"
+        latest[(place_key, c.year, c.indicator)] = {
+            "survey_id": table.survey_id, "web_table_id": table.id,
+            "state_name": c.state_name, "state_id": c.state_id,
+            "district_name": c.district_name, "district_id": c.district_id,
+            "unique_id": c.unique_id, "year": c.year, "indicator": c.indicator,
+            "value": c.value, "place_key": place_key, "level": c.level, "as_of": c.as_of}
+    return list(latest.values())
+
+
 def _master_rows(db: Session, table: WebTable) -> list[dict]:
     """Matched rows with a year and a value; per district + year + indicator the
     one from the latest source row wins."""
+    if table.kind == "feed":
+        return _feed_master_rows(db, table)
     rows = (db.query(WebClean, WebRaw.row_number)
             .outerjoin(WebRaw, WebRaw.id == WebClean.raw_id)
             .filter(WebClean.web_table_id == table.id, WebClean.matched.is_(True),
@@ -291,6 +352,16 @@ def _reason(table: WebTable, matched: int, with_year: int) -> str | None:
     return None
 
 
+def _feed_levels(db: Session, ids: list[int]) -> dict[int, list[str]]:
+    if not ids:
+        return {}
+    out: dict[int, list[str]] = {}
+    for table_id, level in (db.query(WebMaster.web_table_id, WebMaster.level)
+                            .filter(WebMaster.web_table_id.in_(ids)).distinct().all()):
+        out.setdefault(table_id, []).append(level)
+    return {k: sorted(v, key=["state", "district"].index) for k, v in out.items()}
+
+
 def list_tables(db: Session, survey_id: int) -> list[dict]:
     """A survey's Website tables, for the Fetched Data rows and the Merge tick boxes."""
     tables = db.query(WebTable).filter(WebTable.survey_id == survey_id).order_by(WebTable.id).all()
@@ -299,9 +370,15 @@ def list_tables(db: Session, survey_id: int) -> list[dict]:
     rows = _counts(db, WebRaw, func.distinct(WebRaw.row_number), ids)
     matched = _matched_counts(db, ids, with_year=False)
     with_year = _matched_counts(db, ids, with_year=True)
+    levels = _feed_levels(db, ids)
+    latest = dict(db.query(WebRaw.web_table_id, func.max(WebRaw.as_of))
+                  .filter(WebRaw.web_table_id.in_(ids)).group_by(WebRaw.web_table_id).all()) if ids else {}
     out = []
     for t in tables:
         reason = _reason(t, matched.get(t.id, 0), with_year.get(t.id, 0))
+        if t.kind == "feed":  # state rows go to dashboard_state, district rows to the merge
+            reason = None if matched.get(t.id) else ("not cleaned" if t.status != "cleaned"
+                                                     else "no place matched")
         out.append({
             "web_table_id": t.key, "name": t.name, "page_url": t.page_url,
             "state_name": t.state_name, "state_column": t.state_column,
@@ -309,6 +386,8 @@ def list_tables(db: Session, survey_id: int) -> list[dict]:
             "indicator_column": t.indicator_column, "status": t.status,
             "rows": rows.get(t.id, 0), "values": values.get(t.id, 0),
             "match_summary": t.match_summary, "mergeable": reason is None, "reason": reason,
+            "kind": t.kind, "levels": levels.get(t.id, []),
+            "latest_as_of": latest[t.id].isoformat() if latest.get(t.id) else None,
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         })
