@@ -10,6 +10,7 @@ operations the Clean pop-up offers, then matches every place to the district
 master (scoped to the state) and turns each cell back into one row.
 Spec: docs/superpowers/specs/2026-11-05-website-warehouse-design.md §5.2-5.3.
 """
+import uuid
 from collections import Counter
 from pathlib import Path
 
@@ -430,8 +431,11 @@ def rename_stored_figures(db: Session, table: WebTable, old_meta: dict, new_meta
     their names in `old_meta` to those in `new_meta`. Does not commit."""
     old = {f: (m.get("name") or f) for f, m in old_meta.items()}
     moves = {old[f]: m["name"] for f, m in new_meta.items() if f in old and old[f] != m["name"]}
-    # Through placeholder names, so swapping two names never collides.
-    for step in (lambda i, o, n: (o, f"\x00{i}"), lambda i, o, n: (f"\x00{i}", n)):
+    # Through placeholder names, so swapping two names never collides. Plain text:
+    # Postgres refuses NUL characters in strings.
+    tag = uuid.uuid4().hex
+    for step in (lambda i, o, n: (o, f"__renaming_{tag}_{i}__"),
+                 lambda i, o, n: (f"__renaming_{tag}_{i}__", n)):
         for i, (o, n) in enumerate(moves.items()):
             src, dst = step(i, o, n)
             db.query(WebRaw).filter(WebRaw.web_table_id == table.id, WebRaw.column_name == src) \

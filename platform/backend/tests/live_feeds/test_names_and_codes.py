@@ -250,3 +250,26 @@ def test_filter_labels_beside_a_number_are_not_its_title():
     assert found["31,34,730"].title == "Ayushman Cards Created"
     assert found["20,845"].title == "Hospitals Empanelled under AB PM-JAY"
     assert found["20,845"].qualifier == "Public"
+
+
+def test_renaming_never_sends_a_nul_character(db):
+    """Postgres refuses NUL in text; the swap placeholders must not use it."""
+    from sqlalchemy import event
+    s = next(_surveys)
+    t = feed_table(db, s)
+    t.indicator_meta = {"value": {"name": "value", "kind": "count"},
+                        "value2": {"name": "value2", "kind": "count"}}
+    db.commit()
+    sent = []
+
+    def watch(conn, cursor, statement, params, context, executemany):
+        sent.append(repr(params))
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", watch)
+    try:
+        r = client.patch(f"/warehouse/web/tables/{t.key}", json={"indicators": {
+            "value": {"name": "value2"}, "value2": {"name": "value"}}})  # a swap
+    finally:
+        event.remove(engine, "before_cursor_execute", watch)
+    assert r.status_code == 200, r.text
+    assert not any("\\x00" in p for p in sent)
