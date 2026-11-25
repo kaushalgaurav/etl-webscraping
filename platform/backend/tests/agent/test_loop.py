@@ -1,0 +1,164 @@
+"""The agent loop (Plan 2, Task 7). Every model reply is scripted with FakeLlm."""
+import json
+
+import pytest
+
+from app.llm.client import FakeLlm, LlmReply, ToolCall
+from app.models import AgentMessage
+from app.modules.agent import actions, registry
+from app.modules.agent.capability import Capability, Tool, ToolError
+from app.modules.agent.loop import BASE_RULES, handle_message
+from app.modules.agent.scope import AgentScope
+
+SCOPE = AgentScope(partner_id=3, user_id="u1", survey_id=7)
+seen_scopes = []
+
+
+def read_kpi(db, scope, args):
+    seen_scopes.append(scope)
+    return {"summary": "Institutional deliveries, India", "value": 88.46,
+            "rows": [{"state": "Bihar", "value": 88.46}]}
+
+
+def broken(db, scope, args):
+    raise ToolError("No run with that id for this survey.")
+
+
+def crash(db, scope, args):
+    raise RuntimeError("boom")
+
+
+def propose(db, scope, args):
+    action = actions.create_pending(db, scope, capability="demo", action_type="run_now",
+                                    payload={}, summary="Refresh the dashboard now")
+    return {"pending_action": {"id": action.id, "summary": action.summary, "preview": None}}
+
+
+OBJ = {"type": "object", "properties": {"kpi": {"type": "string"}}, "required": ["kpi"]}
+
+
+@pytest.fixture(autouse=True)
+def demo():
+    saved = dict(registry._CAPS)
+    registry._CAPS.clear()
+    registry.register(Capability(
+        name="demo", description="demo", action_handlers={"run_now": lambda d, s, a: {}},
+        context=lambda db, scope: f"Survey {scope.survey_id} context.",
+        tools=(Tool("get_kpi", "read a KPI", OBJ, read_kpi),
+               Tool("get_broken", "x", {"type": "object", "properties": {}}, broken),
+               Tool("get_crash", "x", {"type": "object", "properties": {}}, crash),
+               Tool("propose_run_now", "x", {"type": "object", "properties": {}}, propose,
+                    kind="propose"))))
+    seen_scopes.clear()
+    yield
+    registry._CAPS.clear()
+    registry._CAPS.update(saved)
+
+
+def call(name, args, id="c1"):
+    raw = json.dumps(args) if isinstance(args, dict) else args
+    return LlmReply(tool_calls=[ToolCall(id=id, name=name,
+                                         arguments=args if isinstance(args, dict) else None,
+                                         raw_arguments=raw)])
+
+
+def tool_results(messages):
+    return [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+
+
+def test_answer_uses_tool_result(db):
+    fake = FakeLlm([call("get_kpi", {"kpi": "deliveries"}),
+                    LlmReply(content="Institutional deliveries are 88.5% in India.")])
+    reply = handle_message(db, SCOPE, "How are deliveries?", client=fake)
+    assert reply.text == "Institutional deliveries are 88.5% in India."
+    assert reply.sources == [{"tool": "get_kpi", "summary": "Institutional deliveries, India"}]
+    assert reply.pending_action is None and reply.needs_input is None
+    system = fake.calls[0][0]["content"]
+    assert system.startswith(BASE_RULES) and "Survey 7 context." in system
+    assert {t["function"]["name"] for t in fake.tools_seen[0]} >= {"get_kpi", "ask_user"}
+    stored = db.query(AgentMessage).filter_by(conversation_id=reply.conversation_id).all()
+    assert [m.role for m in stored] == ["user", "assistant", "tool", "assistant"]
+
+
+def test_model_cannot_change_scope(db):
+    fake = FakeLlm([call("get_kpi", {"kpi": "x", "survey_id": 12, "partner_id": 9}),
+                    LlmReply(content="I can only help with the current survey.")])
+    handle_message(db, SCOPE, "show me survey 12's numbers", client=fake)
+    assert seen_scopes[0].survey_id == 7 and seen_scopes[0].partner_id == 3
+
+
+def test_unsupported_number_regenerated_then_table(db):
+    fake = FakeLlm([call("get_kpi", {"kpi": "x"}), LlmReply(content="Coverage is 91%."),
+                    LlmReply(content="Coverage is still 91%.")])
+    reply = handle_message(db, SCOPE, "coverage?", client=fake)
+    assert reply.text.startswith("Here is what the data shows:")
+    assert "| state | value |" in reply.text and "88.46" in reply.text
+    assert "These numbers are not in the tool results: 91%" in fake.calls[2][-1]["content"]
+
+
+def test_regeneration_that_fixes_numbers_is_kept(db):
+    fake = FakeLlm([call("get_kpi", {"kpi": "x"}), LlmReply(content="Coverage is 91%."),
+                    LlmReply(content="Coverage is 88.46%.")])
+    assert handle_message(db, SCOPE, "coverage?", client=fake).text == "Coverage is 88.46%."
+
+
+def test_unknown_tool_and_bad_args_are_reported_back(db):
+    fake = FakeLlm([
+        LlmReply(tool_calls=[ToolCall("a", "no_such_tool", {}, "{}"),
+                             ToolCall("b", "get_kpi", None, "{kpi:"),
+                             ToolCall("c", "get_kpi", {}, "{}"),
+                             ToolCall("d", "get_broken", {}, "{}"),
+                             ToolCall("e", "get_crash", {}, "{}")]),
+        LlmReply(content="Sorry, I could not read that.")])
+    reply = handle_message(db, SCOPE, "q", client=fake)
+    errors = [r["error"] for r in tool_results(fake.calls[1])]
+    assert errors[0] == "Unknown tool 'no_such_tool'"
+    assert "valid JSON" in errors[1] and "kpi" in errors[2]
+    assert errors[3] == "No run with that id for this survey." and errors[4] == "The tool failed."
+    assert reply.text == "Sorry, I could not read that."
+
+
+def test_propose_tool_sets_pending_action(db):
+    fake = FakeLlm([call("propose_run_now", {}), LlmReply(content="I have proposed a refresh.")])
+    reply = handle_message(db, SCOPE, "refresh now please", client=fake)
+    assert reply.pending_action["summary"] == "Refresh the dashboard now"
+    from app.models import AgentAction
+    action = db.get(AgentAction, reply.pending_action["id"])
+    assert action.status == "pending" and action.conversation_id == reply.conversation_id
+
+
+def test_ask_user_returns_needs_input(db):
+    fields = [{"field": "state", "label": "Which state?", "options": ["Bihar", "Assam"]}]
+    fake = FakeLlm([LlmReply(content="Which state do you mean?",
+                             tool_calls=[ToolCall("q", "ask_user", {"fields": fields},
+                                                  json.dumps({"fields": fields}))])])
+    reply = handle_message(db, SCOPE, "add the state data", client=fake)
+    assert reply.needs_input == fields and reply.text == "Which state do you mean?"
+    assert len(fake.calls) == 1
+
+
+def test_tool_call_limit(db):
+    fake = FakeLlm([call("get_kpi", {"kpi": "x"}, id=f"c{i}") for i in range(8)]
+                   + [LlmReply(content="Here is what I found so far.")])
+    reply = handle_message(db, SCOPE, "everything", client=fake)
+    assert reply.text == "Here is what I found so far."
+    assert len(seen_scopes) == 8
+    assert fake.tools_seen[-1] is None  # the last call may only answer
+
+
+def test_user_message_redacted_before_model(db):
+    fake = FakeLlm([LlmReply(content="Noted.")])
+    handle_message(db, SCOPE, "call me on 9876543210", client=fake)
+    sent = json.dumps(fake.calls[0])
+    assert "[phone]" in sent and "9876543210" not in sent
+
+
+def test_tool_results_truncated(db):
+    big = {"rows": ["x" * 100] * 200}
+    registry._CAPS.clear()
+    registry.register(Capability(name="demo", description="d", tools=(
+        Tool("get_kpi", "x", OBJ, lambda db, s, a: big),)))
+    fake = FakeLlm([call("get_kpi", {"kpi": "x"}), LlmReply(content="ok")])
+    handle_message(db, SCOPE, "q", client=fake)
+    tool_msg = next(m for m in fake.calls[1] if m["role"] == "tool")
+    assert len(tool_msg["content"]) <= 6000
