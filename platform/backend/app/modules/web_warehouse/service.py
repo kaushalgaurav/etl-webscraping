@@ -237,7 +237,8 @@ def _master_rows(db: Session, table: WebTable) -> list[dict]:
             "state_name": clean.state_name, "state_id": clean.state_id,
             "district_name": clean.district_name, "district_id": clean.district_id,
             "unique_id": clean.unique_id, "year": clean.year,
-            "indicator": clean.indicator, "value": clean.value}
+            "indicator": clean.indicator, "value": clean.value,
+            "place_key": f"d:{clean.unique_id}", "level": "district"}
     return list(latest.values())
 
 
