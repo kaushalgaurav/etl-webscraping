@@ -19,10 +19,26 @@ from app.modules.workflows.registry import get_type
 log = logging.getLogger(__name__)
 
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="workflow")
+# Called with (db, run) after every run finishes, e.g. to index it for the assistant.
+_listeners: list = []
 _progress_lock = threading.Lock()
 
 ACTIVE = ("queued", "running")
 INTERRUPTED_MESSAGE = "Interrupted: the server restarted while this run was going."
+
+
+def add_listener(fn) -> None:
+    if fn not in _listeners:
+        _listeners.append(fn)
+
+
+def _notify_listeners(db: Session, run: WorkflowRun) -> None:
+    for fn in list(_listeners):
+        try:
+            fn(db, run)
+        except Exception:  # noqa: BLE001 — a listener must never affect the run
+            db.rollback()
+            log.exception("workflow run listener failed for run %s", run.id)
 
 
 class RunInProgress(Exception):
@@ -139,6 +155,7 @@ def execute_run(run_id: str) -> None:
 
         run.state = ctx.state
         _finish(db, run, overall_status(ctx.steps_so_far))
+        _notify_listeners(db, run)
     except Exception as exc:  # noqa: BLE001 — the engine itself broke
         log.exception("workflow run %s crashed", run_id)
         db.rollback()

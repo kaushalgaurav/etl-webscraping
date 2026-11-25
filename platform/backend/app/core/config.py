@@ -100,6 +100,11 @@ class Settings(BaseSettings):
     llm_timeout_seconds: int = 60
     # Let the model write the report's summary paragraph (checked by the number guard).
     llm_report_summary: bool = True
+    # Assistant search (RAG). "auto" uses pgvector when the database is Postgres
+    # with the `vector` extension and sentence-transformers is installed
+    # (requirements-rag.txt); otherwise a keyword search over the same table.
+    embedding_model: str = "intfloat/multilingual-e5-small"
+    rag_backend: str = Field(default="auto", pattern="^(auto|pgvector|keyword)$")
 
     model_config = {
         "env_prefix": "PLATFORM_",

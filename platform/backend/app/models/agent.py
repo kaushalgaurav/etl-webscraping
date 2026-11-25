@@ -6,7 +6,7 @@ was built from, so approving a stale proposal is refused.
 """
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -78,3 +78,31 @@ class LlmCall(Base):
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     ok: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentDocument(Base):
+    """A piece of text the assistant can search: an indicator, a source, a past run.
+
+    On Postgres with the `vector` extension the table also has an `embedding
+    vector(384)` column, added by the migration and written with raw SQL; the
+    ORM doesn't map it, so SQLite and the keyword search work without it.
+    """
+    __tablename__ = "agent_documents"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=new_id)
+    collection: Mapped[str] = mapped_column(String(32))
+    doc_key: Mapped[str] = mapped_column(String(255))
+    text: Mapped[str] = mapped_column(Text)
+    # Named meta in Python: `metadata` is reserved on SQLAlchemy models.
+    meta: Mapped[dict] = mapped_column("metadata", JSON, default=dict)
+    partner_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    survey_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow,
+                                                 onupdate=utcnow)
+
+    __table_args__ = (
+        # NULL partner/survey = shared; coalesced so shared rows are unique too.
+        Index("uq_agent_documents_key", collection, doc_key, func.coalesce(partner_id, 0),
+              func.coalesce(survey_id, 0), unique=True),
+        Index("ix_agent_documents_lookup", "collection", "partner_id", "survey_id"),
+    )
