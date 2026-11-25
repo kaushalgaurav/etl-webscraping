@@ -9,10 +9,12 @@ from app.modules.census_warehouse import schema as census_schema
 # The table the dashboard reads. Fixed rather than per-survey: a dashboard
 # points at one table and filters by survey_id.
 DASHBOARD_TABLE = "dashboard_master"
+# State-level live values (one row per state per year), never copied onto districts.
+DASHBOARD_STATE_TABLE = "dashboard_state"
 
 # One layer, but the row reader takes an allow-list of layer names — naming it
 # here keeps an arbitrary table name from reaching SQL as an identifier.
-LAYERS = (DASHBOARD_TABLE,)
+LAYERS = (DASHBOARD_TABLE, DASHBOARD_STATE_TABLE)
 
 # The same meta columns every warehouse layer carries, so a merge dataset can
 # be read back out of the shared table and the reader can scope and sort it.

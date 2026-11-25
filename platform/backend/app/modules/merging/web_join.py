@@ -61,8 +61,11 @@ def load_web_frames(db: Session, survey_id: int,
         table = db.query(WebTable).filter(WebTable.external_id == key).first() if key else None
         if table is None or table.survey_id != survey_id:
             raise WebMergeError(f"Website table '{table_id}' is not part of survey {survey_id}.")
-        rows = db.query(WebMaster).filter(WebMaster.web_table_id == table.id).all()
+        rows = db.query(WebMaster).filter(WebMaster.web_table_id == table.id,
+                                          WebMaster.level == "district").all()
         if not rows:
+            if table.kind == "feed":
+                continue  # state-level only: it goes to dashboard_state, not here
             raise WebMergeError(
                 f"Website table '{table.name}' has no master rows; rebuild its master first.")
         groups.setdefault(_slug(table.name), []).append((table, rows))
@@ -97,6 +100,9 @@ def load_web_frames(db: Session, survey_id: int,
         frames.append(wide)
         places.append(long[[KEY, "state_name", "district_name", "state_id", "district_id"]])
 
+    if not places:
+        return [], pd.DataFrame(columns=[KEY, "web_state_name", "web_district_name",
+                                         "web_state_id", "web_district_id"])
     place_frame = (pd.concat(places).drop_duplicates(KEY)
                    .rename(columns={"state_name": "web_state_name", "district_name": "web_district_name",
                                     "state_id": "web_state_id", "district_id": "web_district_id"}))

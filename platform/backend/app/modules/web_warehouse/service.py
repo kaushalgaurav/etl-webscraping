@@ -394,6 +394,31 @@ def list_tables(db: Session, survey_id: int) -> list[dict]:
     return out
 
 
+def state_values(db: Session, survey_id: int, *, indicator: str | None = None,
+                 history: bool = False) -> list[dict]:
+    """State rows of live feed tables: master (latest per year) or clean (every snapshot)."""
+    tables = {t.id: t for t in db.query(WebTable).filter(WebTable.survey_id == survey_id,
+                                                          WebTable.kind == "feed")}
+    if not tables:
+        return []
+    model = WebClean if history else WebMaster
+    q = db.query(model).filter(model.web_table_id.in_(list(tables)), model.level == "state")
+    if history:
+        q = q.filter(WebClean.matched.is_(True))
+    if indicator:
+        q = q.filter(model.indicator == indicator)
+    out = []
+    for r in q.order_by(model.state_name, model.as_of).all():
+        table = tables[r.web_table_id]
+        kind = next((m.get("kind") for m in (table.indicator_meta or {}).values()
+                     if m.get("name") == r.indicator), None)
+        out.append({"table": table.name, "web_table_id": table.key, "indicator": r.indicator,
+                    "kind": kind or "unknown", "state_id": r.state_id, "state_name": r.state_name,
+                    "year": r.year, "value": r.value,
+                    "as_of": r.as_of.isoformat() if r.as_of else None})
+    return out
+
+
 _MODELS = {S.RAW: WebRaw, S.CLEAN: WebClean, S.MASTER: WebMaster}
 
 

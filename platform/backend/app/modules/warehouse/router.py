@@ -66,6 +66,16 @@ def web_tables(survey_id: int = Query(..., description="The survey whose Website
     return web_service.list_tables(db, survey_id)
 
 
+@router.get("/web/state-values")
+def web_state_values(survey_id: int = Query(..., description="The survey whose live state values to read."),
+                     indicator: str | None = None, history: bool = False,
+                     db: Session = Depends(get_db)) -> dict:
+    """State-level live values (the sources' own state figures): the latest per state,
+    financial year and indicator, or every snapshot with `history=true`."""
+    return {"survey_id": survey_id,
+            "values": web_service.state_values(db, survey_id, indicator=indicator, history=history)}
+
+
 @router.get("/web/years")
 def web_years() -> list[str]:
     """The financial years a Website table can be saved under, in HMIS's form."""

@@ -121,9 +121,14 @@ def merge(ctx: RunContext) -> StepResult:
     except merge_run.MergeRequestError as exc:
         ctx.db.rollback()
         return StepResult("failed", error=str(exc))
+    if dataset is None:  # state-level sources only: dashboard_state was written
+        return StepResult("succeeded", result={"dataset_id": None, "rows": 0,
+                                               "state_rows": summary.get("state_rows", 0)},
+                          warnings=[s for s in summary.get("steps", []) if "skipped" in s])
     ctx.state["merge_dataset_id"] = dataset.id
     return StepResult("succeeded", result={"dataset_id": dataset.id,
-                                           "rows": (summary or {}).get("rows")})
+                                           "rows": (summary or {}).get("rows"),
+                                           "state_rows": (summary or {}).get("state_rows", 0)})
 
 
 def compute_metrics(ctx: RunContext) -> StepResult:

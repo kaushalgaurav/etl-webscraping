@@ -317,6 +317,11 @@ def _run_merge_job(db: Session, job: Job, payload: dict) -> None:
                 finished_at=_now())
         return
 
+    if dataset is None:  # state-level sources only: dashboard_state was written
+        _update(db, job, status="succeeded",
+                progress=f"Done: {summary.get('state_rows', 0)} state row(s); no district merge",
+                result={"request": payload, **summary}, finished_at=_now())
+        return
     _update(
         db, job, status="succeeded", dataset_id=dataset.id,
         progress=f"Done: {dataset.row_count:,} rows x {dataset.column_count} columns",
