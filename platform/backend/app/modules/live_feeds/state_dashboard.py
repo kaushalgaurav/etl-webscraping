@@ -50,3 +50,56 @@ def build(db: Session, survey_id: int, web_table_ids: list[str] | None = None) -
         connector=MERGE_CONNECTOR, source_ref=None, table_name=DASHBOARD_STATE_TABLE,
         survey_id=survey_id)
     return int(len(frame))
+
+
+def column_kinds(db: Session, survey_id: int) -> dict[str, str]:
+    """dashboard_state column -> count | rate | unknown, from each feed's indicators."""
+    out = {}
+    for t in db.query(WebTable).filter(WebTable.survey_id == survey_id, WebTable.kind == "feed"):
+        for meta in (t.indicator_meta or {}).values():
+            out[web_column(t.name, meta.get("name") or "")] = meta.get("kind") or "unknown"
+    return out
+
+
+def load(db: Session, survey_id: int) -> pd.DataFrame:
+    from sqlalchemy import inspect, text
+    conn = db.connection()
+    if not inspect(conn).has_table(DASHBOARD_STATE_TABLE):
+        return pd.DataFrame()
+    return pd.read_sql(text(f"SELECT * FROM {DASHBOARD_STATE_TABLE} WHERE survey_id = :s"),
+                       conn, params={"s": survey_id})
+
+
+def kpi_values(db: Session, survey_id: int, kpis: list[dict], group_by: list[str],
+               year: str | None) -> dict:
+    """The sources' own state figures for KPIs whose columns live only in
+    dashboard_state. Grouped by state, or an India total (counts only); never at
+    district level."""
+    frame = load(db, survey_id)
+    kinds = column_kinds(db, survey_id)
+    out = {}
+    for k in kpis:
+        column = k["numerator"]
+        if frame.empty or column not in frame.columns or k.get("denominator"):
+            continue
+        rows = frame[frame[column].notna()]
+        chosen = year if year in set(rows["year"]) else (max(rows["year"]) if len(rows) else None)
+        rows = rows[rows["year"] == chosen]
+        kind = kinds.get(column, "unknown")
+        entry = {"year": chosen, "kind": kind, "note": None}
+        if kind == "count" and k["aggregation"] == "sum":
+            entry["overall"] = {"value": float(rows[column].sum()), "note": "sum of states"}
+        else:
+            entry["overall"] = {"value": None,
+                                "note": f"no India total for a {kind} figure; see each state"}
+        if group_by and group_by[0] == "state":
+            entry["groups"] = [{"state_id": int(r["state_id"]), "state_name": r["state_name"],
+                                "value": float(r[column])}
+                               for _, r in rows.sort_values("state_name").iterrows()]
+        elif group_by:
+            entry["groups"] = None
+            entry["note"] = "state level only: this source has no district figures"
+        else:
+            entry["groups"] = []
+        out[k["id"]] = entry
+    return out

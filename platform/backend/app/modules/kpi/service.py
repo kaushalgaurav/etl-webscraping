@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.modules.kpi import explorer
+from app.modules.live_feeds import state_dashboard
 from app.modules.merging import survey
 
 from app.modules.analytics.service import run_computation
@@ -178,8 +179,15 @@ def with_web_year(time: dict | None) -> dict | None:
 def aggregate_for_survey(db: Session, body: KpiAggregateRequest) -> dict:
     """POST /kpi/aggregate's work. Raises survey.SurveyMergeError (no data) or
     explorer.ExplorerError (unknown columns / operations)."""
+    all_kpis = [k.model_dump() for k in body.kpis]
+    year = (with_web_year(body.time) or {}).get("year")
+    state_values = state_dashboard.kpi_values(db, body.survey_id, all_kpis, body.group_by, year)
+    kpis = [k for k in all_kpis if k["id"] not in state_values]
+    if not kpis:  # only state-level figures asked for: no district table needed
+        return {"survey_id": body.survey_id, "time": body.time, "group_by": body.group_by,
+                "overall": {}, "groups": [], "previous": None, "trend": [], "kpi_meta": {},
+                "state_values": state_values}
     df = survey.load_dashboard(db, body.survey_id)
-    kpis = [k.model_dump() for k in body.kpis]
     sources = with_web_source(df, [s.model_dump() for s in body.sources])
     time = with_web_year(body.time)
     previous_time = with_web_year(body.previous_time)
@@ -206,4 +214,5 @@ def aggregate_for_survey(db: Session, body: KpiAggregateRequest) -> dict:
                                   "groups": previous["groups"]},
         "trend": trend,
         "kpi_meta": {k["id"]: {"time_varying": explorer.time_varying(sources, k)} for k in kpis},
+        "state_values": state_values,
     }
