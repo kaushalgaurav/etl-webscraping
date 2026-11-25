@@ -14,6 +14,7 @@ from typing import Literal
 import requests
 
 from app.core.config import settings
+from app.db.session import SessionLocal
 
 log = logging.getLogger(__name__)
 
@@ -146,6 +147,22 @@ class FakeLlm(LlmClient):
         return reply(messages) if callable(reply) else reply
 
 
+def record_call(purpose: str, model: str, input_tokens: int, output_tokens: int,
+                latency_ms: int, ok: bool) -> None:
+    """Log one model call to `llm_calls`, in its own session. Never raises."""
+    try:
+        from app.models import LlmCall
+        db = SessionLocal()
+        try:
+            db.add(LlmCall(purpose=purpose[:32], model=model[:64], input_tokens=input_tokens,
+                           output_tokens=output_tokens, latency_ms=latency_ms, ok=ok))
+            db.commit()
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001
+        log.warning("could not record an LLM call", exc_info=True)
+
+
 _client: LlmClient | None = None
 
 
@@ -153,7 +170,7 @@ def get_client() -> LlmClient:
     global _client
     if _client is None:
         _client = LlmClient(settings.llm_base_url, settings.llm_model, settings.llm_api_key,
-                            timeout=settings.llm_timeout_seconds)
+                            timeout=settings.llm_timeout_seconds, on_call=record_call)
     return _client
 
 

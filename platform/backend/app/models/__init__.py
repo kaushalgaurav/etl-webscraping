@@ -1,3 +1,4 @@
+from app.models.agent import AgentAction, AgentConversation, AgentMessage, LlmCall
 from app.models.common import dataset_table_name, new_id, utcnow
 from app.models.dataset import Dataset, Profile
 from app.models.job import Job
@@ -9,6 +10,10 @@ from app.models.workflow import (MetricSnapshot, Notification, Workflow, Workflo
                                  WorkflowStep)
 
 __all__ = [
+    "AgentAction",
+    "AgentConversation",
+    "AgentMessage",
+    "LlmCall",
     "Dataset",
     "Profile",
     "Job",
