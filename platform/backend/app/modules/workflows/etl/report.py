@@ -87,12 +87,17 @@ def summary_text(diff: dict) -> str:
                          f"last refresh; the largest change was {top['metric_name']}{pct}.")
         else:
             parts.append("No KPI changed since the last refresh.")
-    failed = (diff or {}).get("sources", {}).get("failed") or []
+    every_failed = (diff or {}).get("sources", {}).get("failed") or []
+    failed = [f for f in every_failed if f.get("feeds_dashboard", True)]
+    side = [f for f in every_failed if not f.get("feeds_dashboard", True)]
     if failed:
         names = ", ".join(f"{f['label']} (since {_date(f.get('stale_since'))})" for f in failed)
         parts.append(f"{len(failed)} source{'s' if len(failed) != 1 else ''} failed and "
                      f"{'are' if len(failed) != 1 else 'is'} shown with "
                      f"{'their' if len(failed) != 1 else 'its'} last good data: {names}.")
+    if side:
+        parts.append(f"Could not fetch {', '.join(f['label'] for f in side)} (not part of the "
+                     "dashboard).")
     return " ".join(parts)
 
 

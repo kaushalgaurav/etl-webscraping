@@ -20,7 +20,10 @@ def _sources(ctx: RunContext) -> dict:
         if status == "failed":
             grouped["failed"].append({
                 "key": key, "label": labels.get(key, key), "error": outcome.get("error"),
-                "stale_since": (state.get(key) or {}).get("last_fetched_at")})
+                "stale_since": (state.get(key) or {}).get("last_fetched_at"),
+                # Census/HMIS/website data reach the dashboard; generic CSV/API
+                # sources only fill their own tables.
+                "feeds_dashboard": outcome.get("connector") is not None})
         else:
             grouped.setdefault(status, []).append(key)
     return grouped

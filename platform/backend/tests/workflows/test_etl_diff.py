@@ -51,7 +51,8 @@ def test_diff_first_run_flag_and_failed_source_stale_since(db):
     assert diff["latest_period"] == P1
     assert diff["sources"]["skipped"] == ["census"]
     assert diff["sources"]["failed"] == [{"key": "hmis", "label": "HMIS", "error": "site down",
-                                          "stale_since": "2026-10-01T02:00:00+00:00"}]
+                                          "stale_since": "2026-10-01T02:00:00+00:00",
+                                          "feeds_dashboard": True}]
     assert diff["kpi_changes"] == [] and diff["new_periods"] == []
 
 
@@ -72,3 +73,11 @@ def test_diff_kpi_changes_same_period_and_new_periods(db):
         == [("KPI-10", P1, 50.0, 60.0)]
     assert round(diff["kpi_changes"][0]["change_pct"], 1) == 20.0
     assert diff["findings"] == findings
+
+
+def test_failed_source_says_whether_it_feeds_the_dashboard(db):
+    state = {"sources": [
+        {"key": "hmis", "status": "failed", "connector": "hmis", "rows": 0, "dataset_ids": [],
+         "warnings": [], "error": "down"}]}
+    ctx = _ctx(db, 1203, state=state)
+    assert build_diff(ctx, [])["sources"]["failed"][0]["feeds_dashboard"] is True

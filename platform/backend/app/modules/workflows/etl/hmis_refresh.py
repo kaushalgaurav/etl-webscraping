@@ -116,9 +116,11 @@ def refresh_recent_years(db: Session, survey_id: int, source: FetchSource,
 
         if error:
             # Drop whatever the failed pull managed to write; keep the old year.
-            new_ids = [d.id for d in db.query(Dataset.id).filter(
-                Dataset.connector == CONNECTOR, Dataset.survey_id == survey_id)
-                if d.id not in before]
+            # Only this branch's datasets: a fetch the admin started in the
+            # portal meanwhile (another folder) must be left alone.
+            new_ids = [d.id for d in _old_datasets(db, survey_id, branch["path"],
+                                                  request.get("file_pattern"))
+                       if d.id not in before]
             delete_dataset_rows(db, hmis_schema.RAW, new_ids)
             for ds in db.query(Dataset).filter(Dataset.id.in_(new_ids)).all():
                 ds.notes = ((ds.notes or "") + " | rows removed: refresh of this year failed").strip(" |")

@@ -99,12 +99,14 @@ def load_dashboard(db: Session, survey_id: int | None = None) -> pd.DataFrame:
 def replace_survey(db: Session, survey_id: int) -> int:
     """Clear this survey's rows from dashboard_master before rewriting them.
 
-    Scoped to the survey so re-merging one never disturbs another's rows.
+    Scoped to the survey so re-merging one never disturbs another's rows. Not
+    committed: the caller's write of the new rows commits both together, so a
+    write that fails rolls the delete back and the dashboard keeps its rows.
     """
-    return clear_dashboard(db, survey_id)
+    return clear_dashboard(db, survey_id, commit=False)
 
 
-def clear_dashboard(db: Session, survey_id: int | None = None) -> int:
+def clear_dashboard(db: Session, survey_id: int | None = None, *, commit: bool = True) -> int:
     """Delete dashboard_master rows — one survey's, or all of them.
 
     `survey_id=None` really does clear the table, so callers pass it only when
@@ -123,5 +125,6 @@ def clear_dashboard(db: Session, survey_id: int | None = None) -> int:
         sql += f" WHERE {quote(SURVEY_COL)} = :s"
         params["s"] = survey_id
     removed = conn.execute(text(sql), params).rowcount
-    db.commit()
+    if commit:
+        db.commit()
     return int(removed or 0)

@@ -85,13 +85,15 @@ def test_other_surveys_ignored(db):
     assert all(s.request["survey_id"] == 504 for s in config.sources)
 
 
-def test_csv_source_is_every_run(db):
+def test_csv_source_is_once(db):
+    """Generic CSV/API sources land in their own tables, not on the dashboard, so
+    re-pulling them every night would only pile up unused tables."""
     _job(db, "fetch", _census(506))
     _job(db, "hmis_crawl", _hmis(506))
     _job(db, "fetch", {"survey_id": 506, "type": "csv", "url": "https://data.example.org/x.csv"})
     config, _ = draft_from_history(db, 506)
     csv = next(s for s in config.sources if s.request["type"] == "csv")
-    assert csv.refresh == "every_run"
+    assert csv.refresh == "once"
 
 
 def test_nothing_found_raises(db):

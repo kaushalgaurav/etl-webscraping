@@ -107,6 +107,7 @@ class EtlConfig(BaseModel):
         if len(set(keys)) != len(keys):
             raise ValueError("Source keys must be unique.")
         warehouses: set[str] = set()
+        census_sources = 0
         for source in self.sources:
             if source.kind != "fetch":
                 continue
@@ -119,6 +120,13 @@ class EtlConfig(BaseModel):
                                  "'every_run': a full HMIS re-crawl takes hours.")
             if connector:
                 warehouses.add(connector)
+            census_sources += connector == "census"
+        if census_sources > 1:
+            raise ValueError("Use one Census source per survey (all India, or one state): each "
+                             "Census fetch replaces the survey's Census rows, so a second one "
+                             "would erase the first.")
+        if self.merge.connectors is not None:
+            warehouses &= set(self.merge.connectors)
         has_web = any(s.kind == "web" for s in self.sources)
         if len(warehouses) + (1 if has_web else 0) < 2:
             have = sorted(warehouses) + (["website"] if has_web else [])

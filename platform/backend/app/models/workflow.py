@@ -13,7 +13,7 @@ foreign key until that table exists here.
 from datetime import datetime
 
 from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String,
-                        Text, func)
+                        Text, func, text)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -69,6 +69,14 @@ class WorkflowRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # At most one queued/running run per workflow, enforced by the database:
+    # two "Run now" presses at the same instant both pass the check in code.
+    __table_args__ = (
+        Index("uq_workflow_runs_one_active", "workflow_id", unique=True,
+              sqlite_where=text("status IN ('queued', 'running')"),
+              postgresql_where=text("status IN ('queued', 'running')")),
+    )
 
 
 class WorkflowStep(Base):

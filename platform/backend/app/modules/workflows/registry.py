@@ -1,7 +1,7 @@
 """Workflow types: what a workflow of each kind is configured with and which steps it runs."""
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -23,6 +23,9 @@ class WorkflowType:
     name: str
     config_model: type[BaseModel]
     steps: tuple[Step, ...]
+    # Checks that need the database, run when a workflow is saved; raise
+    # ValueError with a message for the user.
+    validate_against_db: Callable[[Any, BaseModel], None] | None = None
 
 
 class UnknownWorkflowType(KeyError):

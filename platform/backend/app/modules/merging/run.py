@@ -63,7 +63,9 @@ def run_clean(
     # has to happen after a successful clean, never before: a clean that raises
     # would otherwise have already destroyed the rows.
     report_progress("rewriting")
-    cleared = survey.clear_dashboard(db, survey_id)
+    # Not committed on its own: persist_dataframe commits the delete and the
+    # rewrite together, so a failed write leaves the old rows in place.
+    cleared = survey.clear_dashboard(db, survey_id, commit=False)
     report.append(f"Rewrote {cleared:,} {survey.DASHBOARD_TABLE} row(s).")
 
     dataset = dataset_crud.persist_dataframe(
@@ -202,11 +204,16 @@ def run_merge(
             web_join.check_column_budget(db.connection(), master_df)
         except web_join.WebMergeError as exc:
             raise MergeRequestError(str(exc)) from exc
+        # Progress first: on SQLite a progress update from another session
+        # would wait on the write lock the delete below takes.
+        report_progress("writing")
+        # The delete is committed together with the new rows (persist_dataframe),
+        # so a write that fails leaves this survey's dashboard as it was.
         cleared = survey.replace_survey(db, survey_id)
         if cleared:
             report.append(f"Replaced {cleared:,} existing {table} row(s) for this survey.")
-
-    report_progress("writing")
+    else:
+        report_progress("writing")
     dataset = dataset_crud.persist_dataframe(
         db,
         master_df,

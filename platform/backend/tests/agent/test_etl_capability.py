@@ -107,7 +107,7 @@ def test_propose_add_source_runs_sample_and_creates_action(db, fake_sample):
     assert action.status == "pending" and action.action_type == "add_source"
     assert action.based_on == {"workflow_id": wf.id, "version": 1}
     assert action.payload["source"]["request"]["survey_id"] == 1906  # scope wins
-    assert action.preview["rows"] == 3 and fake_sample[0].refresh == "every_run"
+    assert action.preview["rows"] == 3 and fake_sample[0].refresh == "once"
 
 
 def test_failed_sample_creates_no_action(db, monkeypatch):

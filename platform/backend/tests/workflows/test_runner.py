@@ -134,3 +134,30 @@ def test_progress_is_visible_while_running(db):
     wf = _workflow(db, "t_progress", [Step("talk", talk)])
     run, steps = _run_now(db, wf)
     assert steps[0].status == "succeeded", steps[0].error
+
+
+def test_database_allows_one_active_run_per_workflow(db):
+    from sqlalchemy.exc import IntegrityError
+    wf = _workflow(db, "t_one_active", [Step("a", ok)])
+    db.add(WorkflowRun(workflow_id=wf.id, workflow_version=1, trigger="manual", status="queued"))
+    db.commit()
+    db.add(WorkflowRun(workflow_id=wf.id, workflow_version=1, trigger="manual", status="running"))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+    for _ in range(2):  # finished runs don't count
+        db.add(WorkflowRun(workflow_id=wf.id, workflow_version=1, trigger="manual",
+                           status="succeeded"))
+    db.commit()
+
+
+def test_racing_starts_second_is_refused(db, monkeypatch):
+    """Both presses pass the 'is one going?' check before either inserts."""
+    wf = _workflow(db, "t_race", [Step("a", ok)])
+    first = runner.start_run(db, wf.id, "manual", submit=False)
+    monkeypatch.setattr(runner, "_busy_run", lambda db_, workflow_id: None)
+    with pytest.raises(runner.RunInProgress):
+        runner.start_run(db, wf.id, "manual", submit=False)
+    skipped = runner.start_run(db, wf.id, "schedule", submit=False)
+    assert skipped.status == "skipped"
+    assert db.get(WorkflowRun, first.id).status == "queued"

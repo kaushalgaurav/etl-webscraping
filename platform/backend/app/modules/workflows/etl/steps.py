@@ -4,7 +4,8 @@ fetch_sources → rebuild_layers → merge → compute_metrics → check → rep
 
 Safety rules (spec §6): a source that failed this run is not rebuilt, so its
 last good master layer stays; the merge runs only when every rebuild
-succeeded, and `run_merge` itself refuses before clearing anything; report
+succeeded, and `run_merge` commits the survey's delete only together with the
+new rows, so a failed merge leaves dashboard_master as it was; report
 and notify run even after a failure, so a broken night is never silent.
 """
 from dataclasses import asdict

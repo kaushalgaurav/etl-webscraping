@@ -9,6 +9,7 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
@@ -45,25 +46,45 @@ class RunInProgress(Exception):
     """A manual run was asked for while one is queued or running."""
 
 
+def _busy_run(db: Session, workflow_id: str) -> WorkflowRun | None:
+    return (db.query(WorkflowRun)
+            .filter(WorkflowRun.workflow_id == workflow_id, WorkflowRun.status.in_(ACTIVE))
+            .first())
+
+
+def _refuse(db: Session, workflow: Workflow, trigger: str, busy: WorkflowRun | None) -> WorkflowRun:
+    """A run is already going: refuse a manual start, record a scheduled one as skipped."""
+    what = f"{busy.status} ({busy.id})" if busy else "starting"
+    if trigger != "schedule":
+        raise RunInProgress(f"A run of this workflow is already {what}.")
+    run = WorkflowRun(workflow_id=workflow.id, workflow_version=workflow.version,
+                      trigger=trigger, status="skipped", finished_at=utcnow(),
+                      error=f"Skipped: another run was already {what}.")
+    db.add(run); db.commit(); db.refresh(run)
+    return run
+
+
 def start_run(db: Session, workflow_id: str, trigger: str, *, submit: bool = True) -> WorkflowRun:
     """Queue a run. A scheduled run that finds one going is recorded as skipped."""
     workflow = db.get(Workflow, workflow_id)
     if workflow is None:
         raise KeyError(workflow_id)
-    busy = (db.query(WorkflowRun)
-            .filter(WorkflowRun.workflow_id == workflow_id, WorkflowRun.status.in_(ACTIVE))
-            .first())
+    busy = _busy_run(db, workflow_id)
     if busy is not None:
-        if trigger != "schedule":
-            raise RunInProgress(f"A run of this workflow is already {busy.status} ({busy.id}).")
-        run = WorkflowRun(workflow_id=workflow_id, workflow_version=workflow.version,
-                          trigger=trigger, status="skipped", finished_at=utcnow(),
-                          error=f"Skipped: run {busy.id} was still {busy.status}.")
-        db.add(run); db.commit(); db.refresh(run)
-        return run
+        return _refuse(db, workflow, trigger, busy)
     run = WorkflowRun(workflow_id=workflow_id, workflow_version=workflow.version,
                       trigger=trigger, status="queued")
-    db.add(run); db.commit(); db.refresh(run)
+    db.add(run)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Lost a race with another start: the database allows one active run.
+        db.rollback()
+        winner = (db.query(WorkflowRun)
+                  .filter(WorkflowRun.workflow_id == workflow_id, WorkflowRun.status.in_(ACTIVE))
+                  .first())
+        return _refuse(db, workflow, trigger, winner)
+    db.refresh(run)
     if submit:
         _executor.submit(execute_run, run.id)
     return run

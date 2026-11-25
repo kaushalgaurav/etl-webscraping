@@ -137,3 +137,19 @@ def test_no_year_folders_is_failed(db, monkeypatch):
     monkeypatch.setattr(hmis_reports, "plan_branches", lambda *a, **k: [])
     out = hmis_refresh.refresh_recent_years(db, 807, _source(807), lambda m: None)
     assert out.status == "failed" and "No HMIS" in out.error
+
+
+def test_failed_branch_leaves_a_parallel_portal_fetch_alone(db, monkeypatch, two_branches):
+    """An admin's own HMIS fetch for another folder lands while our year fails."""
+    portal = {}
+    inner = _fake_fetch(fail_paths=(Y24, Y25))
+
+    def run_fetch(db_, request, progress=None):
+        if "id" not in portal:
+            portal["id"] = _old_dataset(db_, 808, "Standard Reports/9~F.1/2019-2020").id
+        return inner(db_, request, progress)
+
+    monkeypatch.setattr(ingestion_service, "run_fetch", run_fetch)
+    hmis_refresh.refresh_recent_years(db, 808, _source(808), lambda m: None)
+    assert _rows(db, portal["id"]) == 3
+    assert "rows removed" not in (db.get(Dataset, portal["id"]).notes or "")

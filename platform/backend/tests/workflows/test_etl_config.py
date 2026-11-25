@@ -56,7 +56,7 @@ def test_hmis_plus_web_is_mergeable():
 
 
 def test_two_census_sources_are_one_warehouse():
-    with pytest.raises(ValidationError, match="at least two sources"):
+    with pytest.raises(ValidationError, match="one Census source"):
         EtlConfig(survey_id=7, sources=[CENSUS, {**CENSUS, "key": "census2"}])
 
 
@@ -64,3 +64,17 @@ def test_connector_for():
     assert connector_for(CENSUS["request"]) == "census"
     assert connector_for(HMIS["request"]) == "hmis"
     assert connector_for({"url": "https://data.example.org/x.csv"}) is None
+
+
+def test_second_census_source_refused():
+    """Each Census fetch replaces the survey's census rows, so two would erase each other."""
+    bihar = {**CENSUS, "key": "census-bihar",
+             "request": {**CENSUS["request"], "state": 10}}
+    with pytest.raises(ValidationError, match="one Census source"):
+        EtlConfig(survey_id=7, sources=[CENSUS, bihar, HMIS])
+
+
+def test_merge_connectors_must_still_reach_two_sources():
+    with pytest.raises(ValidationError, match="at least two sources"):
+        EtlConfig(survey_id=7, sources=[CENSUS, HMIS], merge={"connectors": ["hmis"]})
+    assert EtlConfig(survey_id=7, sources=[CENSUS, HMIS, WEB], merge={"connectors": ["hmis"]})

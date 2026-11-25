@@ -46,7 +46,9 @@ def _fetch_source(request: dict, taken: set[str]) -> FetchSource:
     elif connector == "hmis":
         key, label, refresh = "hmis", "HMIS", "recent_years"
     else:
-        key, label, refresh = _slug(host), request.get("name") or host, "every_run"
+        # Generic sources land in their own ds_<id> tables, not the dashboard;
+        # re-pulling them nightly would only pile up unused tables.
+        key, label, refresh = _slug(host), request.get("name") or host, "once"
     return FetchSource(key=_unique_key(key, taken), label=label, request=request,
                        refresh=refresh)
 

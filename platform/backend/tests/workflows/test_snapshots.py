@@ -38,9 +38,11 @@ def test_write_and_query_snapshots(db):
 def test_query_defaults_to_latest_snapshotted_run(db):
     wf, first = _run(db, 1102)
     snapshots.write_snapshots(db, first, [_row("KPI-01", 1.0)])
+    first.status = "succeeded"; db.commit()  # one active run per workflow at a time
     second = WorkflowRun(workflow_id=wf.id, workflow_version=1, trigger="manual", status="running")
     db.add(second); db.commit()
     snapshots.write_snapshots(db, second, [_row("KPI-01", 2.0)])
+    second.status = "succeeded"; db.commit()
     third = WorkflowRun(workflow_id=wf.id, workflow_version=1, trigger="manual", status="failed")
     db.add(third); db.commit()  # no snapshots
     assert [r["value"] for r in snapshots.query(db, wf.id)] == [2.0]

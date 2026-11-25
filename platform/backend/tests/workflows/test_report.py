@@ -113,3 +113,12 @@ def test_failed_run_gets_short_report(db):
     sections = build_sections(ctx, diff, pd.DataFrame(columns=snapshots.FIELDS))
     assert [s.title for s in sections] == ["Survey", "What's new", "Data issues"]
     assert "merge refused" in _texts(sections)
+
+
+def test_summary_text_failed_source_not_on_dashboard():
+    diff = {"first_run": False, "new_periods": [], "kpi_changes": [],
+            "sources": {"failed": [{"key": "csv", "label": "Rainfall CSV", "error": "429",
+                                    "stale_since": None, "feeds_dashboard": False}]}}
+    text = summary_text(diff)
+    assert "Rainfall CSV" in text and "last good data" not in text
+    assert "not part of the dashboard" in text

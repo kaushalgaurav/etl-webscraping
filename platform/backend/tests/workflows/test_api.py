@@ -124,3 +124,44 @@ def test_snapshots_and_notifications_endpoints(db):
     unread = client.get("/notifications", params={"partner_id": 10, "unread_only": True}).json()
     assert note.id not in [n["id"] for n in unread]
     assert client.post(f"/notifications/{note.id}/read", params={"partner_id": 11}).status_code == 404
+
+
+def test_survey_id_taken_from_config_and_mismatch_refused(db):
+    no_top = {**body(1510)}
+    no_top.pop("survey_id")
+    created = client.post("/workflows", json=no_top)
+    assert created.status_code == 201 and created.json()["survey_id"] == 1510
+    assert client.post("/workflows", json={**body(1511), "survey_id": 1512}).status_code == 422
+    wf = created.json()
+    moved = client.put(f"/workflows/{wf['id']}", json={"config": config(1513)})
+    assert moved.status_code == 422 and "survey" in moved.text
+
+
+def test_unmergeable_website_table_refused_when_needed(db):
+    from app.models import WebTable
+    page = "https://example.org/nfhs"
+    db.add(WebTable(survey_id=1514, name="nfhs5", page_url=page,
+                    source_locator={"kind": "table", "index": 0}, place_column="District",
+                    state_name="Bihar", year="2019-2020"))
+    db.commit()
+    web = {"kind": "web", "key": "nfhs", "label": "NFHS", "page_url": page,
+           "tables": [{"locator": {"kind": "table", "index": 0}, "name": "nfhs5"}]}
+    hmis = config(1514)["sources"][1]
+    response = client.post("/workflows", json={**body(1514),
+                                               "config": {"survey_id": 1514,
+                                                          "sources": [hmis, web]}})
+    assert response.status_code == 422, response.text
+    assert "nfhs5" in response.text
+    # Census + HMIS reach two without the website table: fine.
+    ok = client.post("/workflows", json={**body(1514), "config": {
+        "survey_id": 1514, "sources": [*config(1514)["sources"], web]}})
+    assert ok.status_code == 201, ok.text
+
+
+def test_website_table_not_saved_yet_is_allowed(db):
+    web = {"kind": "web", "key": "new", "label": "New page", "page_url": "https://new.example/x",
+           "tables": [{"locator": {"kind": "table", "index": 1}, "name": "fresh"}]}
+    hmis = config(1515)["sources"][1]
+    response = client.post("/workflows", json={**body(1515), "config": {
+        "survey_id": 1515, "sources": [hmis, web]}})
+    assert response.status_code == 201, response.text

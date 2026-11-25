@@ -71,6 +71,9 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_workflow_runs_workflow_id'), 'workflow_runs', ['workflow_id'], unique=False)
+    op.create_index('uq_workflow_runs_one_active', 'workflow_runs', ['workflow_id'], unique=True,
+                    sqlite_where=sa.text("status IN ('queued', 'running')"),
+                    postgresql_where=sa.text("status IN ('queued', 'running')"))
     op.create_table('metric_snapshots',
     sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
     sa.Column('run_id', sa.String(length=16), nullable=False),
@@ -119,6 +122,7 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_metric_snapshots_run_id'), table_name='metric_snapshots')
     op.drop_index('ix_metric_snapshots_lookup', table_name='metric_snapshots')
     op.drop_table('metric_snapshots')
+    op.drop_index('uq_workflow_runs_one_active', table_name='workflow_runs')
     op.drop_index(op.f('ix_workflow_runs_workflow_id'), table_name='workflow_runs')
     op.drop_table('workflow_runs')
     op.drop_index('uq_workflows_partner_type_survey', table_name='workflows')
