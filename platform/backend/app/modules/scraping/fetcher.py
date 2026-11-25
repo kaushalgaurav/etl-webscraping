@@ -206,7 +206,29 @@ class Fetcher:
         return ScrapeBlocked(
             "slow_response", message("slow_response", n=settings.request_timeout_seconds), url)
 
-    def _send(self, url: str, referer: str | None = None) -> requests.Response:
+    def send(self, method: str, url: str, *, body: str | None, headers: dict[str, str],
+             max_bytes: int) -> Fetched:
+        """Replay a data feed the page asked for itself: any method, a body and the
+        page's own request headers. Same address guard, pacing, deadline, retry on
+        429/503 and size cap as `get`; robots.txt is not consulted (a feed is part
+        of a page already read) and redirects are not followed (feeds don't redirect)."""
+        check_url(url)
+        resp = self._send(url, None, method=method, body=body, headers=headers)
+        host = urlsplit(url).netloc
+        if resp.status_code in RETRY_STATUSES and self._refusals.get(host, 0) < MAX_RETRIES_PER_HOST:
+            self._refusals[host] = self._refusals.get(host, 0) + 1
+            wait = _retry_after(resp.headers.get("Retry-After"))
+            if wait < self.deadline.remaining():
+                resp.close()
+                time.sleep(wait)
+                resp = self._send(url, None, method=method, body=body, headers=headers)
+        content = self._read(resp, url, max_bytes)
+        return Fetched(url=url, final_url=url, status=resp.status_code,
+                       content_type=resp.headers.get("Content-Type"), content=content,
+                       filename=_filename(url, None))
+
+    def _send(self, url: str, referer: str | None = None, *, method: str = "GET",
+              body: str | None = None, headers: dict[str, str] | None = None) -> requests.Response:
         if self.deadline.expired():
             raise ScrapeBlocked(
                 "timeout", message("timeout", n=settings.scrape_scan_seconds), url)
@@ -216,9 +238,15 @@ class Fetcher:
             raise ScrapeBlocked(
                 "timeout", message("timeout", n=settings.scrape_scan_seconds), url)
         try:
-            headers = {"Referer": referer} if referer else None
-            return self._session.get(url, allow_redirects=False, stream=True, timeout=timeout,
-                                     headers=headers)
+            sent = dict(headers or {})
+            if referer:
+                sent["Referer"] = referer
+            if method.upper() == "GET" and not body:
+                return self._session.get(url, allow_redirects=False, stream=True,
+                                         timeout=timeout, headers=sent or None)
+            return self._session.request(method, url, data=body.encode("utf-8") if body else None,
+                                         allow_redirects=False, stream=True, timeout=timeout,
+                                         headers=sent or None)
         except requests.Timeout as exc:
             raise self._timed_out(url) from exc
         except requests.exceptions.SSLError as exc:
