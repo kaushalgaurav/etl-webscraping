@@ -425,6 +425,22 @@ class NameTaken(ValueError):
 KINDS = ("count", "rate", "unknown")
 
 
+def rename_stored_figures(db: Session, table: WebTable, old_meta: dict, new_meta: dict) -> None:
+    """Rename a feed table's figures on every stored row (raw, clean, master) from
+    their names in `old_meta` to those in `new_meta`. Does not commit."""
+    old = {f: (m.get("name") or f) for f, m in old_meta.items()}
+    moves = {old[f]: m["name"] for f, m in new_meta.items() if f in old and old[f] != m["name"]}
+    # Through placeholder names, so swapping two names never collides.
+    for step in (lambda i, o, n: (o, f"\x00{i}"), lambda i, o, n: (f"\x00{i}", n)):
+        for i, (o, n) in enumerate(moves.items()):
+            src, dst = step(i, o, n)
+            db.query(WebRaw).filter(WebRaw.web_table_id == table.id, WebRaw.column_name == src) \
+                .update({WebRaw.column_name: dst}, synchronize_session=False)
+            for model in (WebClean, WebMaster):
+                db.query(model).filter(model.web_table_id == table.id, model.indicator == src) \
+                    .update({model.indicator: dst}, synchronize_session=False)
+
+
 def rename_table(db: Session, key: str, *, name: str | None = None,
                  indicators: dict[str, dict] | None = None) -> dict:
     """Rename a Website table and, for a live feed, its figures. A figure's name
@@ -462,17 +478,7 @@ def rename_table(db: Session, key: str, *, name: str | None = None,
         names = [m["name"].lower() for m in meta.values()]
         if len(names) != len(set(names)):
             raise ValueError("Two figures can't have the same name.")
-        old = {f: (table.indicator_meta or {})[f].get("name") or f for f in meta}
-        moves = {old[f]: meta[f]["name"] for f in meta if old[f] != meta[f]["name"]}
-        # Through placeholder names, so swapping two names never collides.
-        for step in (lambda i, o, n: (o, f"\x00{i}"), lambda i, o, n: (f"\x00{i}", n)):
-            for i, (o, n) in enumerate(moves.items()):
-                src, dst = step(i, o, n)
-                db.query(WebRaw).filter(WebRaw.web_table_id == table.id, WebRaw.column_name == src) \
-                    .update({WebRaw.column_name: dst}, synchronize_session=False)
-                for model in (WebClean, WebMaster):
-                    db.query(model).filter(model.web_table_id == table.id, model.indicator == src) \
-                        .update({model.indicator: dst}, synchronize_session=False)
+        rename_stored_figures(db, table, table.indicator_meta or {}, meta)
         table.indicator_meta = meta
     if name is not None:
         table.name = name

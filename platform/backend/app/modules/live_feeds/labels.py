@@ -69,6 +69,12 @@ def _is_label(text: str) -> bool:
     return bool(_LETTERS.search(text)) and parse_number(text) is None
 
 
+def _is_part(label: str) -> bool:
+    """A lone short word next to a number (Public, Private, Female) names a part
+    of the card's figure, not the figure."""
+    return " " not in label and len(label) <= 12
+
+
 def _inside(node, container) -> bool:
     return node is container or any(p is container for p in node.parents)
 
@@ -86,13 +92,16 @@ def page_numbers(html: str) -> list[PageNumber]:
                 break
             labels = [_clean(s) for s in container.find_all(string=True)
                       if _clean(s) and not _inside(s, inner) and _is_label(_clean(s))]
-            if labels:
-                first = labels[0]
-                if not qualifier and _QUALIFIER.match(first):
-                    qualifier = first
-                else:
-                    title = first[:MAX_TITLE]
-                    break
+            for label in labels:
+                # Period and filter labels (Overall, Last 30 Days, Public) say which
+                # part of a figure this is; the nearest one is kept, the rest skipped.
+                if _QUALIFIER.match(label) or _is_part(label):
+                    qualifier = qualifier or label
+                    continue
+                title = label[:MAX_TITLE]
+                break
+            if title:
+                break
             inner, container = container, container.parent
         if title:
             out.append(PageNumber(value=value, text=text, title=title, qualifier=qualifier))

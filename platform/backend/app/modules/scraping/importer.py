@@ -41,6 +41,7 @@ from app.modules.scraping.service import (
     has_saved_tables,
 )
 from app.modules.web_warehouse import schema as web_schema
+from app.modules.web_warehouse import service as web_service
 from app.modules.web_warehouse.years import financial_years
 
 # datasets.name is VARCHAR(255).
@@ -235,6 +236,8 @@ def _save_feed(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict
     table.template = live["template"]
     table.level = live["level"]
     table.place_column = live.get("place_field")
+    if replaced:  # figures renamed at this Save: earlier snapshots take the new names too
+        web_service.rename_stored_figures(db, table, table.indicator_meta or {}, meta)
     table.indicator_meta = meta
     table.status = "saved"
     table.match_summary = None

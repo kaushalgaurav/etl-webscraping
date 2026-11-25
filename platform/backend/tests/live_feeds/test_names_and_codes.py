@@ -228,3 +228,25 @@ def test_a_single_letter_after_a_number_is_not_billions():
     assert labels.parse_number("58.2 L") is None
     assert labels.parse_number("1.2 Cr") == 12_000_000
     assert labels.parse_number("5.8 Lakh") == 580_000
+
+
+NHA_PAGE = """
+<div class="card"><h5>Ayushman Cards Created</h5>
+  <div class="row">
+    <div><span>Overall</span><b>49,84,37,129</b></div>
+    <div><span>Last 30 Days</span><b>31,34,730</b></div>
+    <div><span>Yesterday</span><b>1,38,348</b></div>
+  </div></div>
+<div class="card"><h5>Hospitals Empanelled under AB PM-JAY</h5>
+  <div class="row"><div><span>Public</span><b>20,845</b></div>
+  <div><span>Private</span><b>18,858</b></div></div></div>
+"""
+
+
+def test_filter_labels_beside_a_number_are_not_its_title():
+    found = {n.text: n for n in labels.page_numbers(NHA_PAGE)}
+    assert found["49,84,37,129"].title == "Ayushman Cards Created"
+    assert found["49,84,37,129"].qualifier == "Overall"
+    assert found["31,34,730"].title == "Ayushman Cards Created"
+    assert found["20,845"].title == "Hospitals Empanelled under AB PM-JAY"
+    assert found["20,845"].qualifier == "Public"

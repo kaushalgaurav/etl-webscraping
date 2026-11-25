@@ -144,3 +144,15 @@ def test_save_with_no_choices_uses_the_page_names(db, tmp_path, monkeypatch, fet
     table = db.query(WebTable).filter_by(survey_id=survey).one()
     assert table.name == "Ayushman Bharat Health Accounts"
     assert table.indicator_meta == {"value": {"name": "ABHA accounts", "kind": "count"}}
+
+
+def test_saving_again_with_new_figure_names_renames_the_stored_snapshots(db, tmp_path, monkeypatch, fetcher):
+    scan, finding = feed_finding(db, tmp_path, monkeypatch)
+    survey = next(_surveys)
+    importer.run_import(db, scan.key, survey, [{"finding_id": finding.key}])  # figure "value"
+    scan2, finding2 = feed_finding(db, tmp_path, monkeypatch)
+    importer.run_import(db, scan2.key, survey, [{"finding_id": finding2.key, "indicators": {
+        "value": {"name": "ABHA accounts", "kind": "count"}}}])
+    table = db.query(WebTable).filter_by(survey_id=survey).one()
+    names = {r.column_name for r in db.query(WebRaw).filter_by(web_table_id=table.id)}
+    assert names == {"ABHA accounts"}
