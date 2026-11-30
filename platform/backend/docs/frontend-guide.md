@@ -1,0 +1,611 @@
+# Frontend guide: Website data, Auto refresh and the Assistant
+
+For the frontend developer building the Nimbli portal screens on top of this backend.
+It covers everything that changed or is new:
+
+| # | Screen | What it does |
+|---|---|---|
+| 1 | **Fetch Data → Website** | Paste any page link, see what was found, tick tables, save them to the survey |
+| 2 | **Fetched Data → Website tables** | List saved website tables, clean them, rename them |
+| 3 | **Merge Data** | Website tables can now be merged with Census/HMIS |
+| 4 | **Auto refresh** | A survey refreshes itself on a schedule; runs, PDF reports, sources |
+| 5 | **Notifications** | "Refresh finished / failed" messages |
+| 6 | **Assistant (chat)** | Ask questions about the survey, approve proposed changes, previous chats |
+
+Full field lists and a "Try it out" button for every endpoint are in the live API docs:
+`https://<host>/etl/docs`.
+
+---
+
+## 0. Basics (read first)
+
+### Base URL
+The API is deployed under `/etl`. Every path below is relative to it:
+`POST /scrape/scan` means `POST https://<host>/etl/scrape/scan`.
+
+### No login, no partner
+- There is **no authentication** yet. The portal identifies the person with a `user_id`
+  query parameter (any string up to 64 characters, e.g. the portal's user id). It is
+  required on every `/agent/...` call and used to filter notifications.
+- **Do not send `partner_id`** anywhere. White-label is postponed; every request works on
+  Nimbli's data. (If an old screen still sends it, the server ignores it.) Responses no
+  longer contain `partner_id`.
+
+### Survey
+`survey_id` (integer) is the survey the user is working in. Website saves, tables, merges,
+refreshes and chats all belong to one survey. Send the currently selected survey.
+
+### Errors
+Errors come back with an HTTP status and a JSON body:
+```json
+{ "detail": "No such Website table." }
+```
+For `422` (bad input) `detail` is a **list**:
+```json
+{ "detail": [ { "loc": ["body", "message"], "msg": "String should have at least 1 character", "type": "string_too_short" } ] }
+```
+Show `detail` as text if it is a string; for a list, join `loc` (without the first item) + `msg`.
+
+| Status | Meaning |
+|---|---|
+| 200 / 201 / 204 | OK (204 = no body) |
+| 202 | Accepted: work started in the background, you get a **job** or **run** to poll |
+| 404 | Not found (or belongs to someone else) |
+| 409 | Conflict: already running, already decided, already saved, name taken |
+| 422 | Bad input (see above) |
+| 503 | The assistant's model is unavailable right now |
+
+### Background jobs (used by Website search, Website save, Merge)
+Long work never runs inside the request. The endpoint returns **202** with a job:
+```json
+{
+  "id": "4f2c…", "job_type": "scrape_scan", "status": "queued",
+  "progress": null, "result": { "request": { "scan_id": "9b1e…", "url": "https://…" } },
+  "error": null, "source_id": null, "dataset_id": null,
+  "created_at": "2026-11-30T10:12:01+05:30", "started_at": null, "finished_at": null
+}
+```
+Poll `GET /jobs/{id}` every ~2 seconds until `status` is `succeeded` or `failed`.
+
+| `status` | Show |
+|---|---|
+| `queued`, `running` | spinner + `progress` text (a human sentence, e.g. "Reading file 3 of 12") |
+| `succeeded` | done; details in `result` |
+| `failed` | `error` (human-readable text) |
+
+Stop polling when the user leaves the screen.
+
+### Dates
+All timestamps are ISO 8601 strings with a time zone offset. Show them in the user's local time.
+
+---
+
+## 1. Fetch Data → Website (search a page, save tables)
+
+### The flow
+```
+[1] User pastes a link ──► POST /scrape/scan ──► job (202)
+[2] Poll GET /jobs/{job_id} until done            (a search takes 5 s – 10 min)
+[3] GET /scrape/scans/{scan_id} ──► review screen: tables, files, text, problems
+[4] User ticks tables, fills pickers ──► POST /scrape/scans/{scan_id}/import ──► job (202)
+[5] Poll GET /jobs/{job_id} until done ──► "Saved N tables"
+[6] Next: Fetched Data → Website tables → Clean (section 2), then Merge (section 3)
+```
+Nothing is stored in the survey until step 4. Unsaved searches expire after 24 hours.
+
+### 1.1 Start a search
+`POST /scrape/scan`
+```json
+{ "url": "https://example.gov.in/district-report", "include_files": true, "render": "auto" }
+```
+| Field | Type | Notes |
+|---|---|---|
+| `url` | string, required | Any public page, or a direct link to a file (CSV, Excel, PDF, Word, ZIP) |
+| `include_files` | bool, default `true` | Also download and read files the page links to |
+| `render` | `"auto"` (default) \| `"always"` \| `"never"` | Open the page in a hidden browser. `auto` = only when needed. Leave at `auto` unless the user picks otherwise |
+
+Reply: **202** + job (`job_type: "scrape_scan"`). The scan id is in the job **right away**:
+`job.result.request.scan_id`. Keep it; it's what you navigate to.
+
+Errors: `422` for an address that can't be searched (e.g. not http/https, private address).
+
+### 1.2 Wait
+Poll `GET /jobs/{job_id}`. Show `progress`. Searches with a browser or many files can take
+minutes (hard limit 10 minutes). While waiting, you can also show the scan itself
+(`GET /scrape/scans/{scan_id}`, `status: "running"`).
+
+### 1.3 Recent searches (optional list screen)
+`GET /scrape/scans?limit=20` (1–100)
+```json
+[ { "scan_id": "9b1e…", "url": "https://…", "status": "done",
+    "created_at": "…", "expires_at": "…", "summary": { … } } ]
+```
+Scan `status`: `running`, `done`, `failed`, `importing`, `imported` (everything ticked was saved), `expired`.
+
+### 1.4 Review screen
+`GET /scrape/scans/{scan_id}` returns the **manifest**:
+```json
+{
+  "scan_id": "9b1e…", "url": "https://…", "final_url": "https://…", "status": "done",
+  "rendered_in_browser": false, "error": null, "job_id": "4f2c…",
+  "created_at": "…", "finished_at": "…", "expires_at": "…", "summary": { … },
+  "tables": [ TableFinding, … ],
+  "files":  [ FileFinding, … ],
+  "text":   [ TextFinding, … ],
+  "blocked": [ { "what": "https://…/report.pdf", "code": "captcha",
+                 "message": "The site asks for a CAPTCHA.", "suggestion": "…" } ]
+}
+```
+
+**Show on the screen:**
+1. Header: `final_url`, `status` badge, "opened in a browser" badge when `rendered_in_browser`,
+   dates, and `error` in red if present.
+2. **Problems** (`blocked`): one yellow notice per entry: `message` (+ `suggestion` if any). `code` values:
+   `bot_protection`, `captcha`, `login_required`, `form_gated`, `needs_browser`,
+   `browser_unavailable`, `browser_failed`, `private_address`, `too_large`, `timeout`,
+   `slow_response`, `too_many_files`, `unsupported`, `http_error`, `fetch_failed`,
+   `certificate_error`, `robots_disallowed`. Just show the message; don't hard-code texts.
+3. **Tables found**: one row/card per `tables[]` item, with a tick box (see below).
+4. Files (`files[]`) and Text (`text[]`): read-only lists.
+
+**TableFinding**
+```json
+{
+  "finding_id": "a1b2…",
+  "kind": "html_table",
+  "title": "District-wise institutional deliveries",
+  "default_name": "example.gov.in - District-wise institutional deliveries",
+  "rows": 38, "columns": 6,
+  "column_names": ["S.No", "District", "2019-20", "2020-21", …],
+  "preview": [["1", "Araria", "12345", …], …],
+  "suggested": "keep",
+  "imported_dataset_id": null,
+  "parent_id": null,
+  "locator": { … },
+  "signals": {
+    "joinable": { "place_column": "District", "state_column": null, "level": "district",
+                  "matched": 37, "total": 38, "unmatched": ["Kaimur (Bhabua)"] },
+    "live": null
+  }
+}
+```
+| Field | Use |
+|---|---|
+| `kind` | `html_table`, `rendered_table`, `embedded`, `file_table`, `pdf_table`, `docx_table`, `feed` (data feed behind a chart) |
+| `suggested` | `"keep"` → **tick by default**; `"skip"` → leave unticked |
+| `imported_dataset_id` | not null → already saved: show "already saved" and **disable** the tick box |
+| `preview` + `column_names` | first rows, for a small preview table (rows are arrays in column order) |
+| `signals.joinable` | the backend's guess of the district/state columns. Show "37 of 38 places match a district (column "District")". Use `place_column` / `state_column` as **picker defaults** |
+| `signals.live` | present → this is a **live feed** (section 1.6) |
+| `parent_id` | for tables read from a file: the file's `finding_id` |
+
+Buttons per table:
+- **See all rows**: `GET /scrape/scans/{scan_id}/findings/{finding_id}/rows?limit=50&offset=0`
+  (limit up to 1000) → `{ "total": 38, "columns": [...], "rows": [ {col: value}, … ] }`
+- **Download CSV**: link to `GET /scrape/scans/{scan_id}/findings/{finding_id}/download`
+  (file download; for a file finding it is the file as fetched).
+
+**FileFinding**: `{ finding_id, name, url, content_type, bytes, extracted, flags[], produced[] }`
+(`produced` = finding ids of the tables read from it; `flags` e.g. `scanned`, `timeout`, `zip_truncated`).
+**TextFinding**: `{ finding_id, title, source, characters, snippet }`.
+
+**Discard**: `DELETE /scrape/scans/{scan_id}` → 204 (only for searches that weren't saved).
+
+### 1.5 Save the ticked tables (ordinary tables)
+`POST /scrape/scans/{scan_id}/import` (**one request for all ticked tables**)
+```json
+{
+  "survey_id": 7,
+  "items": [
+    {
+      "finding_id": "a1b2…",
+      "name": "Bihar district deliveries",
+      "place_column": "District",
+      "state_name": "Bihar",
+      "year": "2020-2021",
+      "columns": ["2020-21"]
+    }
+  ]
+}
+```
+Per ticked table, the user fills in a small form. Defaults come from `signals.joinable`.
+
+| Field | Picker | Notes |
+|---|---|---|
+| `name` | text, default `default_name` | Max 200 characters. Becomes the column-name prefix after Merge, so the same table across years should keep one name |
+| `place_column` | drop-down of `column_names`, default `joinable.place_column` | The column with district names |
+| **State**: `state_column` **or** `state_name` | radio: "from a column" (drop-down of `column_names`, default `joinable.state_column`) / "one state for all rows" (drop-down of state names) | Send one of the two |
+| **Year**: `year` **or** `year_column` | radio: "one year for all rows" (drop-down from `GET /warehouse/web/years`, e.g. `"2019-2020"`) / "from a column" | Send one of the two |
+| `indicator_column` | optional drop-down | Only for "long" tables (one row per district per indicator, e.g. NFHS) |
+| `columns` | optional multi-select of `column_names` | Value columns to keep; omit = keep all |
+
+`GET /warehouse/web/years` → `["2005-2006", …, "2025-2026"]` (financial years).
+
+Reply: **202** + job (`job_type: "scrape_import"`). Poll it. **Disable the Save button while
+saving.** A second click sends a second save and gets a 409.
+
+On `succeeded`, `job.result.items` has one entry per table:
+```json
+{ "finding_id": "a1b2…", "web_table_id": "c3d4…", "dataset_id": "…",
+  "rows": 38, "values": 37, "replaced": false }
+```
+Show "Saved N table(s): 37 values …". `replaced: true` means an earlier save of the same page +
+table + year was replaced (another year is added beside it, not replaced).
+
+Errors on the POST: `409` (scan is already being saved, or a table was already saved),
+`404` (scan expired/deleted), `422` (bad fields).
+
+### 1.6 Live feeds (dashboards like ABDM, PM-JAY)
+Some pages draw their charts from data feeds. These findings have `signals.live`:
+```json
+"live": {
+  "name": "…", "suggested_name": "ABHA numbers created",
+  "summary": "ABHA numbers — 36 states, drills down to districts",
+  "level": "state",
+  "indicators": { "abhaCount": "count", "linkedPct": "rate" },
+  "labels": { "abhaCount": { "name": "ABHA numbers created", "how": "page",
+                             "evidence": "Overall 98,97,53,978" } },
+  "sample": [ { "place": "Bihar", "values": { "abhaCount": 81234567 } } ],
+  "dropped": ["Unknown"],
+  "code_list": false,
+  "replay": "http",
+  "needs_token": false
+}
+```
+**Review screen:** show a "live feed" badge, `suggested_name` and `summary`.
+- `code_list: true` → it's the page's state drop-down, not data: show a warning, leave unticked.
+- `replay: "browser"` → badge "read through the browser".
+- Findings with `kind: "feed"` but **no** `live` are feeds without places (trends, filter lists).
+  List them under "Other data feeds" and leave them unticked.
+- Put live feeds first.
+
+**Save form for a live feed:** no district/state/year pickers. Place, level and date come
+from the feed. Show:
+- **Name**: default `suggested_name` → `name` → `default_name`.
+- **One row per figure** (`indicators` keys): a "keep" tick box, a name box (default
+  `labels[field].name` or the field name), and a kind drop-down `count | rate | unknown`
+  (default `indicators[field]`).
+- Where the name came from (`labels[field].how`):
+  - `"page"`: "from the page", with `evidence` as a tooltip;
+  - `"assistant"`: "assistant's guess, check";
+  - no label: "type a name".
+- `sample` as an example ("Bihar 81,234,567").
+
+Item to send:
+```json
+{ "finding_id": "e5f6…", "name": "ABHA numbers created",
+  "indicators": { "abhaCount": { "name": "ABHA numbers created", "kind": "count", "keep": true },
+                  "linkedPct":  { "name": "Linked %", "kind": "rate", "keep": false } } }
+```
+Only `count` figures are ever added up; rates are never summed.
+Each later save or refresh of the same feed adds a dated **snapshot**.
+On the result, `states_failed` (list) means some states couldn't be read this time.
+
+---
+
+## 2. Fetched Data → Website tables
+
+### 2.1 List
+`GET /warehouse/web/tables?survey_id=7`
+```json
+[ {
+  "web_table_id": "c3d4…", "name": "Bihar district deliveries", "page_url": "https://…",
+  "kind": "table",
+  "state_name": "Bihar", "state_column": null, "year": "2020-2021", "year_column": null,
+  "indicator_column": null,
+  "status": "saved",
+  "rows": 38, "values": 37,
+  "match_summary": { "matched": 37, "total": 38, … },
+  "mergeable": false, "reason": "not cleaned",
+  "levels": [], "indicators": null, "latest_as_of": null,
+  "created_at": "…", "updated_at": "…"
+} ]
+```
+Columns to show: Name, Page (link), Year (or, for `kind: "feed"`, "latest copy" + `latest_as_of`),
+State (or for feeds `levels`, e.g. `state + district`), Values, Status, Places matched
+(`match_summary.matched` of `total`), Ready to merge (`mergeable` → "yes", else show `reason`).
+
+- `status`: `saved` (just saved), `cleaned` (ready).
+- `reason` values: `not cleaned`, `no district column`, `no district matched`, `no year recognised`, `no place matched`.
+
+### 2.2 Clean (+ master)
+Per table or all tables of the survey:
+```
+POST /warehouse/web/clean?survey_id=7&table=c3d4…     (omit table = all)
+POST /warehouse/web/master?survey_id=7&table=c3d4…
+```
+Call clean, then master. Both return a summary (`{ "rows": …, … }`). Then reload the list;
+the table should now be `cleaned` / `mergeable: true`.
+Optional body for clean: `{ "operations": [ … ] }` (omit = standard cleaning).
+
+Data preview of a layer: `GET /warehouse/web/rows?survey_id=7&layer=web_clean&limit=50&offset=0`
+(layers `web_raw`, `web_clean`, `web_master`) → `{ "total", "columns", "rows": [ {…} ] }`.
+Any other query parameter filters on a real column, e.g. `&state_name=Bihar`.
+
+### 2.3 Rename
+`PATCH /warehouse/web/tables/{web_table_id}`
+```json
+{ "name": "New table name",
+  "indicators": { "abhaCount": { "name": "ABHA numbers", "kind": "count" } } }
+```
+`indicators` only for live feeds (`kind: "feed"`; current values are in the list's `indicators`).
+Reply includes a `note` to show. Tell the user to **merge again** so dashboard columns use the new names.
+Errors: `404`, `409` (name already used in this survey), `422`.
+
+### 2.4 State values (live feeds only)
+`GET /warehouse/web/state-values?survey_id=7` (optional `indicator=…`, `history=true`)
+→ `{ "survey_id": 7, "values": [ { "table", "indicator", "kind", "state_name", "year", "value", "as_of" } ] }`.
+These are the sources' own state figures (latest per state and year).
+
+---
+
+## 3. Merge Data (website tables added)
+
+`POST /datasets/merge` → 202 + job (`job_type: "merge"`), poll it.
+```json
+{ "survey_id": 7, "connectors": ["census", "hmis"], "web_tables": ["c3d4…", "e5f6…"], "name": "HMIS + NFHS-5" }
+```
+- On the Merge screen, list Census/HMIS as before, plus **Website tables** from
+  `GET /warehouse/web/tables?survey_id=…`. Each one gets a tick box:
+  - `mergeable: true`: ticked, "ready".
+  - A live feed (`kind: "feed"`) with `reason: "not cleaned"`: ticked as well, "ready · cleaned on merge".
+    Before merging, call `POST /warehouse/web/master?survey_id=…` once.
+  - Anything else: disabled, with `reason` shown.
+- A merge with only website tables is allowed.
+- Website columns in the merged table are named `web_<table name>_<indicator>`.
+- Latest merge: `GET /datasets/merge?survey_id=7&limit=1` → `{ runs: [...], total, columns: [...] , … }`.
+- `/kpi/aggregate` replies now also have a `state_values` block (live-feed state figures).
+
+---
+
+## 4. Auto refresh (workflows)
+
+One automatic refresh per survey. Each run does: fetch → clean/master → merge → KPIs →
+compare with last run → PDF report → notification.
+
+### 4.1 Screen states
+`GET /workflows?survey_id=7` → list (0 or 1 items).
+- **Empty** → "Set up auto refresh" (4.2).
+- **One** → workflow screen (4.3) for `list[0].id`.
+
+### 4.2 Set up
+1. Get a draft from what the survey already fetched:
+   `POST /workflows/etl_refresh/adopt?survey_id=7` →
+   `{ "draft": { "type": "etl_refresh", "survey_id": 7, "name": "…", "config": { "survey_id": 7, "sources": [ … ] }, "schedule": {…} }, "source_state": { … } }`
+   `404` with a message if the survey has nothing fetched yet: offer an empty setup or tell the
+   user to fetch Census/HMIS/Website data first.
+2. Show the sources (label + how often) and a schedule picker.
+3. Save: `POST /workflows` (201)
+```json
+{ "type": "etl_refresh", "survey_id": 7, "name": "Survey 7",
+  "config": { …draft.config… },
+  "schedule": { "kind": "daily", "time": "02:30", "weekday": null },
+  "enabled": true,
+  "source_state": { …from adopt… } }
+```
+Schedule: `kind` = `daily` | `weekly` | `manual`; `time` = `"HH:MM"` **IST** (omit/null → the
+server picks a time between 01:00 and 05:00); `weekday` 0 = Monday … 6 = Sunday (weekly only).
+Errors: `409` (survey already has one), `422` (setup invalid, e.g. fewer than two sources; show `detail`).
+
+### 4.3 Workflow screen
+`GET /workflows/{id}`
+```json
+{ "id": "…", "type": "etl_refresh", "survey_id": 7, "name": "…",
+  "config": { "sources": [ { "key": "census", "label": "Census 2011", "kind": "fetch",
+                             "refresh": "once", "request": { "url": "…" } },
+                           { "key": "hmis", "label": "HMIS", "kind": "fetch",
+                             "refresh": "recent_years", "recent_years": 2, … },
+                           { "key": "web:…", "label": "example.gov.in", "kind": "web",
+                             "refresh": "every_run", "tables": [ { "name": "…" } ] } ] },
+  "schedule": { "kind": "daily", "time": "02:30", "weekday": null },
+  "next_run_at": "…", "enabled": true, "version": 3,
+  "source_state": { "census": { "last_fetched_at": "…", "last_status": "succeeded" } },
+  "last_run": { …RunOut… } , "current_merge_dataset_id": "…",
+  "created_at": "…", "updated_at": "…" }
+```
+Show the name, enabled badge, schedule text and `next_run_at`.
+
+Sources table, one row per `config.sources[]`:
+- `label`;
+- what it covers: `request.url` for fetch sources, the table names for web sources;
+- how often:
+  - `once` → "Only once";
+  - `every_run` → "Every run";
+  - `recent_years` → "Latest N years, every run";
+- last fetched: `source_state[key].last_fetched_at` and `source_state[key].last_status`.
+
+Actions:
+| Button | Call |
+|---|---|
+| Run now | `POST /workflows/{id}/run` → 202 `{ "run_id": "…", "status": "queued" }`; `409` if a run is going |
+| Enable / Disable | `PUT /workflows/{id}` `{ "enabled": false }` |
+| Change schedule | `PUT /workflows/{id}` `{ "schedule": { … } }` |
+| Rename | `PUT /workflows/{id}` `{ "name": "…" }` |
+| Remove a source | `DELETE /workflows/{id}/sources/{key}` (URL-encode the key); stored data is kept and the run won't add it back. `422` if fewer than two sources would remain |
+
+**New in this survey** box: `GET /workflows/{id}/sources/available` → `{ "available": [ … ] }`
+```json
+{ "key": "…", "label": "example.gov.in", "tables": ["Table A"], "address": "https://…",
+  "adds_to": null, "refresh": "every_run", "recent_years": null,
+  "options": [ { "refresh": "every_run", "label": "Every run" }, { "refresh": "once", "label": "Only once" } ],
+  "last_fetched_at": "…" }
+```
+These were fetched or saved into the survey after the refresh was set up. The next run adds
+them by itself; **Add now** does it straight away:
+`POST /workflows/{id}/sources` `{ "key": "…", "refresh": "every_run" }` (omit `refresh` for the suggested one;
+`recent_years` 1–5 for HMIS). If `adds_to` is set, it's a new table on a page the refresh
+already reads: show "new figures for <label>", no picker.
+
+### 4.4 Runs
+- List: `GET /workflows/{id}/runs?limit=20` → `RunOut[]`:
+  `{ id, workflow_id, workflow_version, trigger ("manual" | "schedule"), status, summary, error, report_path, created_at, started_at, finished_at }`.
+- Run `status`: `queued`, `running` (poll every 2–4 s), `succeeded`, `partial`, `failed`, `skipped`, `interrupted`.
+- Detail: `GET /workflows/runs/{run_id}` → the run + `steps[]`
+  (`{ position, name, status, result, warnings[], error, started_at, finished_at }`).
+  Draw a step list (fetch, clean, merge, kpis, checks, report, notify) with status and warnings.
+- `summary` (when finished): `first_run`, `latest_period`, `new_periods[]`, `kpi_changes[]`, `findings[]`.
+  One line, e.g. "Compared with the previous run · latest period 2025-26 · 4 KPI changes".
+- PDF: when `report_path` is not null, link to `GET /workflows/runs/{run_id}/report.pdf`.
+
+### 4.5 KPI history (optional)
+`GET /workflows/{id}/snapshots?group_level=india&metric_key=KPI-01&period=…&run_id=…`
+→ rows `{ metric_key, metric_name, group_level, group_key, group_label, period, value, unit, source, run_id }`.
+Values are per period; never add them across periods.
+
+---
+
+## 5. Notifications
+
+- List: `GET /notifications?user_id=lokesh&unread_only=true` → `[ { id, user_id, kind, title, body, link, read_at, created_at } ]`
+- Mark read: `POST /notifications/{id}/read` → 204
+- `kind`: `refresh_succeeded`, `refresh_partial`, `refresh_failed`, …
+  `link`: `{ "workflow_id": "…", "run_id": "…" }`: open that run on the Auto refresh screen.
+- Unread badge in the header: count of `unread_only=true`, refreshed every minute or so.
+
+---
+
+## 6. Assistant (chat)
+
+A chat panel for the current survey. It answers from stored data. Every number in an answer
+is checked against the data. It can **propose** changes (set up/adjust auto refresh, run a
+refresh, add/remove a source), which do nothing until the user presses **Approve**.
+
+### 6.1 Endpoints
+| Call | Purpose |
+|---|---|
+| `POST /agent/chat?user_id=…` | Send one message, get the reply |
+| `GET /agent/conversations?user_id=…&survey_id=…&limit=50` | Previous chats (sidebar) |
+| `GET /agent/conversations/{id}?user_id=…&survey_id=…` | Messages of one chat |
+| `POST /agent/actions/{action_id}/approve?user_id=…` | Apply a proposed change |
+| `POST /agent/actions/{action_id}/reject?user_id=…` | Drop it |
+
+### 6.2 Send a message
+`POST /agent/chat?user_id=lokesh`
+```json
+{ "survey_id": 7, "conversation_id": "2277525bb8a9", "message": "What's new since the last refresh?" }
+```
+| Field | Notes |
+|---|---|
+| `survey_id` | The current survey. Always send it |
+| `conversation_id` | `null` / omitted → a **new chat**. An id → **continue that chat** |
+| `message` | 1–4000 characters |
+
+Reply (200):
+```json
+{
+  "conversation_id": "2277525bb8a9",
+  "text": "The last refresh ran on 29 Nov …\n\n| State | Deliveries |\n|---|---|\n| Bihar | 1,234 |",
+  "sources": [ { "tool": "aggregate", "summary": "Institutional deliveries by state" } ],
+  "pending_action": null,
+  "needs_input": null
+}
+```
+**Always store the returned `conversation_id`** and send it with the next message.
+
+**How long:** a reply takes 2–45 seconds. Set the request timeout to **at least 60 s**, show
+"Thinking…", and disable Send until the reply arrives.
+
+**Draw the reply:**
+- `text` is **Markdown, including tables**. Render it with a Markdown renderer that supports
+  GitHub tables (e.g. `marked` / `react-markdown` + `remark-gfm`). Sanitize HTML.
+  When the assistant can't verify its own wording, it answers with the data itself as tables,
+  starting with "Here is what the data shows:". That's expected.
+- `sources`: small grey line "From: aggregate, list_runs" (use `tool`; `summary` as tooltip).
+- `needs_input` (list or null): the assistant needs something before it can continue:
+  `[ { "field": "weekday", "label": "Which day of the week?", "options": ["Monday", "Tuesday"] } ]`.
+  Show the `label`s (and `options` as quick-reply chips if present). The user's answer is
+  simply the **next chat message**; there is no special endpoint.
+- `pending_action` (object or null): a proposed change. Show a card (6.4).
+
+**Errors:**
+- `503` `{ "detail": "The assistant is unavailable right now." }`: show it in the chat and let the user retry.
+- `422`: empty or too-long message.
+
+### 6.3 Previous chats (history sidebar) and resuming
+`GET /agent/conversations?user_id=lokesh&survey_id=7`
+```json
+[ { "id": "2277525bb8a9", "survey_id": 7, "title": "What's new since the last refresh?",
+    "created_at": "2026-11-27T15:28:35+05:30", "updated_at": "2026-11-27T15:28:35+05:30" } ]
+```
+- Newest activity first. `title` is the chat's first question (cut to 80 characters).
+- Omit `survey_id` to list chats from all surveys (each item says its own `survey_id`).
+- Chats with no message are not listed. `limit` 1–200 (default 50).
+
+**User clicks a chat:**
+1. `GET /agent/conversations/{id}?user_id=lokesh&survey_id=<item.survey_id>`
+   → `{ "id", "survey_id", "messages": [ { "role": "user" | "assistant", "content", "created_at" } ] }`.
+   Draw them (assistant `content` is Markdown). `404` → the chat is gone: remove it from the list.
+2. Set the current conversation to `id`. The next `POST /agent/chat` sends
+   `conversation_id: id` **and the chat's own `survey_id`**.
+
+**Rules the backend applies (good to know):**
+- An unknown `conversation_id`, or one that belongs to another user or another survey, is
+  **not an error**: the backend silently starts a **fresh chat** and the reply carries the new
+  `conversation_id`. Always replace your stored id with the one in the reply.
+- So: a chat continues only within its own survey. If the user switches survey, start a new
+  chat (or switch the survey selector to the chat's survey).
+- "New chat" button = forget the stored id and send `conversation_id: null`.
+- Old proposed-change cards are not part of `messages`; they are shown only in the reply
+  where they were made.
+
+### 6.4 Proposed changes (Approve / Reject)
+`pending_action`:
+```json
+{ "id": "act_81f…", "summary": "Change the schedule to weekly on Monday at 02:00",
+  "preview": { "before": { … }, "after": { … } } }
+```
+Card: "Proposed change", the `summary`, an expandable `preview` (show as key/value or JSON),
+and two buttons.
+- **Approve** → `POST /agent/actions/{id}/approve?user_id=lokesh`
+- **Reject** → `POST /agent/actions/{id}/reject?user_id=lokesh`
+
+Both return the action:
+```json
+{ "id": "act_81f…", "status": "approved", "summary": "…", "preview": { … },
+  "result": { … }, "error": null, "decided_by": "lokesh", "decided_at": "…", … }
+```
+| `status` | Show |
+|---|---|
+| `approved` | green "Done" + link to the Auto refresh screen |
+| `failed` | red, show `error` |
+| `rejected` | grey "Rejected" |
+
+Disable both buttons while the call runs. Errors:
+- `409`: already decided, or **out of date**. The refresh setup changed since the proposal;
+  show `detail` and suggest asking again. Keep the buttons disabled.
+- `404`: unknown action.
+
+### 6.5 Example prompts (for empty chat chips)
+- What's new since the last refresh?
+- Show the last 5 refresh runs and how they went.
+- What was the total for institutional deliveries two years ago, by state?
+- Which sources does this survey use and when were they last fetched?
+- Set up an automatic refresh for this survey.
+- Run the refresh now.
+- Change the schedule to weekly on Monday at 02:00.
+
+---
+
+## 7. Checklist of changes since the last frontend build
+
+**Removed**
+- `partner_id` query parameter on every `/workflows`, `/notifications` and `/agent` call. Stop sending it.
+- `partner_id` field in workflow and notification responses.
+
+**New endpoints**
+- `GET /agent/conversations`: previous chats list.
+- `GET /workflows/{id}/sources/available`, `POST /workflows/{id}/sources`, `DELETE /workflows/{id}/sources/{key}`.
+- `PATCH /warehouse/web/tables/{id}`: rename a website table / its figures.
+- `GET /warehouse/web/state-values`: live feed state figures.
+
+**Changed behaviour**
+- `POST /agent/chat`: an unknown/foreign `conversation_id` now starts a fresh chat (it used to be a 404).
+  Always store the `conversation_id` from the reply.
+- `GET /agent/conversations/{id}` still returns 404 for an unknown/foreign chat.
+- Website Save: the state/year picked for the whole table is now stored on every row. No frontend change needed.
+- Website Save: a second click while saving gets a 409, so lock the Save button.
+- Live feeds: save form needs no pickers; figure names/kinds can be edited (section 1.6) and renamed later (2.3).
+- Merge accepts `web_tables` and a website-only merge.
+
+**Not available yet** (don't build): login/JWT, white-label partners, survey creation and
+monitoring in the assistant (planned as later flows of the same chat).
