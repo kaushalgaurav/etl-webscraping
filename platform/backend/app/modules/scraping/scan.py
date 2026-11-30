@@ -28,6 +28,9 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import ScrapeFinding, ScrapeScan
 from app.models.common import utcnow
+from app.modules.live_feeds import discover as live_discover
+from app.modules.live_feeds import labels as page_labels
+from app.modules.live_feeds import naming as live_naming
 from app.modules.scraping import blocked, discover_browser, discover_http, feeds, files, scoring, store
 from app.modules.scraping.fetcher import Fetched, Fetcher
 from app.modules.scraping.items import TableItem, TextItem
@@ -133,6 +136,7 @@ class _Run:
         item.df = None  # let the original go as soon as the staged copy exists
         signals = scoring.score(df)
         signals["truncated"] = truncated
+        signals.update(item.extra_signals or {})
         self.tables.append(ScrapeFinding(
             external_id=fid, scan_id=self.scan.id, position=position, kind=item.kind,
             title=item.title, locator=item.locator,
@@ -222,7 +226,7 @@ class _Run:
             self.block("form_gated", page.final_url)
         self.say(f"Found {len(parsed.tables)} table(s) and {len(parsed.file_links)} file link(s)")
         if rendered is not None:
-            self.add_feeds(rendered.feeds)
+            self.add_feeds(rendered.feeds, rendered.calls, html=rendered.html)
             self.add_downloads(rendered.downloads)
 
         if self.scan.options.get("include_files", True):
@@ -272,12 +276,15 @@ class _Run:
         return dataclasses.replace(page, tables=tables, file_links=links,
                                    text=page.text or plain.text, js_shell=False)
 
-    def add_feeds(self, found: list) -> None:
+    def add_feeds(self, found: list, calls: list | None = None, html: str = "") -> None:
         """Feeds count against the scan's byte total like files, and are read
-        one at a time, each released once its tables are staged."""
+        one at a time. Their tables are staged together at the end, once the
+        live ones have names from the page (`_name_live`)."""
         if not found:
             return
         self.say(f"Found {len(found)} data feed(s)")
+        numbers = page_labels.page_numbers(html) if html else []
+        pending = []
         budget = settings.scrape_total_mb * MB
         for i in range(len(found)):
             feed, found[i] = found[i], None
@@ -291,9 +298,55 @@ class _Run:
                                    byte_budget=budget - self.bytes_used)
             self.bytes_used += result.bytes
             for table in result.tables:
-                self.stage_table(table, None)
+                live = self._live(table, feed.payload, calls or [], numbers)
+                if live:
+                    table.extra_signals = {"live": live}
+                pending.append(table)
             for exc in result.blocked:
                 self.block_exc(exc)
+        self._name_live([t.extra_signals["live"] for t in pending
+                         if (t.extra_signals or {}).get("live")], html)
+        for table in pending:
+            self.stage_table(table, None)
+
+    def _live(self, table, payload, calls: list, numbers: list) -> dict | None:
+        """What this feed table is as a live source; never fails the Search."""
+        try:
+            return live_discover.describe(table.locator, payload, calls, self.fetcher, numbers)
+        except Exception:  # noqa: BLE001
+            log.debug("Live feed detection failed", exc_info=True)
+            return None
+
+    def _name_live(self, lives: list[dict], html: str) -> None:
+        """Figures the page check left unnamed get the assistant's pick among
+        the page's chart titles (marked as a guess); each feed gets a suggested
+        table name, unique within this Search."""
+        lives = [x for x in lives if not x.get("code_list")]
+        if not lives:
+            return
+        try:
+            if html and settings.scrape_suggest_names:
+                self.say("Matching data feeds to the page's chart titles")
+                guesses = live_naming.guess(lives, page_labels.page_headings(html))
+            else:
+                guesses = {}
+        except Exception:  # noqa: BLE001 — names are a convenience, never fail the Search
+            log.debug("Feed name guesses failed", exc_info=True)
+            guesses = {}
+        used = set()
+        for i, live in enumerate(lives):
+            picked = dict(guesses.get(i) or {})
+            table_name = picked.pop("", None)
+            live["labels"] = {**picked, **(live.get("labels") or {})}  # the page check wins
+            first = next((live["labels"][f]["name"] for f in live.get("indicators") or {}
+                          if f in live["labels"]), None)
+            name = (table_name or {}).get("name") or first
+            if name:
+                base, n = name, 2
+                while name.lower() in used:
+                    name, n = f"{base} ({n})", n + 1
+                used.add(name.lower())
+                live["suggested_name"] = name
 
     def add_downloads(self, downloads: list[Fetched]) -> None:
         budget = settings.scrape_total_mb * MB

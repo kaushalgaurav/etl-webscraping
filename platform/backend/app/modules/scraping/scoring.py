@@ -161,7 +161,8 @@ def suggest(signals: dict, rows: int, columns: int) -> str:
             and not signals.get("duplicate_of")
             and rows >= 3 and columns >= 2
             and (signals.get("numeric_share") or 0) > 0
-            and not signals.get("personal_data"))
+            and not signals.get("personal_data")
+            and not (signals.get("live") or {}).get("code_list"))
     return "keep" if keep else "skip"
 
 

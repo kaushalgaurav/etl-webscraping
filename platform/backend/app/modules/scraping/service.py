@@ -181,6 +181,18 @@ def get_finding(db: Session, scan: ScrapeScan, finding_id: str) -> ScrapeFinding
     return finding
 
 
+def public_signals(signals: dict | None) -> dict | None:
+    """A finding's signals as the API shows them: a live feed's replay template
+    (addresses, bodies, header names) stays on the server; only how it replays is shown."""
+    if not signals or "live" not in signals:
+        return signals
+    live = dict(signals["live"])
+    template = live.pop("template", None) or {}
+    live["replay"] = template.get("replay", "http")
+    live["needs_token"] = bool(template.get("token"))
+    return {**signals, "live": live}
+
+
 def default_name(scan: ScrapeScan, finding: ScrapeFinding) -> str:
     host = urlsplit(scan.final_url or scan.url).hostname or "website"
     return f"{host} - {finding.title}"
@@ -202,7 +214,8 @@ def manifest(db: Session, scan_id: str) -> dict:
             tables.append({
                 "finding_id": f.key, "kind": f.kind, "title": f.title, "locator": f.locator,
                 "parent_id": keys.get(f.parent_id), "rows": f.rows, "columns": f.columns,
-                "column_names": f.column_names, "preview": f.preview, "signals": f.signals,
+                "column_names": f.column_names, "preview": f.preview,
+                "signals": public_signals(f.signals),
                 "suggested": f.suggested, "default_name": default_name(scan, f),
                 "imported_dataset_id": f.imported_dataset_id,
             })

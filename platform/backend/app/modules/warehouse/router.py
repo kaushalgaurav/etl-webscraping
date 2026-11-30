@@ -8,6 +8,7 @@ from enum import Enum
 from types import ModuleType
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.crud import warehouse_rows
@@ -64,6 +65,42 @@ def web_tables(survey_id: int = Query(..., description="The survey whose Website
                db: Session = Depends(get_db)) -> list[dict]:
     """A survey's saved Website tables: status, match summary, and whether Merge can use them."""
     return web_service.list_tables(db, survey_id)
+
+
+@router.get("/web/state-values")
+def web_state_values(survey_id: int = Query(..., description="The survey whose live state values to read."),
+                     indicator: str | None = None, history: bool = False,
+                     db: Session = Depends(get_db)) -> dict:
+    """State-level live values (the sources' own state figures): the latest per state,
+    financial year and indicator, or every snapshot with `history=true`."""
+    return {"survey_id": survey_id,
+            "values": web_service.state_values(db, survey_id, indicator=indicator, history=history)}
+
+
+class FigureRename(BaseModel):
+    name: str | None = None
+    kind: str | None = None
+
+
+class TableRename(BaseModel):
+    name: str | None = None
+    indicators: dict[str, FigureRename] | None = None
+
+
+@router.patch("/web/tables/{web_table_id}")
+def web_table_rename(web_table_id: str, body: TableRename, db: Session = Depends(get_db)) -> dict:
+    """Rename a Website table and, for a live feed, its figures (name and kind).
+    Merge again afterwards so the dashboard columns pick up the new names."""
+    try:
+        return web_service.rename_table(
+            db, web_table_id, name=body.name,
+            indicators={f: c.model_dump() for f, c in (body.indicators or {}).items()} or None)
+    except web_service.TableNotFound:
+        raise HTTPException(status_code=404, detail="No such Website table.")
+    except web_service.NameTaken as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @router.get("/web/years")

@@ -34,6 +34,9 @@ class ImportItem(BaseModel):
         "Long tables only (one row per district per indicator, e.g. NFHS district files): the "
         "column naming each row's indicator. Each value is then filed under that name instead "
         "of its column heading, so every indicator survives Clean and Master."))
+    indicators: dict[str, dict] | None = Field(default=None, description=(
+        "Live feeds only: per figure field, {name, kind (count|rate|unknown), keep}. Omit to "
+        "keep every detected figure under its own field name."))
     columns: list[str] | None = Field(default=None, description=(
         "Value columns to keep (e.g. one year's columns when years are in the headings). "
         "Omit to keep all."))

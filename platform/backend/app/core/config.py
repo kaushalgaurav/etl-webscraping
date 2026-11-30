@@ -5,7 +5,7 @@ working directory (uvicorn, pytest, scripts).
 """
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -81,6 +81,38 @@ class Settings(BaseSettings):
     scrape_feed_max: int = 30
     scrape_feed_mb: int = 10
     scrape_feed_pages: int = 50
+    # Ask the assistant (PLATFORM_LLM_*) to match live feed figures to the page's chart titles.
+    scrape_suggest_names: bool = True
+
+    # Workflow engine (scheduled refreshes). The scheduler thread checks for
+    # due workflows every `workflow_tick_seconds`; schedule times are read in
+    # `workflow_timezone`. Turn the scheduler off where another process runs it.
+    # Nimbli's row in the partners table (that table lives outside this
+    # backend). A request or job that names no partner belongs to Nimbli.
+    default_partner_id: int = 1
+    workflow_scheduler_enabled: bool = True
+    workflow_tick_seconds: int = 60
+    workflow_timezone: str = "Asia/Kolkata"
+    reports_dir: Path = EXPORTS_DIR / "reports"
+
+    # The agent's model: gpt-oss-120b on AWS Bedrock Mantle (Mumbai). The key
+    # is a standard Bedrock API key (starts "ABSK"); never log it.
+    llm_base_url: str = "https://bedrock-mantle.ap-south-1.api.aws/v1"
+    llm_model: str = "openai.gpt-oss-120b"
+    llm_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("PLATFORM_LLM_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"))
+    llm_timeout_seconds: int = 60
+    # One chat turn (routing, tool rounds, answer) must finish within this, or
+    # the user gets "unavailable" instead of a gateway timeout.
+    llm_chat_turn_seconds: float = 45
+    # Let the model write the report's summary paragraph (checked by the number guard).
+    llm_report_summary: bool = True
+    # Assistant search (RAG). "auto" uses pgvector when the database is Postgres
+    # with the `vector` extension and sentence-transformers is installed
+    # (requirements-rag.txt); otherwise a keyword search over the same table.
+    embedding_model: str = "intfloat/multilingual-e5-small"
+    rag_backend: str = Field(default="auto", pattern="^(auto|pgvector|keyword)$")
 
     model_config = {
         "env_prefix": "PLATFORM_",

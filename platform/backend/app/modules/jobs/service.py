@@ -9,6 +9,7 @@ and capping workers also avoids hammering government APIs with parallel
 requests. Each job opens its own DB session; request-scoped sessions are gone
 by the time a job runs.
 """
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -21,6 +22,7 @@ from app.models import Dataset, Job, Source
 # 2 workers: enough to overlap a slow fetch with a quick one, low enough to
 # stay polite to the source portals.
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
+log = logging.getLogger(__name__)
 _lock = threading.Lock()
 
 
@@ -103,7 +105,16 @@ def _run(job_id: str, payload: dict | None = None) -> None:
             else:
                 raise ValueError(f"Unknown job type '{job.job_type}'")
         except Exception as exc:
-            _update(db, job, status="failed", error=str(exc), finished_at=_now())
+            # The failure may have left the session unusable (a failed flush or
+            # statement); without a rollback the 'failed' update itself raises and
+            # the job stays 'running' for ever.
+            db.rollback()
+            try:
+                job = db.get(Job, job_id)
+                _update(db, job, status="failed", error=str(exc)[:4000], finished_at=_now())
+            except Exception:  # noqa: BLE001 - never raise from a worker
+                db.rollback()
+                log.exception("could not record job %s as failed", job_id)
     finally:
         db.close()
 
@@ -317,6 +328,11 @@ def _run_merge_job(db: Session, job: Job, payload: dict) -> None:
                 finished_at=_now())
         return
 
+    if dataset is None:  # state-level sources only: dashboard_state was written
+        _update(db, job, status="succeeded",
+                progress=f"Done: {summary.get('state_rows', 0)} state row(s); no district merge",
+                result={"request": payload, **summary}, finished_at=_now())
+        return
     _update(
         db, job, status="succeeded", dataset_id=dataset.id,
         progress=f"Done: {dataset.row_count:,} rows x {dataset.column_count} columns",

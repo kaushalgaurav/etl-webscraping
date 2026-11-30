@@ -42,25 +42,32 @@ def canonical_state(name: str) -> str:
 
 
 @lru_cache(maxsize=1)
-def _tables() -> tuple[dict, dict]:
-    """(by (state, district), by state) lookups built from the TSV."""
-    by_pair: dict[tuple[str, str], dict] = {}
-    by_state: dict[str, dict] = {}
+def _all_entries() -> list[tuple[str, dict]]:
+    """Every master row as (state key, entry), in file order."""
+    out = []
     with TSV_PATH.open(encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
             state, district = row.get("state", ""), row.get("district", "")
             if not state or not district:
                 continue
-            entry = {
+            out.append((normalise(canonical_state(state)), {
                 "state": state,
                 "district": district,
                 "state_id": int(row["state_id"]),
                 "district_id": int(row["district_id"]),
                 "unique_id": int(row["unique_id"]),
-            }
-            state_key = normalise(canonical_state(state))
-            by_pair[(state_key, normalise(district))] = entry
-            by_state.setdefault(state_key, {"state": state, "state_id": entry["state_id"]})
+            }))
+    return out
+
+
+@lru_cache(maxsize=1)
+def _tables() -> tuple[dict, dict]:
+    """(by (state, district), by state) lookups built from the TSV."""
+    by_pair: dict[tuple[str, str], dict] = {}
+    by_state: dict[str, dict] = {}
+    for state_key, entry in _all_entries():
+        by_pair[(state_key, normalise(entry["district"]))] = entry
+        by_state.setdefault(state_key, {"state": entry["state"], "state_id": entry["state_id"]})
     return by_pair, by_state
 
 
@@ -88,6 +95,9 @@ DISTRICT_ALIASES = {
     "bangalore urban": "Bangalore",
     "bengaluru": "Bangalore",
     "bangalore rural": "Bangalore (Rural)",
+    "ahmadabad": "Ahmedabad",
+    "bengaluru urban": "Bangalore",
+    "bengaluru rural": "Bangalore (Rural)",
 }
 
 
@@ -106,27 +116,59 @@ def is_summary_row(district: str) -> bool:
     return str(district).strip().startswith("_")
 
 
-def lookup_district(state: str, district: str) -> dict | None:
-    """Crosswalk row for a (state, district) pair, or None if unmatched.
+# A 2011 state since split: its old districts are now listed under the successor
+# (Census 2011 has Hyderabad in Andhra Pradesh; the master has it in Telangana).
+SUCCESSOR_STATES = {"andhra pradesh": ["Telangana"], "jammu and kashmir": ["Ladakh"]}
 
-    Tried in order, always scoped to the state: exact normalised name, a known
-    alias, the name with separators removed, then the master name that
-    contains it ("Cuddapah" inside "Y.S.R. (Cuddapah)"). A district created
-    after this master was drawn has no id and returns None — the caller must
-    see that rather than get a wrong one.
-    """
-    if is_summary_row(district):
-        return None
+
+def _strict(name: str) -> str:
+    """Like `normalise` but keeps words such as "Rural": "Bangalore" and
+    "Bangalore (Rural)" are two districts, not one."""
+    text = str(name).strip().lstrip("_").replace("&", " and ")
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", text.lower())).strip()
+
+
+@lru_cache(maxsize=1)
+def _strict_pairs() -> dict[tuple[str, str], dict]:
+    return {(state_key, _strict(entry["district"])): entry for state_key, entry in _all_entries()}
+
+
+@lru_cache(maxsize=1)
+def _ambiguous_keys() -> set[tuple[str, str]]:
+    """Loose (normalised) names two master districts of one state share."""
+    seen: dict[tuple[str, str], str] = {}
+    clash = set()
+    for state_key, entry in _all_entries():
+        key = (state_key, normalise(entry["district"]))
+        if key in seen and seen[key] != entry["district"]:
+            clash.add(key)
+        seen.setdefault(key, entry["district"])
+    return clash
+
+
+@lru_cache(maxsize=1)
+def _squashed_aliases() -> dict[str, str]:
+    return {_squash(k): v for k, v in DISTRICT_ALIASES.items()}
+
+
+def _match_in_state(state_key: str, state: str, district: str) -> dict | None:
     by_pair, _ = _tables()
-    state_key = normalise(canonical_state(state))
+    strict = _strict_pairs()
 
-    hit = by_pair.get((state_key, normalise(district)))
+    hit = strict.get((state_key, _strict(district)))
     if hit:
         return hit
 
-    alias = DISTRICT_ALIASES.get(normalise(district))
+    key = (state_key, normalise(district))
+    if key not in _ambiguous_keys():
+        hit = by_pair.get(key)
+        if hit:
+            return hit
+
+    alias = (DISTRICT_ALIASES.get(_strict(district)) or DISTRICT_ALIASES.get(normalise(district))
+             or _squashed_aliases().get(_squash(district)))
     if alias:
-        hit = by_pair.get((state_key, normalise(alias)))
+        hit = strict.get((state_key, _strict(alias))) or by_pair.get((state_key, normalise(alias)))
         if hit:
             return hit
 
@@ -137,7 +179,7 @@ def lookup_district(state: str, district: str) -> dict | None:
             return entry
 
     # "South West" for "South West Delhi": the source drops the state suffix.
-    suffixed = _squash(f"{district} {canonical_state(state)}")
+    suffixed = _squash(f"{district} {state}")
     for name, entry in in_state.items():
         if _squash(name) == suffixed:
             return entry
@@ -145,7 +187,39 @@ def lookup_district(state: str, district: str) -> dict | None:
     # A parenthesised master name containing the source's shorter name.
     candidates = [e for n, e in in_state.items()
                   if target and target in _squash(n) and len(target) >= 5]
-    return candidates[0] if len(candidates) == 1 else None
+    if len(candidates) == 1:
+        return candidates[0]
+    # The source adds a bracketed old name: "Khargone (West Nimar)" is "Khargone".
+    # (Never a general "contains" match: "East Jaintia Hills" is a newer district,
+    # not "Jaintia Hills", and must stay unmatched.)
+    bare = re.sub(r"\s*\([^)]*\)\s*", " ", str(district)).strip()
+    if bare and bare != str(district).strip():
+        return strict.get((state_key, _strict(bare))) or by_pair.get((state_key, normalise(bare)))
+    return None
+
+
+def lookup_district(state: str, district: str) -> dict | None:
+    """Crosswalk row for a (state, district) pair, or None if unmatched.
+
+    Tried in order, always scoped to the state: the exact name, the normalised
+    name (unless two master districts share it), a known alias, the name with
+    separators removed, then a master name that contains it or that it
+    contains. A 2011 state that has since split is also searched under its
+    successor. A district created after this master was drawn has no id and
+    returns None — the caller must see that rather than get a wrong one.
+    """
+    if is_summary_row(district):
+        return None
+    state_name = canonical_state(state)
+    state_key = normalise(state_name)
+    hit = _match_in_state(state_key, state_name, district)
+    if hit:
+        return hit
+    for successor in SUCCESSOR_STATES.get(state_key, []):
+        hit = _match_in_state(normalise(canonical_state(successor)), successor, district)
+        if hit:
+            return hit
+    return None
 
 
 def find_district(district: str) -> list[dict]:

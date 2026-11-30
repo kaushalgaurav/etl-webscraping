@@ -1,0 +1,4 @@
+-r requirements.txt
+# Semantic search for the assistant (pulls in torch, ~1-2 GB). Without it the
+# assistant falls back to keyword search.
+sentence-transformers==3.3.1

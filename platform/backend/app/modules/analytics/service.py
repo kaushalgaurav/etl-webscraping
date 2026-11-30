@@ -41,9 +41,44 @@ def aggregate(df: pd.DataFrame, group_by: str, agg: str, metric: str | None = No
     return json_safe_records(result)
 
 
+def _time_columns(df: pd.DataFrame, column: str) -> list[str]:
+    """The columns `column` varies over in a merged table (Census varies over none)."""
+    if column.endswith("_hmis"):
+        wanted = ["report_year_hmis", "period_hmis"]
+    elif column.startswith("web_"):
+        wanted = ["year"]
+    else:
+        wanted = []
+    return [c for c in wanted if c in df.columns]
+
+
 def top_n(df: pd.DataFrame, column: str, n: int = 10, ascending: bool = False) -> list[dict]:
+    """The n rows with the highest (or lowest) `column`.
+
+    On a merged table only the place columns, the time columns `column`
+    varies over and `column` itself are returned, once per place: Census
+    values repeat on every HMIS row, and the other ~500 columns would bury
+    the answer. A plain table without place columns keeps every column.
+    """
     _require_column(df, column)
+    states = [c for c in df.columns if "state_name" in str(c)]
+    districts = [c for c in df.columns if "district_name" in str(c)]
+    if states or districts or "unique_id" in df.columns:
+        # One "state" and one "district" column: each source fills its own name columns.
+        out = pd.DataFrame(index=df.index)
+        for name, cols in (("state", states), ("district", districts)):
+            if cols:
+                out[name] = df[cols].bfill(axis=1).iloc[:, 0]
+        time_cols = _time_columns(df, column)
+        for c in time_cols:
+            out[c] = df[c]
+        out[column] = df[column]
+        key = ["unique_id"] if "unique_id" in df.columns else [c for c in ("state", "district") if c in out]
+        out["__key"] = df[key].astype(str).agg("|".join, axis=1) if key else out.index
+        df = (out.dropna(subset=[column]).drop_duplicates(subset=["__key", *time_cols])
+                 .drop(columns="__key"))
     ordered = df.sort_values(column, ascending=ascending, na_position="last").head(n)
+    ordered = ordered.apply(lambda s: s.astype(str) if pd.api.types.is_datetime64_any_dtype(s) else s)
     return json_safe_records(ordered)
 
 

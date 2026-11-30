@@ -14,8 +14,14 @@ from app.crud import dataset as dataset_crud
 from app.models import Dataset
 from app.modules.census_warehouse import schema as census_schema
 from app.modules.cleaning.service import WAREHOUSE_OPERATIONS, clean_dataframe
+from app.modules.live_feeds import state_dashboard
 from app.modules.merging import survey, web_join
 from app.modules.merging.service import MergeError, merge_dataframes
+
+
+class DistrictMergeSkipped(Exception):
+    """Only state-level sources (or fewer than two district-level ones): the state
+    values were written to dashboard_state and there is nothing to join by district."""
 
 
 class MergeRequestError(Exception):
@@ -63,7 +69,9 @@ def run_clean(
     # has to happen after a successful clean, never before: a clean that raises
     # would otherwise have already destroyed the rows.
     report_progress("rewriting")
-    cleared = survey.clear_dashboard(db, survey_id)
+    # Not committed on its own: persist_dataframe commits the delete and the
+    # rewrite together, so a failed write leaves the old rows in place.
+    cleared = survey.clear_dashboard(db, survey_id, commit=False)
     report.append(f"Rewrote {cleared:,} {survey.DASHBOARD_TABLE} row(s).")
 
     dataset = dataset_crud.persist_dataframe(
@@ -119,7 +127,19 @@ def _join_with_web(db: Session, survey_id: int, request: dict, web_tables: list[
         web_frames, places = web_join.load_web_frames(db, survey_id, web_tables)
     except web_join.WebMergeError as exc:
         raise MergeRequestError(str(exc)) from exc
-    if len(chosen) + len(web_frames) < 2:
+    state_rows = request.get("_state_rows", 0)
+    # A live dashboard's district figures are enough on their own (it needs no
+    # Census or HMIS); otherwise merging still needs two sources.
+    if web_frames and web_join.has_live_feed(db, survey_id, web_tables):
+        pass
+    elif len(chosen) + len(web_frames) >= 2:
+        pass
+    elif state_rows:
+        raise DistrictMergeSkipped(
+            f"Survey {survey_id}: district merge skipped ({', '.join(chosen) or 'no warehouse'} "
+            f"and {len(web_frames)} district-level Website table name(s)); "
+            f"{state_rows} state row(s) written to dashboard_state.")
+    else:
         raise MergeRequestError(
             f"Merging needs at least two sources; survey {survey_id} has "
             f"{', '.join(chosen) or 'no warehouse'} and {len(web_frames)} Website table name(s) ticked.")
@@ -144,9 +164,20 @@ def run_merge(
     join_key = request.get("join_key")
     web_tables = request.get("web_tables") or []
 
+    state_rows = 0
     if survey_id and web_tables:
-        master_df, parents, names = _join_with_web(db, survey_id, request, web_tables,
-                                                   report, report_progress)
+        report_progress("writing dashboard_state")
+        state_rows = state_dashboard.build(db, survey_id, web_tables)
+        if state_rows:
+            report.append(f"Wrote {state_rows} state row(s) to dashboard_state.")
+        try:
+            master_df, parents, names = _join_with_web(
+                db, survey_id, {**request, "_state_rows": state_rows}, web_tables,
+                report, report_progress)
+        except DistrictMergeSkipped as skipped:
+            report.append(str(skipped))
+            return None, {"dataset_id": None, "table": None, "rows": 0, "columns": 0,
+                          "steps": report, "state_rows": state_rows}
     elif survey_id:
         chosen = request.get("connectors") or survey.available_connectors(db, survey_id)
         unknown = [c for c in chosen if c not in survey.WAREHOUSES]
@@ -202,11 +233,16 @@ def run_merge(
             web_join.check_column_budget(db.connection(), master_df)
         except web_join.WebMergeError as exc:
             raise MergeRequestError(str(exc)) from exc
+        # Progress first: on SQLite a progress update from another session
+        # would wait on the write lock the delete below takes.
+        report_progress("writing")
+        # The delete is committed together with the new rows (persist_dataframe),
+        # so a write that fails leaves this survey's dashboard as it was.
         cleared = survey.replace_survey(db, survey_id)
         if cleared:
             report.append(f"Replaced {cleared:,} existing {table} row(s) for this survey.")
-
-    report_progress("writing")
+    else:
+        report_progress("writing")
     dataset = dataset_crud.persist_dataframe(
         db,
         master_df,
@@ -232,4 +268,5 @@ def run_merge(
         "rows": dataset.row_count,
         "columns": dataset.column_count,
         "steps": report,
+        "state_rows": state_rows,
     }

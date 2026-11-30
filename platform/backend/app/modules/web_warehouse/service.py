@@ -10,11 +10,12 @@ operations the Clean pop-up offers, then matches every place to the district
 master (scoped to the state) and turns each cell back into one row.
 Spec: docs/superpowers/specs/2026-11-05-website-warehouse-design.md §5.2-5.3.
 """
+import uuid
 from collections import Counter
 from pathlib import Path
 
 import pandas as pd
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.constants import district_crosswalk
@@ -144,7 +145,57 @@ def _check_operations(operations: list[str]) -> None:
                          f"Available: {', '.join(cleaning.OPERATIONS)}")
 
 
+def _clean_feed_table(db: Session, table: WebTable) -> int:
+    """A live feed's raw rows are already one value each, with their level, place,
+    state and moment; cleaning matches the place at its level (states by name,
+    districts within their state) and parses the value. The Clean pop-up's
+    operations don't apply (there is no table shape to tidy)."""
+    # Snapshots only ever get added, so only rows newer than the last cleaned one
+    # are read: each refresh costs one snapshot, not the whole history.
+    done = (db.query(func.max(WebClean.raw_id))
+            .filter(WebClean.web_table_id == table.id).scalar())
+    q = db.query(WebRaw).filter(WebRaw.web_table_id == table.id)
+    if done is not None:
+        q = q.filter(WebRaw.id > done)
+    raws = q.order_by(WebRaw.id).all()
+    out: list[dict] = []
+    places: dict[str, bool] = {}
+    for r in raws:
+        if r.level == "state":
+            hit = district_crosswalk.lookup_state(r.place_text or "")
+            geo = {"state_name": hit["state"] if hit else r.place_text,
+                   "state_id": hit["state_id"] if hit else None,
+                   "district_name": None, "district_id": None, "unique_id": None}
+        else:
+            hit = (district_crosswalk.lookup_district(r.state_text, r.place_text)
+                   if (r.state_text and r.place_text) else None)
+            geo = {"state_name": hit["state"] if hit else r.state_text,
+                   "state_id": hit["state_id"] if hit else None,
+                   "district_name": hit["district"] if hit else r.place_text,
+                   "district_id": hit["district_id"] if hit else None,
+                   "unique_id": hit["unique_id"] if hit else None}
+        places[r.place_text] = places.get(r.place_text, False) or hit is not None
+        out.append({"survey_id": table.survey_id, "web_table_id": table.id, "raw_id": r.id,
+                    **geo, "matched": hit is not None, "year": r.year_text,
+                    "indicator": r.column_name, "value": parse_number(r.value_text),
+                    "level": r.level, "as_of": r.as_of})
+    if out:
+        bulk_insert(db.connection(), WebClean, out)
+    table.status = "cleaned"
+    if not out and table.match_summary:  # nothing new: keep the last summary
+        db.commit()
+        return 0
+    table.match_summary = {
+        "matched": sum(places.values()), "total": len(places),
+        "unmatched": [name for name, ok in places.items() if not ok][:LIST_LIMIT],
+        "year_unrecognised": [], "duplicate_places": []}
+    db.commit()
+    return len(out)
+
+
 def _clean_table(db: Session, table: WebTable, operations: list[str]) -> int:
+    if table.kind == "feed":
+        return _clean_feed_table(db, table)
     frame, slots, raw_ids, repeated = _rebuild(db, table)
     indicators = _indicators(list(slots.values()))
     frame = _clean_frame(frame, operations)
@@ -222,9 +273,40 @@ def build_clean(db: Session, operations: list[str] | None = None, survey_id: int
 
 
 # Master ----------------------------------------------------------------------
+def _feed_master_rows(db: Session, table: WebTable) -> list[dict]:
+    """Per place (state or district) + financial year + indicator, the latest
+    snapshot within that year."""
+    usable = (WebClean.web_table_id == table.id, WebClean.matched.is_(True),
+              WebClean.year.is_not(None), WebClean.value.is_not(None))
+    uid, sid = func.coalesce(WebClean.unique_id, -1), func.coalesce(WebClean.state_id, -1)
+    newest = (select(WebClean.level.label("level"), uid.label("uid"), sid.label("sid"),
+                     WebClean.year.label("year"), WebClean.indicator.label("indicator"),
+                     func.max(WebClean.as_of).label("as_of"))
+              .where(*usable)
+              .group_by(WebClean.level, uid, sid, WebClean.year, WebClean.indicator).subquery())
+    rows = (db.query(WebClean)
+            .join(newest, and_(WebClean.level == newest.c.level, uid == newest.c.uid,
+                               sid == newest.c.sid, WebClean.year == newest.c.year,
+                               WebClean.indicator == newest.c.indicator,
+                               WebClean.as_of == newest.c.as_of))
+            .filter(*usable).order_by(WebClean.id).all())
+    latest: dict[tuple, dict] = {}
+    for c in rows:
+        place_key = f"s:{c.state_id}" if c.level == "state" else f"d:{c.unique_id}"
+        latest[(place_key, c.year, c.indicator)] = {
+            "survey_id": table.survey_id, "web_table_id": table.id,
+            "state_name": c.state_name, "state_id": c.state_id,
+            "district_name": c.district_name, "district_id": c.district_id,
+            "unique_id": c.unique_id, "year": c.year, "indicator": c.indicator,
+            "value": c.value, "place_key": place_key, "level": c.level, "as_of": c.as_of}
+    return list(latest.values())
+
+
 def _master_rows(db: Session, table: WebTable) -> list[dict]:
     """Matched rows with a year and a value; per district + year + indicator the
     one from the latest source row wins."""
+    if table.kind == "feed":
+        return _feed_master_rows(db, table)
     rows = (db.query(WebClean, WebRaw.row_number)
             .outerjoin(WebRaw, WebRaw.id == WebClean.raw_id)
             .filter(WebClean.web_table_id == table.id, WebClean.matched.is_(True),
@@ -237,14 +319,19 @@ def _master_rows(db: Session, table: WebTable) -> list[dict]:
             "state_name": clean.state_name, "state_id": clean.state_id,
             "district_name": clean.district_name, "district_id": clean.district_id,
             "unique_id": clean.unique_id, "year": clean.year,
-            "indicator": clean.indicator, "value": clean.value}
+            "indicator": clean.indicator, "value": clean.value,
+            "place_key": f"d:{clean.unique_id}", "level": "district"}
     return list(latest.values())
 
 
 def build_master(db: Session, survey_id: int | None = None, table: str | None = None) -> dict:
-    """web_clean -> web_master for the cleaned tables; tables not cleaned are skipped."""
+    """web_clean -> web_master for the cleaned tables; tables not cleaned are skipped.
+    A live feed saved again since its last clean is cleaned first: its clean step
+    has no choices and only reads the new snapshot."""
     results, skipped = [], []
     for web_table in select_tables(db, survey_id, table):
+        if web_table.kind == "feed" and web_table.status != "cleaned":
+            _clean_feed_table(db, web_table)
         db.query(WebMaster).filter(WebMaster.web_table_id == web_table.id).delete(
             synchronize_session=False)
         if web_table.status != "cleaned":
@@ -290,6 +377,16 @@ def _reason(table: WebTable, matched: int, with_year: int) -> str | None:
     return None
 
 
+def _feed_levels(db: Session, ids: list[int]) -> dict[int, list[str]]:
+    if not ids:
+        return {}
+    out: dict[int, list[str]] = {}
+    for table_id, level in (db.query(WebMaster.web_table_id, WebMaster.level)
+                            .filter(WebMaster.web_table_id.in_(ids)).distinct().all()):
+        out.setdefault(table_id, []).append(level)
+    return {k: sorted(v, key=["state", "district"].index) for k, v in out.items()}
+
+
 def list_tables(db: Session, survey_id: int) -> list[dict]:
     """A survey's Website tables, for the Fetched Data rows and the Merge tick boxes."""
     tables = db.query(WebTable).filter(WebTable.survey_id == survey_id).order_by(WebTable.id).all()
@@ -298,9 +395,15 @@ def list_tables(db: Session, survey_id: int) -> list[dict]:
     rows = _counts(db, WebRaw, func.distinct(WebRaw.row_number), ids)
     matched = _matched_counts(db, ids, with_year=False)
     with_year = _matched_counts(db, ids, with_year=True)
+    levels = _feed_levels(db, ids)
+    latest = dict(db.query(WebRaw.web_table_id, func.max(WebRaw.as_of))
+                  .filter(WebRaw.web_table_id.in_(ids)).group_by(WebRaw.web_table_id).all()) if ids else {}
     out = []
     for t in tables:
         reason = _reason(t, matched.get(t.id, 0), with_year.get(t.id, 0))
+        if t.kind == "feed":  # state rows go to dashboard_state, district rows to the merge
+            reason = ("not cleaned" if t.status != "cleaned"
+                      else None if matched.get(t.id) else "no place matched")
         out.append({
             "web_table_id": t.key, "name": t.name, "page_url": t.page_url,
             "state_name": t.state_name, "state_column": t.state_column,
@@ -308,9 +411,118 @@ def list_tables(db: Session, survey_id: int) -> list[dict]:
             "indicator_column": t.indicator_column, "status": t.status,
             "rows": rows.get(t.id, 0), "values": values.get(t.id, 0),
             "match_summary": t.match_summary, "mergeable": reason is None, "reason": reason,
+            "kind": t.kind, "levels": levels.get(t.id, []), "indicators": t.indicator_meta,
+            "latest_as_of": latest[t.id].isoformat() if latest.get(t.id) else None,
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         })
+    return out
+
+
+class TableNotFound(LookupError):
+    pass
+
+
+class NameTaken(ValueError):
+    pass
+
+
+KINDS = ("count", "rate", "unknown")
+
+
+def rename_stored_figures(db: Session, table: WebTable, old_meta: dict, new_meta: dict) -> None:
+    """Rename a feed table's figures on every stored row (raw, clean, master) from
+    their names in `old_meta` to those in `new_meta`. Does not commit."""
+    old = {f: (m.get("name") or f) for f, m in old_meta.items()}
+    moves = {old[f]: m["name"] for f, m in new_meta.items() if f in old and old[f] != m["name"]}
+    # Through placeholder names, so swapping two names never collides. Plain text:
+    # Postgres refuses NUL characters in strings.
+    tag = uuid.uuid4().hex
+    for step in (lambda i, o, n: (o, f"__renaming_{tag}_{i}__"),
+                 lambda i, o, n: (f"__renaming_{tag}_{i}__", n)):
+        for i, (o, n) in enumerate(moves.items()):
+            src, dst = step(i, o, n)
+            db.query(WebRaw).filter(WebRaw.web_table_id == table.id, WebRaw.column_name == src) \
+                .update({WebRaw.column_name: dst}, synchronize_session=False)
+            for model in (WebClean, WebMaster):
+                db.query(model).filter(model.web_table_id == table.id, model.indicator == src) \
+                    .update({model.indicator: dst}, synchronize_session=False)
+
+
+def rename_table(db: Session, key: str, *, name: str | None = None,
+                 indicators: dict[str, dict] | None = None) -> dict:
+    """Rename a Website table and, for a live feed, its figures. A figure's name
+    is stored on every snapshot row, so raw, clean and master are renamed with
+    it in one commit. The merged dashboard keeps the old column names until the
+    next merge."""
+    table = db.query(WebTable).filter(WebTable.external_id == parse_key(key)).one_or_none() \
+        if parse_key(key) else None
+    if table is None:
+        raise TableNotFound(key)
+    if name is not None:
+        name = name.strip()
+        if not name:
+            raise ValueError("The name can't be empty.")
+        taken = db.query(WebTable).filter(WebTable.survey_id == table.survey_id,
+                                          WebTable.id != table.id,
+                                          func.lower(WebTable.name) == name.lower()).first()
+        if taken is not None:
+            raise NameTaken(f"Another table in this survey is already called '{taken.name}'.")
+    meta = {f: dict(m) for f, m in (table.indicator_meta or {}).items()}
+    if indicators:
+        if table.kind != "feed":
+            raise ValueError("Only a live feed's figures can be renamed here.")
+        for field, change in indicators.items():
+            if field not in meta:
+                raise ValueError(f"'{field}' is not one of this table's figures.")
+            if change.get("name") is not None:
+                if not change["name"].strip():
+                    raise ValueError(f"The name of '{field}' can't be empty.")
+                meta[field]["name"] = change["name"].strip()
+            if change.get("kind") is not None:
+                if change["kind"] not in KINDS:
+                    raise ValueError(f"Kind must be one of {', '.join(KINDS)}.")
+                meta[field]["kind"] = change["kind"]
+        names = [m["name"].lower() for m in meta.values()]
+        if len(names) != len(set(names)):
+            raise ValueError("Two figures can't have the same name.")
+        rename_stored_figures(db, table, table.indicator_meta or {}, meta)
+        table.indicator_meta = meta
+    if name is not None:
+        table.name = name
+        if table.dataset_id:
+            from app.models import Dataset
+            card = db.get(Dataset, table.dataset_id)
+            if card is not None:
+                card.name = name
+    db.commit()
+    return {"web_table_id": table.key, "name": table.name, "indicators": table.indicator_meta,
+            "note": "Renamed. Merge again so the dashboard columns use the new names "
+                    "(and update any KPI that used the old column)."}
+
+
+def state_values(db: Session, survey_id: int, *, indicator: str | None = None,
+                 history: bool = False) -> list[dict]:
+    """State rows of live feed tables: master (latest per year) or clean (every snapshot)."""
+    tables = {t.id: t for t in db.query(WebTable).filter(WebTable.survey_id == survey_id,
+                                                          WebTable.kind == "feed")}
+    if not tables:
+        return []
+    model = WebClean if history else WebMaster
+    q = db.query(model).filter(model.web_table_id.in_(list(tables)), model.level == "state")
+    if history:
+        q = q.filter(WebClean.matched.is_(True))
+    if indicator:
+        q = q.filter(model.indicator == indicator)
+    out = []
+    for r in q.order_by(model.state_name, model.as_of).all():
+        table = tables[r.web_table_id]
+        kind = next((m.get("kind") for m in (table.indicator_meta or {}).values()
+                     if m.get("name") == r.indicator), None)
+        out.append({"table": table.name, "web_table_id": table.key, "indicator": r.indicator,
+                    "kind": kind or "unknown", "state_id": r.state_id, "state_name": r.state_name,
+                    "year": r.year, "value": r.value,
+                    "as_of": r.as_of.isoformat() if r.as_of else None})
     return out
 
 

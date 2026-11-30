@@ -11,6 +11,7 @@ class TableItem:
     title: str
     locator: dict
     df: pd.DataFrame
+    extra_signals: dict | None = None  # merged into the finding's signals (feeds: "live")
 
 
 @dataclass
