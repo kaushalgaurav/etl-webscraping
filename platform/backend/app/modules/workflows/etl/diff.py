@@ -60,6 +60,7 @@ def build_diff(ctx: RunContext, findings: list[dict]) -> dict:
         latest = current.sort_values(["period_order", "period"]).iloc[-1]["period"]
     return {
         "first_run": ctx.previous_run is None,
+        "added_sources": ctx.state.get("added_sources") or [],
         "new_periods": [f["period"] for f in findings if f.get("kind") == "new_period"],
         "latest_period": latest,
         "sources": _sources(ctx),

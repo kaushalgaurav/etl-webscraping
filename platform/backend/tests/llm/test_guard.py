@@ -74,3 +74,18 @@ def test_numbers_in_year_range_checked_unless_used_as_a_year():
     assert unsupported_numbers("In 2023 there were 12", {"value": 12}) == []
     assert unsupported_numbers("refreshed on 16 Nov 2026", {}) == []
     assert unsupported_numbers("since 2019, 12 more", {"value": 12}) == []
+
+
+def test_years_written_with_unicode_hyphens_ignored():
+    """gpt-oss writes '2026‑2027' with a non-breaking hyphen (U+2011) and similar dashes."""
+    for dash in ("‐", "‑", "‒", "–", "—", "−"):
+        assert numbers_in(f"ABHAs for 2026{dash}2027") == [], repr(dash)
+    assert unsupported_numbers("Total for 2026‑2027: 1,219,331",
+                               {"value": 1219331.0, "period": "2026-2027"}) == []
+
+
+def test_million_billion_like_lakh_crore():
+    assert unsupported_numbers("about 1.22 million ABHAs", {"value": 1219331.0}) == []
+    assert unsupported_numbers("75.76 crore or 0.76 billion", {"value": 757594596.0}) == []
+    assert unsupported_numbers("1 million ABHAs", {"value": 1219331.0}) == ["1 million"]
+    assert unsupported_numbers("1.5 million ABHAs", {"value": 1219331.0}) == ["1.5 million"]

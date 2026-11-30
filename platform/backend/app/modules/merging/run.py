@@ -128,12 +128,18 @@ def _join_with_web(db: Session, survey_id: int, request: dict, web_tables: list[
     except web_join.WebMergeError as exc:
         raise MergeRequestError(str(exc)) from exc
     state_rows = request.get("_state_rows", 0)
-    if len(chosen) + len(web_frames) < 2 and state_rows:
+    # A live dashboard's district figures are enough on their own (it needs no
+    # Census or HMIS); otherwise merging still needs two sources.
+    if web_frames and web_join.has_live_feed(db, survey_id, web_tables):
+        pass
+    elif len(chosen) + len(web_frames) >= 2:
+        pass
+    elif state_rows:
         raise DistrictMergeSkipped(
             f"Survey {survey_id}: district merge skipped ({', '.join(chosen) or 'no warehouse'} "
             f"and {len(web_frames)} district-level Website table name(s)); "
             f"{state_rows} state row(s) written to dashboard_state.")
-    if len(chosen) + len(web_frames) < 2:
+    else:
         raise MergeRequestError(
             f"Merging needs at least two sources; survey {survey_id} has "
             f"{', '.join(chosen) or 'no warehouse'} and {len(web_frames)} Website table name(s) ticked.")

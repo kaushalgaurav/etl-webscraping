@@ -7,6 +7,7 @@ Two kinds, deliberately separate:
 * Ad-hoc exploration — `POST /kpi`, where Claude proposes which computations
   to run over a survey and the backend executes them.
 """
+import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -25,7 +26,7 @@ from app.modules.kpi.service import (WEB_SOURCE, AggregateDimension, AggregateKp
                                       aggregate_for_survey, execute_proposal,
                                       with_web_dimensions, with_web_source,
                                       with_web_time_slices, with_web_year)
-from app.modules.merging import survey
+from app.modules.merging import survey, web_join
 from app.modules.profiling.service import profile_dataframe
 
 router = APIRouter(prefix="/kpi", tags=["kpi"])
@@ -120,6 +121,7 @@ def request_kpi(body: KpiPromptRequest, db: Session = Depends(get_db)):
     except survey.SurveyMergeError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    df = df.dropna(axis=1, how="all")  # the shared table's columns this survey doesn't fill
     profile = profile_dataframe(df, max_top_values=5)
     sample_rows = json_safe_records(df.head(settings.max_profile_sample_rows))
 
@@ -137,7 +139,8 @@ def request_kpi(body: KpiPromptRequest, db: Session = Depends(get_db)):
         db.commit()
         raise HTTPException(status_code=502, detail=f"Claude request failed: {exc}") from exc
 
-    executed = execute_proposal(df, proposal)
+    # Results go into a JSON column: anything pandas returns (dates, numpy) as plain JSON.
+    executed = json.loads(json.dumps(execute_proposal(df, proposal), default=str))
     record.narrative = proposal.get("narrative")
     record.kpi_json = executed
     db.add(record)
@@ -151,6 +154,7 @@ def request_kpi(body: KpiPromptRequest, db: Session = Depends(get_db)):
         "prompt": body.prompt,
         "narrative": record.narrative,
         "kpis": executed,
+        "column_labels": web_join.column_labels(db, body.survey_id, df.columns),
     }
 
 
@@ -209,6 +213,7 @@ def generate_kpis(body: KpiGenerateRequest, db: Session = Depends(get_db)) -> di
     except survey.SurveyMergeError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    df = df.dropna(axis=1, how="all")  # the shared table's columns this survey doesn't fill
     record = KpiRequest(
         dataset_id=_merge_dataset(db, body.survey_id).id,
         survey_id=body.survey_id,
@@ -237,7 +242,7 @@ def generate_kpis(body: KpiGenerateRequest, db: Session = Depends(get_db)) -> di
 
     return {"id": record.id, "survey_id": body.survey_id,
             "rows_analysed": int(df.shape[0]), "columns_analysed": int(df.shape[1]),
-            **result}
+            **result, "column_labels": web_join.column_labels(db, body.survey_id, df.columns)}
 
 
 @router.get("/dashboard")
@@ -319,7 +324,8 @@ def kpi_dimensions(body: KpiDimensionsRequest, db: Session = Depends(get_db)) ->
             body.labels, body.time_columns,
         )
         result["time_slices"] = with_web_time_slices(df, result["time_slices"], body.time_columns)
-        return {"survey_id": body.survey_id, **result}
+        return {"survey_id": body.survey_id, **result,
+                "column_labels": web_join.column_labels(db, body.survey_id, df.columns)}
     except explorer.ExplorerError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

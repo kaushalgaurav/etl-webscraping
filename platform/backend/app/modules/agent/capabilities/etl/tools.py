@@ -3,14 +3,17 @@
 Every handler gets the survey and partner from the request scope; the model
 only chooses what to look at within it.
 """
+import re
 from urllib.parse import urlparse
 
+import pandas as pd
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.models import WorkflowRun, WorkflowStep
+from app.models import MetricSnapshot, WorkflowRun, WorkflowStep
 from app.modules.agent import actions
 from app.modules.agent.capabilities.etl import sample
+from app.modules.agent.capabilities.etl.indexing import column_list, ensure_columns
 from app.modules.agent.capabilities.etl.common import based_on, find_workflow, require_workflow
 from app.modules.agent.capability import Tool, ToolError
 from app.modules.agent.rag.store import get_store
@@ -21,7 +24,8 @@ from app.modules.merging import survey
 from app.modules.workflows import snapshots
 from app.modules.workflows.etl.adopt import NothingToAdopt, _fetch_source, draft_from_history
 from app.modules.workflows.etl.config import EtlConfig, WebSource, WebTableMapping
-from app.modules.workflows.etl.metrics import YEAR_COLUMNS, PERIOD_COLUMNS, period_slices
+from app.modules.workflows.etl.metrics import (YEAR_COLUMNS, PERIOD_COLUMNS, period_slices,
+                                              year_start)
 from app.modules.workflows.etl.report import summary_text
 from app.modules.workflows.schemas import Schedule
 
@@ -101,12 +105,48 @@ def _survey_columns(db: Session, scope: AgentScope) -> set[str]:
                               survey_id=scope.survey_id)
 
 
+LIST_LIMIT = 60
+
+
+def list_columns(db: Session, scope: AgentScope, args: dict) -> dict:
+    columns = column_list(db, scope.partner_id, scope.survey_id)
+    if not columns:
+        raise ToolError("This survey has no merged data yet; merge its sources first.")
+    by_source: dict[str, int] = {}
+    for c in columns:
+        by_source[c["source"] or "other"] = by_source.get(c["source"] or "other", 0) + 1
+    source = str(args.get("source") or "").strip().lower()
+    text = str(args.get("text") or "").strip().lower()
+    # Every word must appear, compared on its stem: "literacy" finds "literate".
+    stems = [w[:5] for w in re.findall(r"[a-z0-9]+", text)]
+
+    def matches(c: dict) -> bool:
+        hay = f"{c['name']} {c['column']}".lower()
+        return all(stem in hay for stem in stems)
+
+    picked = [c for c in columns
+              if (not source or (c["source"] or "") == source)
+              and (not text or matches(c))
+              and (text or not c["column"].endswith("_prev_hmis"))]  # previous-year copies only on request
+    shown = [{"column": c["column"], "name": c["name"], "source": c["source"]} for c in picked[:LIST_LIMIT]]
+    out = {"summary": f"{len(columns)} data column(s) in this survey; {len(picked)} match",
+           "by_source": by_source, "columns": shown}
+    if len(picked) > LIST_LIMIT:
+        out["more"] = (f"{len(picked) - LIST_LIMIT} more; narrow with source (census, hmis, web) "
+                       "or text")
+    return out
+
+
 def find_indicator(db: Session, scope: AgentScope, args: dict) -> dict:
     query = str(args.get("text") or "")
+    ensure_columns(db, scope.partner_id, scope.survey_id)
     store = get_store(db)
     columns = _survey_columns(db, scope)
     wf = find_workflow(db, scope)
-    snapped = {r["metric_key"] for r in snapshots.query(db, wf.id, limit=5000)} if wf else set()
+    # Every metric this survey's refresh has stored (distinct keys: a survey holds tens of
+    # thousands of snapshot rows, so a row sample would miss some).
+    snapped = ({k for (k,) in db.query(MetricSnapshot.metric_key)
+                .filter(MetricSnapshot.workflow_id == wf.id).distinct()} if wf else set())
     hits = (store.search(db, "indicators", query, partner_id=scope.partner_id,
                          survey_id=scope.survey_id, k=5)
             + store.search(db, "columns", query, partner_id=scope.partner_id,
@@ -132,45 +172,106 @@ def aggregate(db: Session, scope: AgentScope, args: dict) -> dict:
     column = str(args.get("column") or "")
     agg = args.get("agg") or "sum"
     group = args.get("group_by") or "none"
+    denominator = str(args.get("denominator") or "") or None
+    scale = float(args.get("scale") or (100 if denominator else 1))
     if agg not in ("sum", "mean") or group not in ("none", "state", "district"):
         raise ToolError("agg must be sum or mean; group_by none, state or district.")
     try:
         df = survey.load_dashboard(db, scope.survey_id)
     except survey.SurveyMergeError as exc:
         raise ToolError(str(exc))
-    if column not in df.columns:
-        raise ToolError(f"Column '{column}' is not in this survey's data; use find_indicator.")
-    slices = period_slices(df)
-    period = args.get("period") or slices[-1][0]
+    for name in (column, denominator):
+        if name and name not in df.columns:
+            raise ToolError(f"Column '{name}' is not in this survey's data; use find_indicator.")
     year_col = next((c for c in YEAR_COLUMNS if c in df.columns), None)
     period_col = next((c for c in PERIOD_COLUMNS if c in df.columns), None)
-    time = None
-    if period != "all" and year_col and period_col:
-        if period not in [s[0] for s in slices]:
-            raise ToolError(f"Unknown period '{period}'. Known: {', '.join(s[0] for s in slices)}")
-        year, _, name = period.partition(" ")
-        time = {year_col: year, period_col: name}
-    dims = {"state": {"columns": [c for c in ("state_name_census", "state_name_hmis")
-                                  if c in df.columns] or ["unique_id"]},
+    if column.startswith("web_") and "year" in df.columns:
+        # Website figures are kept per district per year: one year at a time.
+        years = sorted(df.loc[df[column].notna(), "year"].dropna().astype(str).unique(),
+                       key=lambda y: (year_start(y), y))
+        if not years:
+            raise ToolError(f"Column '{column}' has no values in this survey.")
+        wanted = str(args.get("period") or years[-1]).split(" ")[0]
+        if wanted not in years:
+            raise ToolError(f"Unknown period '{args.get('period')}'. Known: {', '.join(years)}")
+        period, time = wanted, {"year": wanted}
+    else:
+        slices = period_slices(df)
+        period = args.get("period") or slices[-1][0]
+        time = None
+        if period != "all" and year_col and period_col:
+            if period not in [s[0] for s in slices]:
+                raise ToolError(f"Unknown period '{period}'. Known: {', '.join(s[0] for s in slices)}")
+            year, _, name = period.partition(" ")
+            time = {year_col: year, period_col: name}
+    state_names = [c for c in ("state_name_census", "state_name_hmis", "web_state_name")
+                   if c in df.columns]
+    district_names = [c for c in ("district_name_census", "district_name_hmis", "web_district_name")
+                      if c in df.columns]
+    dims = {"state": {"columns": state_names or ["unique_id"]},
             "district": {"columns": ["unique_id"]}}
+    filters = {}
+    if args.get("state"):
+        wanted = str(args["state"]).strip().lower()
+        known = {str(v).strip() for c in state_names for v in df[c].dropna().unique()}
+        match = next((v for v in known if v.lower() == wanted), None)
+        if match is None:
+            raise ToolError(f"Unknown state '{args['state']}' in this survey's data.")
+        filters = {"state": [match]}
+    place = None
+    if args.get("district"):
+        wanted = str(args["district"]).strip().lower()
+        hit = pd.Series(False, index=df.index)
+        for c in district_names:
+            hit |= df[c].astype(str).str.strip().str.lower() == wanted
+        ids = sorted({int(v) for v in df.loc[hit, "unique_id"].dropna()})
+        if not ids:
+            raise ToolError(f"Unknown district '{args['district']}' in this survey's data.")
+        place = str(df.loc[hit, district_names].bfill(axis=1).iloc[0, 0])
+        filters["district"] = ids
+    kpi = {"id": column, "aggregation": "ratio_of_sums" if denominator else agg, "numerator": column}
+    if denominator:
+        kpi.update(denominator=denominator, scale=scale)
     body = KpiAggregateRequest(
         survey_id=scope.survey_id,
-        kpis=[{"id": column, "aggregation": agg, "numerator": column}],
+        kpis=[kpi],
         sources=[{"suffix": "_census", "place_key": ["unique_id"]},
                  {"suffix": "_hmis", "place_key": ["unique_id"],
                   "time": [c for c in (year_col, period_col) if c]},
                  {"suffix": "", "place_key": ["unique_id"]}],
-        dimensions=dims, time=time, group_by=[] if group == "none" else [group],
-        labels={"name": [c for c in ("district_name_census", "district_name_hmis")
-                         if c in df.columns]} if group == "district" else {})
+        # A named state is asked for by state: the sources' own state figures come back per state.
+        dimensions=dims, filters=filters, time=time,
+        group_by=[group] if group != "none" else (["state"] if "state" in filters and not place else []),
+        labels={"name": district_names} if group == "district" and district_names else {})
     try:
         result = aggregate_for_survey(db, body)
     except explorer.ExplorerError as exc:
         raise ToolError(str(exc))
-    groups = result.get("groups") or []
-    return {"summary": f"{agg} of {column}" + (f" by {group}" if group != "none" else "")
-                       + f", {period}",
-            "period": period, "overall": result.get("overall"),
+    what = (f"{column} per {scale:g} {denominator}" if denominator else f"{agg} of {column}")
+    where = place or (filters["state"][0] if "state" in filters else None)
+    summary = what + (f" by {group}" if group != "none" else "") + (f" in {where}" if where else "") \
+        + f", {period}"
+    own = (result.get("state_values") or {}).get(column)
+    if own is not None and not place:
+        # A live feed's own state figures (never summed from districts).
+        note = f"the source's own state figures for {own.get('year')}"
+        groups = own.get("groups")
+        if groups is None:
+            return {"summary": summary, "period": period, "overall": {}, "groups": [],
+                    "groups_total": 0, "note": own.get("note") or "state level only"}
+        if "state" in filters:
+            hit = next((g for g in groups if g["state_name"].lower() == filters["state"][0].lower()), None)
+            return {"summary": summary, "period": own.get("year") or period,
+                    "overall": {column: {"value": hit["value"] if hit else None}},
+                    "groups": [], "groups_total": 0, "note": note.replace("figures", "figure")}
+        rows = [{"state": g["state_name"], "value": g["value"]} for g in groups]
+        return {"summary": summary, "period": own.get("year") or period,
+                "overall": {column: {"value": (own.get("overall") or {}).get("value"),
+                                     "note": (own.get("overall") or {}).get("note")}},
+                "groups": rows[:50] if group == "state" else [],
+                "groups_total": len(rows) if group == "state" else 0, "note": note}
+    groups = result.get("groups") or [] if group != "none" else []
+    return {"summary": summary, "period": period, "overall": result.get("overall"),
             "groups": groups[:50], "groups_total": len(groups)}
 
 
@@ -318,8 +419,11 @@ def propose_remove_source(db: Session, scope: AgentScope, args: dict) -> dict:
     source = next((s for s in wf.config.get("sources", []) if s["key"] == key), None)
     if source is None:
         raise ToolError(f"No source '{key}' in this refresh.")
-    return _pending(db, scope, wf, "remove_source", {"key": key},
-                    f"Remove source '{source['label']}' from the refresh")
+    out = _pending(db, scope, wf, "remove_source", {"key": key},
+                   f"Remove source '{source['label']}' from the refresh")
+    out["note"] += (" Approving only stops future refreshes from fetching this source; data "
+                    "already stored is kept. Nothing can delete stored data from this chat.")
+    return out
 
 
 def _schedule(raw: dict) -> dict:
@@ -348,7 +452,14 @@ FETCH_REQUEST = {"type": "object", "description":
                  "A fetch request as POST /ingest/fetch takes it (type api/csv/html, url, and "
                  "for Census level/state, for HMIS path), without survey_id.",
                  "properties": {"type": {"type": "string", "enum": ["api", "csv", "html"]},
-                                "url": {"type": "string"}}, "required": ["type", "url"]}
+                                "url": {"type": "string"},
+                                "level": {"type": "string", "description": "Census/HMIS: district, subdistrict, …"},
+                                "state": {"type": "integer", "description": "Census: one state's code"},
+                                "path": {"type": "string", "description": "HMIS: a folder under Standard Reports"},
+                                "report_type": {"type": "string", "description": "HMIS: the report-type folder"},
+                                "batch_by": {"type": "string", "enum": ["report_type", "year", "period"]},
+                                "last_years": {"type": "integer", "description": "HMIS: how many latest years"}},
+                 "required": ["type", "url"]}
 TABLE_MAPPING = {"type": "object", "required": ["locator", "name"], "properties": {
     "locator": {"type": "object"}, "name": {"type": "string"},
     "place_column": {"type": "string"}, "state_name": {"type": "string"},
@@ -375,12 +486,25 @@ TOOLS = (
          _obj({"metric_key": {"type": "string"}, "group_level": {"type": "string"},
                "group_key": {"type": "string"}, "period": {"type": "string"},
                "run_id": {"type": "string"}}, ["metric_key", "group_level"]), query_history),
+    Tool("list_columns", "The data columns this survey has (Census, HMIS and website figures) "
+         "with readable names, and how many per source. Use it when asked what data or "
+         "indicators exist; narrow a long list with source or text.",
+         _obj({"source": {"type": "string", "enum": ["census", "hmis", "web"]},
+               "text": {"type": "string", "description": "Words the name contains, e.g. literacy."}}),
+         list_columns),
     Tool("find_indicator", "Find indicators or data columns by meaning, and whether this "
          "survey has them.", _obj({"text": {"type": "string"}}, ["text"]), find_indicator),
-    Tool("aggregate", "Sum or average one data column of this survey, overall or by state or "
-         "district, for one period (default: the latest).",
+    Tool("aggregate", "Sum or average one data column of this survey, or a rate (column per "
+         "denominator), overall or by state or district, for one period (default: the latest). "
+         "Website figures (web_...) are per year: period is a year like '2026-2027'.",
          _obj({"column": {"type": "string"}, "agg": {"type": "string", "enum": ["sum", "mean"]},
                "group_by": {"type": "string", "enum": ["none", "state", "district"]},
+               "state": {"type": "string", "description": "Only this state, e.g. Meghalaya."},
+               "district": {"type": "string", "description": "Only this district, e.g. Hyderabad."},
+               "denominator": {"type": "string", "description": "For a rate: the column to divide "
+                               "by (sums divided), e.g. live births for infant deaths."},
+               "scale": {"type": "number", "description": "With denominator: 100 for %, 1000 "
+                         "for per 1,000, 100000 for per 100,000."},
                "period": {"type": "string"}}, ["column"]), aggregate),
     Tool("find_source", "Find a data source to add (registered sources and known sites).",
          _obj({"text": {"type": "string"}}, ["text"]), find_source),

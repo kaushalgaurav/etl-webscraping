@@ -48,8 +48,35 @@ def web_column(table_name: str, indicator: str) -> str:
     return f"{full[:56]}_{hashlib.sha1(full.encode('utf-8')).hexdigest()[:6]}"
 
 
+def merged_column(table_name: str, indicator: str) -> str:
+    """The column a figure gets in the merged tables (dashboard_master, dashboard_state)."""
+    return snake_case(web_column(table_name, indicator))
+
+
+def column_labels(db: Session, survey_id: int, columns) -> dict[str, str]:
+    """Readable names for a survey's website columns: '<table> · <figure>', or the
+    figure alone when it already carries the table's name. Only columns in `columns`."""
+    wanted, labels = set(columns), {}
+    pairs = (db.query(WebTable.name, WebMaster.indicator)
+             .join(WebMaster, WebMaster.web_table_id == WebTable.id)
+             .filter(WebTable.survey_id == survey_id).distinct().all())
+    for table_name, indicator in pairs:
+        column = merged_column(table_name, indicator)
+        if column in wanted:
+            same = table_name.strip().lower() in indicator.lower()
+            labels[column] = indicator if same else f"{table_name} · {indicator}"
+    return labels
+
+
 def _as_key(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors="coerce").astype("Int64")
+
+
+def has_live_feed(db: Session, survey_id: int, web_table_ids: list[str]) -> bool:
+    keys = [k for k in (parse_key(i) for i in web_table_ids) if k]
+    return bool(keys) and db.query(WebTable.id).filter(
+        WebTable.survey_id == survey_id, WebTable.external_id.in_(keys),
+        WebTable.kind == "feed").first() is not None
 
 
 def load_web_frames(db: Session, survey_id: int,
@@ -64,7 +91,8 @@ def load_web_frames(db: Session, survey_id: int,
         rows = db.query(WebMaster).filter(WebMaster.web_table_id == table.id,
                                           WebMaster.level == "district").all()
         if not rows:
-            if table.kind == "feed":
+            if table.kind == "feed" and db.query(WebMaster.id).filter(
+                    WebMaster.web_table_id == table.id).first() is not None:
                 continue  # state-level only: it goes to dashboard_state, not here
             raise WebMergeError(
                 f"Website table '{table.name}' has no master rows; rebuild its master first.")

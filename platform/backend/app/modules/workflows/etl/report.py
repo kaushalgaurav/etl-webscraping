@@ -75,6 +75,8 @@ def summary_text(diff: dict) -> str:
         parts = ["First refresh for this survey."]
     else:
         parts = []
+        if diff.get("added_sources"):
+            parts.append(f"Added to the refresh: {'; '.join(diff['added_sources'])}.")
         if diff.get("new_periods"):
             parts.append(f"New data: {', '.join(diff['new_periods'])}.")
         changes = diff.get("kpi_changes") or []
@@ -143,6 +145,9 @@ def _whats_new(ctx: RunContext, diff: dict) -> ReportSection:
     if diff.get("first_run", True):
         paragraphs.append("This is the first refresh for this survey, so there is nothing to "
                           "compare with yet.")
+    for added in diff.get("added_sources") or []:
+        paragraphs.append(f"Added to the refresh: {added}. It was fetched into the survey since "
+                          "the last run and is refreshed from now on.")
     for period in diff.get("new_periods") or []:
         paragraphs.append(f"New reporting period: {period}.")
     sources = diff.get("sources") or {}

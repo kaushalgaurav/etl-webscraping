@@ -9,10 +9,11 @@ import re
 import pandas as pd
 from sqlalchemy.orm import Session
 
-from app.models import Workflow, WorkflowRun
+from app.models import AgentDocument, Dataset, Workflow, WorkflowRun
 from app.modules.agent.rag.indexer import hmis_labels
 from app.modules.agent.rag.store import Doc, get_store
-from app.modules.merging import survey
+from app.modules.merging import survey, web_join
+from app.modules.merging.schema import DASHBOARD_TABLE
 from app.modules.workflows.etl import TYPE_NAME
 from app.modules.workflows.etl.report import _finding_text, summary_text
 
@@ -41,8 +42,10 @@ def measure_columns(df: pd.DataFrame) -> list[str]:
     return out
 
 
-def column_text(column: str, labels: dict[str, dict]) -> str:
+def column_text(column: str, labels: dict[str, dict], web_labels: dict[str, str] | None = None) -> str:
     base, source = _base(column)
+    if web_labels and column in web_labels:  # the Website table's own figure name
+        return f"{web_labels[column]} (website)"
     previous = base.endswith("_prev")
     variable = base[:-5] if previous else base
     words = re.sub(r"_+", " ", variable).strip()
@@ -64,12 +67,59 @@ def index_run(db: Session, run: WorkflowRun) -> None:
         summary_text(summary) if summary else (run.error or "")) + " " + " ".join(findings)
     store.upsert(db, [Doc("runs", run.id, text.strip(), {"status": run.status, "date": when},
                           workflow.partner_id, workflow.survey_id)])
+    index_columns(db, workflow.partner_id, workflow.survey_id)
+
+
+def _latest_merge(db: Session, survey_id: int) -> str | None:
+    row = (db.query(Dataset.id).filter(Dataset.table_name == DASHBOARD_TABLE,
+                                       Dataset.survey_id == survey_id)
+           .order_by(Dataset.created_at.desc()).first())
+    return row[0] if row else None
+
+
+def _column_rows(db: Session, partner_id: int | None, survey_id: int) -> list[AgentDocument]:
+    q = db.query(AgentDocument).filter(AgentDocument.collection == "columns",
+                                       AgentDocument.survey_id == survey_id)
+    q = q.filter(AgentDocument.partner_id.is_(None) if partner_id is None
+                 else AgentDocument.partner_id == partner_id)
+    return q.order_by(AgentDocument.doc_key).all()
+
+
+def index_columns(db: Session, partner_id: int | None, survey_id: int) -> None:
+    """Rebuild the survey's `columns` documents from its merged data, stamped with the
+    merge they describe. Nothing to index (no merged rows yet) leaves them as they are."""
     try:
-        df = survey.load_dashboard(db, workflow.survey_id)
+        df = survey.load_dashboard(db, survey_id)
     except survey.SurveyMergeError:
         return
-    labels = hmis_labels()
-    docs = [Doc("columns", c, column_text(c, labels), {"source": _base(c)[1]},
-                workflow.partner_id, workflow.survey_id) for c in measure_columns(df)]
-    store.delete(db, "columns", partner_id=workflow.partner_id, survey_id=workflow.survey_id)
+    merge = _latest_merge(db, survey_id)
+    labels, web_labels = hmis_labels(), web_join.column_labels(db, survey_id, df.columns)
+    docs = [Doc("columns", c, column_text(c, labels, web_labels),
+                {"source": _base(c)[1], "merge": merge}, partner_id, survey_id)
+            for c in measure_columns(df)]
+    store = get_store(db)
+    store.delete(db, "columns", partner_id=partner_id, survey_id=survey_id)
     store.upsert(db, docs)
+
+
+def ensure_columns(db: Session, partner_id: int | None, survey_id: int | None) -> None:
+    """Index the survey's columns when they describe an older merge or none at all.
+
+    A refresh run indexes them itself; a survey merged by hand from the Merge page
+    has no run, so the assistant's tools call this before reading the index."""
+    if survey_id is None:
+        return
+    merge = _latest_merge(db, survey_id)
+    if merge is None:
+        return
+    rows = _column_rows(db, partner_id, survey_id)
+    if rows and all((r.meta or {}).get("merge") == merge for r in rows):
+        return
+    index_columns(db, partner_id, survey_id)
+
+
+def column_list(db: Session, partner_id: int | None, survey_id: int) -> list[dict]:
+    """Every indexed column of the survey: its name in the data, readable name, source."""
+    ensure_columns(db, partner_id, survey_id)
+    return [{"column": r.doc_key, "name": r.text, "source": (r.meta or {}).get("source")}
+            for r in _column_rows(db, partner_id, survey_id)]

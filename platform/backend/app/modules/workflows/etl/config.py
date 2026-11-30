@@ -100,6 +100,9 @@ class EtlConfig(BaseModel):
     kpis: KpiSettings = KpiSettings()
     report: ReportSettings = ReportSettings()
     checks: CheckSettings = CheckSettings()
+    # Sources someone removed from the refresh (`sources.identity`), so a run's
+    # "add what the survey fetched since" doesn't bring them back.
+    removed_sources: list[str] = []
 
     @model_validator(mode="after")
     def _check(self) -> "EtlConfig":

@@ -22,7 +22,8 @@ from app.modules.web_warehouse import service as web_service
 from app.modules.workflows import notifications, snapshots
 from app.modules.workflows.checks import compare_runs, count_drops
 from app.modules.workflows.context import RunContext, StepResult
-from app.modules.workflows.etl import fetch
+from app.modules.workflows.etl import fetch, sources as etl_sources
+from app.modules.workflows.etl.config import EtlConfig
 from app.modules.workflows.etl.diff import build_diff
 from app.modules.workflows.etl.metrics import compute_metric_rows
 from app.modules.workflows.etl.narrative import model_summary
@@ -44,7 +45,26 @@ def dashboard_has_rows(db: Session, survey_id: int) -> bool:
         "LIMIT 1"), {"s": survey_id}).first() is not None
 
 
+def _add_new_sources(ctx: RunContext) -> list[str]:
+    """Sources the survey fetched or saved since the refresh was set up join it
+    first, so they are refreshed from this run on. A setup the addition would
+    break is left as it was, with a warning."""
+    try:
+        added = etl_sources.sync(ctx.db, ctx.workflow)
+    except Exception as exc:  # noqa: BLE001 — never stops the run
+        ctx.db.rollback()
+        ctx.state["add_sources_error"] = str(getattr(exc, "detail", exc))
+        return []
+    if added:
+        ctx.config = EtlConfig.model_validate(ctx.workflow.config)
+        ctx.run.workflow_version = ctx.workflow.version
+        ctx.db.commit()
+    ctx.state["added_sources"] = added
+    return added
+
+
 def fetch_sources(ctx: RunContext) -> StepResult:
+    added = _add_new_sources(ctx)
     cfg, wf = ctx.config, ctx.workflow
     state = {k: dict(v) for k, v in (wf.source_state or {}).items()}
     outcomes = []
@@ -71,6 +91,11 @@ def fetch_sources(ctx: RunContext) -> StepResult:
     warnings = [f"{o.key}: {o.error or 'needs review'}" for o in problems]
     warnings += [f"{o.key}: {w}" for o in due for w in o.warnings]
     counts = {o.status: sum(1 for x in outcomes if x.status == o.status) for o in outcomes}
+    if added:
+        counts["added_to_refresh"] = added
+    if ctx.state.get("add_sources_error"):
+        warnings.insert(0, "New sources in this survey could not be added to the refresh: "
+                        + ctx.state["add_sources_error"])
     if due and all(o.status == "failed" for o in due):
         return StepResult("failed", result=counts, warnings=warnings,
                           error="Every source due this run failed to fetch.")

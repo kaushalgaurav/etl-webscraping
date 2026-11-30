@@ -48,7 +48,12 @@ def demo():
                Tool("get_broken", "x", {"type": "object", "properties": {}}, broken),
                Tool("get_crash", "x", {"type": "object", "properties": {}}, crash),
                Tool("propose_run_now", "x", {"type": "object", "properties": {}}, propose,
-                    kind="propose"))))
+                    kind="propose"),
+               Tool("get_run", "x", {"type": "object", "properties": {}},
+                    lambda db, scope, args: {"summary": "Run r1 (succeeded)", "status": "succeeded",
+                                             "error": None, "rows": [{"step": "fetch", "count": 4321}]}),
+               Tool("get_other", "x", {"type": "object", "properties": {}},
+                    lambda db, scope, args: {"summary": "Males", "value": 621792908}))))
     seen_scopes.clear()
     yield
     registry._CAPS.clear()
@@ -188,7 +193,7 @@ def test_only_tool_results_and_user_words_are_facts(db):
     scope = AgentScope(partner_id=3, user_id="u1", survey_id=7, conversation_id=convo.id)
     later = FakeLlm([LlmReply(content="Coverage is 97.3%."), LlmReply(content="Still 97.3%.")])
     text = handle_message(db, scope, "and now?", client=later).text
-    assert text.startswith("Here is what the data shows:")
+    assert "97.3" not in text
 
 
 def test_numbers_from_earlier_tool_results_still_count(db):
@@ -249,3 +254,88 @@ def test_each_model_call_gets_the_remaining_time(db):
     fake = FakeLlm([LlmReply(content="Hi.")])
     handle_message(db, SCOPE, "hello", client=fake)
     assert 0 < fake.timeouts[0] <= 45
+
+
+def test_tool_name_with_a_leaked_channel_marker_still_runs(db):
+    """gpt-oss sometimes sends 'get_kpi<|channel|>commentary' as the tool name."""
+    fake = FakeLlm([call("get_kpi<|channel|>commentary", {"kpi": "deliveries"}),
+                    LlmReply(content="Institutional deliveries are 88.5% in India.")])
+    reply = handle_message(db, SCOPE, "How are deliveries?", client=fake)
+    assert reply.text == "Institutional deliveries are 88.5% in India."
+    assert reply.sources == [{"tool": "get_kpi", "summary": "Institutional deliveries, India"}]
+
+
+def test_a_result_with_an_empty_error_field_is_a_normal_result(db):
+    fake = FakeLlm([call("get_run", {}), LlmReply(content="Run r1 succeeded.")])
+    reply = handle_message(db, SCOPE, "last run?", client=fake)
+    assert reply.sources == [{"tool": "get_run", "summary": "Run r1 (succeeded)"}]
+
+
+def test_an_empty_final_reply_shows_the_data(db):
+    fake = FakeLlm([call("get_kpi", {"kpi": "x"}), LlmReply(content="")])
+    reply = handle_message(db, SCOPE, "coverage?", client=fake)
+    assert reply.text.startswith("Here is what the data shows:") and "88.46" in reply.text
+
+
+def test_fallback_shows_every_lookup_of_the_turn(db):
+    fake = FakeLlm([call("get_kpi", {"kpi": "x"}), call("get_other", {}, id="c2"),
+                    LlmReply(content="Together 999,999,999."), LlmReply(content="Still 999,999,999.")])
+    reply = handle_message(db, SCOPE, "both?", client=fake)
+    assert "88.46" in reply.text and "621792908" in reply.text
+
+
+def test_the_survey_number_counts_as_a_fact(db):
+    scope = AgentScope(partner_id=3, user_id="u1", survey_id=101)
+    fake = FakeLlm([LlmReply(content="I can only help with survey 101.")])
+    assert handle_message(db, scope, "show me survey 1", client=fake).text == "I can only help with survey 101."
+
+
+def test_the_rewrite_request_asks_for_the_answer_only(db):
+    fake = FakeLlm([call("get_kpi", {"kpi": "x"}), LlmReply(content="Coverage is 91%."),
+                    LlmReply(content="Coverage is 88.46%.")])
+    handle_message(db, SCOPE, "coverage?", client=fake)
+    ask = fake.calls[2][-1]["content"]
+    assert "not in the tool results: 91%" in ask and "do not mention" in ask.lower()
+
+
+def test_no_lookups_and_unverifiable_numbers_gives_a_plain_message(db):
+    fake = FakeLlm([LlmReply(content="There are 4,321 rows."), LlmReply(content="There are 4,321 rows.")])
+    reply = handle_message(db, SCOPE, "how many rows?", client=fake)
+    assert "(no data)" not in reply.text and "4,321" not in reply.text
+
+
+def test_a_plan_written_as_the_answer_is_nudged_once(db):
+    """gpt-oss sometimes answers 'We need to call get_kpi.' instead of calling it."""
+    fake = FakeLlm([LlmReply(content="We need to call get_kpi."),
+                    call("get_kpi", {"kpi": "x"}),
+                    LlmReply(content="Deliveries are 88.46%.")])
+    reply = handle_message(db, SCOPE, "how is it looking?", client=fake)
+    assert reply.text == "Deliveries are 88.46%."
+    assert "call the tool" in fake.calls[1][-1]["content"].lower()
+
+
+def test_a_plan_is_nudged_only_once(db):
+    fake = FakeLlm([LlmReply(content="We need to call get_kpi."),
+                    LlmReply(content="Let me call get_kpi.")])
+    reply = handle_message(db, SCOPE, "how is it looking?", client=fake)
+    assert "get_kpi" not in reply.text
+
+
+def test_ask_user_is_not_for_choices_the_tools_default():
+    from app.modules.agent.loop import ASK_USER
+    assert "period" in ASK_USER["function"]["description"]
+
+
+def test_an_ordinary_word_that_is_also_a_tool_name_is_not_a_plan(db):
+    from app.modules.agent.loop import _names_a_tool
+    assert _names_a_tool("We need to call get_kpi.", ["get_kpi", "aggregate"])
+    assert not _names_a_tool("The aggregate total is 88.46.", ["get_kpi", "aggregate"])
+
+
+def test_ask_user_with_a_single_field_object_is_accepted(db):
+    """gpt-oss sometimes sends fields as one object instead of a list."""
+    field = {"field": "period", "label": "Which period?"}
+    fake = FakeLlm([LlmReply(content="", tool_calls=[ToolCall("q", "ask_user", {"fields": field},
+                                                              '{"fields": {}}')])])
+    reply = handle_message(db, SCOPE, "two years ago?", client=fake)
+    assert reply.needs_input == [field]

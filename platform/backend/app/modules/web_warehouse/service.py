@@ -325,9 +325,13 @@ def _master_rows(db: Session, table: WebTable) -> list[dict]:
 
 
 def build_master(db: Session, survey_id: int | None = None, table: str | None = None) -> dict:
-    """web_clean -> web_master for the cleaned tables; tables not cleaned are skipped."""
+    """web_clean -> web_master for the cleaned tables; tables not cleaned are skipped.
+    A live feed saved again since its last clean is cleaned first: its clean step
+    has no choices and only reads the new snapshot."""
     results, skipped = [], []
     for web_table in select_tables(db, survey_id, table):
+        if web_table.kind == "feed" and web_table.status != "cleaned":
+            _clean_feed_table(db, web_table)
         db.query(WebMaster).filter(WebMaster.web_table_id == web_table.id).delete(
             synchronize_session=False)
         if web_table.status != "cleaned":
@@ -398,8 +402,8 @@ def list_tables(db: Session, survey_id: int) -> list[dict]:
     for t in tables:
         reason = _reason(t, matched.get(t.id, 0), with_year.get(t.id, 0))
         if t.kind == "feed":  # state rows go to dashboard_state, district rows to the merge
-            reason = None if matched.get(t.id) else ("not cleaned" if t.status != "cleaned"
-                                                     else "no place matched")
+            reason = ("not cleaned" if t.status != "cleaned"
+                      else None if matched.get(t.id) else "no place matched")
         out.append({
             "web_table_id": t.key, "name": t.name, "page_url": t.page_url,
             "state_name": t.state_name, "state_column": t.state_column,

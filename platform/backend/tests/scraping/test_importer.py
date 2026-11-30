@@ -127,6 +127,25 @@ def test_year_column_rows_keep_their_year(db, httpserver, loopback_ok, survey):
         ("Gaya", "Bihar", "2019-20", "Beds", "7")]
 
 
+def test_one_state_and_year_for_all_rows_are_on_every_raw_row(db, httpserver, loopback_ok, survey):
+    scan = done_scan(db, httpserver, loopback_ok)
+    save(db, scan, [item(csv_table(db, scan))], survey)
+    t = db.query(WebTable).filter_by(survey_id=survey).one()
+    raw = db.query(WebRaw).filter_by(web_table_id=t.id).all()
+    assert {(r.state_text, r.year_text) for r in raw} == {("Bihar", "2022-2023")}
+
+
+def test_state_column_with_one_year_for_all_rows(db, httpserver, loopback_ok, survey):
+    scan = long_scan(db, httpserver, loopback_ok)
+    csv = csv_table(db, scan)
+    save(db, scan, [{"finding_id": csv.key, "state_column": "State", "place_column": "District",
+                     "year": "2019-2020", "indicator_column": "Indicator",
+                     "columns": ["NFHS-5"]}], survey)
+    t = db.query(WebTable).filter_by(survey_id=survey).one()
+    raw = db.query(WebRaw).filter_by(web_table_id=t.id).all()
+    assert {(r.state_text, r.year_text) for r in raw} == {("Bihar", "2019-2020")}
+
+
 def test_kept_columns_only(db, httpserver, loopback_ok, survey):
     scan = yearly_scan(db, httpserver, loopback_ok)
     csv = csv_table(db, scan)

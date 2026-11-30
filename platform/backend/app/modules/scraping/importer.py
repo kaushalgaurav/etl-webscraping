@@ -201,8 +201,10 @@ def _raw_rows(df: pd.DataFrame, table: WebTable, survey_id: int, values: list[st
         common = {
             "survey_id": survey_id, "web_table_id": table.id, "row_number": number,
             "place_text": _text(record.get(place)) if place else None,
-            "state_text": _text(record.get(state)) if state else None,
-            "year_text": _text(record.get(year_col)) if year_col else None,
+            # One state / year picked for the whole table is written on every
+            # row too, so a raw row reads complete on its own.
+            "state_text": _text(record.get(state)) if state else table.state_name,
+            "year_text": _text(record.get(year_col)) if year_col else table.year,
         }
         for column in values:
             rows.append({**common, "column_name": _value_name(indicator, column, len(values) > 1),

@@ -87,6 +87,16 @@ def _when(job: Job):
 
 def draft_from_history(db: Session, survey_id: int) -> tuple[EtlConfig, dict]:
     """(config, source_state) for the survey. Raises NothingToAdopt or a validation error."""
+    sources, state = history_sources(db, survey_id)
+    if not sources:
+        raise NothingToAdopt(f"Survey {survey_id} has no successful fetches or saved "
+                             "Website tables to build a refresh from.")
+    return EtlConfig(survey_id=survey_id, sources=sources), state
+
+
+def history_sources(db: Session, survey_id: int) -> tuple[list, dict]:
+    """([source], source_state) for everything the survey fetched or saved, each
+    with the refresh policy its kind calls for. Not checked as a whole setup."""
     jobs = (db.query(Job)
             .filter(Job.job_type.in_(("fetch", "hmis_crawl")), Job.status == "succeeded")
             .all())
@@ -104,14 +114,16 @@ def draft_from_history(db: Session, survey_id: int) -> tuple[EtlConfig, dict]:
         if kept is None or _when(job) > _when(kept[0]):
             newest[key] = (job, request)
 
-    # Each Census fetch replaces the survey's Census rows, so only the newest
-    # one is in the data (and a setup may hold one Census source).
-    census = [k for k, (_, request) in newest.items() if connector_for(request) == "census"]
-    if len(census) > 1:
-        keep = max(census, key=lambda k: _when(newest[k][0]))
-        for k in census:
-            if k != keep:
-                del newest[k]
+    # Each Census or (top-level) HMIS fetch replaces the survey's rows from that
+    # source, so only the newest one is in the data (and a setup may hold one
+    # Census source).
+    for connector in ("census", "hmis"):
+        same = [k for k, (_, request) in newest.items() if connector_for(request) == connector]
+        if len(same) > 1:
+            keep = max(same, key=lambda k: _when(newest[k][0]))
+            for k in same:
+                if k != keep:
+                    del newest[k]
 
     taken: set[str] = set()
     sources: list = []
@@ -125,8 +137,4 @@ def draft_from_history(db: Session, survey_id: int) -> tuple[EtlConfig, dict]:
     for source, latest in _web_sources(db, survey_id, taken):
         sources.append(source)
         state[source.key] = {"last_fetched_at": latest.isoformat(), "last_status": "fetched"}
-
-    if not sources:
-        raise NothingToAdopt(f"Survey {survey_id} has no successful fetches or saved "
-                             "Website tables to build a refresh from.")
-    return EtlConfig(survey_id=survey_id, sources=sources), state
+    return sources, state

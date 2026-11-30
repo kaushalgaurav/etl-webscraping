@@ -2,22 +2,24 @@
 
 Every number in the text must match a number somewhere in the facts the model
 was given (tool results, the run diff), allowing rounding to 0-2 decimals, a
-lakh/crore rewording, and a dropped sign on a change ("fell by 10%"). Small
+lakh/crore (or million/billion) rewording, and a dropped sign on a change ("fell by 10%"). Small
 counts (up to 10) are allowed, so "3 KPIs rose" needs no fact. Years and
 financial-year labels are not numbers here.
 """
 import re
 from dataclasses import dataclass
 
-_FY = re.compile(r"\b(?:19|20)\d{2}\s*[-–/]\s*(?:\d{4}|\d{2})\b")
+# Any hyphen or dash between the years: models often write '2026‑2027' (U+2011).
+_FY = re.compile(r"\b(?:19|20)\d{2}\s*[-\u2010-\u2015\u2212/]\s*(?:\d{4}|\d{2})\b")
 _NUMBER = re.compile(
     r"(?<![\w.])(?<![A-Za-z]-)"            # not part of a word or an id like KPI-26
     r"(?P<sign>[+\-−])?"
     r"(?P<num>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(?P<pct>\s?%)?"
-    r"(?:\s*(?P<scale>lakhs?|crores?|lacs?)\b)?",
+    r"(?:\s*(?P<scale>lakhs?|crores?|lacs?|millions?|billions?)\b)?",
     re.IGNORECASE)
-SCALES = {"lakh": 1e5, "lakhs": 1e5, "lac": 1e5, "lacs": 1e5, "crore": 1e7, "crores": 1e7}
+SCALES = {"lakh": 1e5, "lakhs": 1e5, "lac": 1e5, "lacs": 1e5, "crore": 1e7, "crores": 1e7,
+          "million": 1e6, "millions": 1e6, "billion": 1e9, "billions": 1e9}
 
 
 _YEAR_CONTEXT = re.compile(

@@ -115,3 +115,18 @@ def test_csv_source_is_once(db):
 def test_nothing_found_raises(db):
     with pytest.raises(NothingToAdopt):
         draft_from_history(db, 99999)
+
+
+def test_only_the_newest_hmis_fetch_is_adopted(db):
+    # End-to-end test 2026-11-25: Bihar, then Meghalaya, then all states. Each HMIS
+    # fetch replaced the survey's HMIS rows, so only the all-states one is in the data.
+    _job(db, "fetch", _hmis(504, path="Standard Reports/x/2019-2020/MonthUpToMarch/Bihar"), finished_at=T0)
+    _job(db, "fetch", _hmis(504, path="Standard Reports/x/2019-2020/MonthUpToMarch/Meghalaya"),
+         finished_at=T0 + timedelta(minutes=1))
+    _job(db, "fetch", _hmis(504, path="Standard Reports/x/2019-2020/MonthUpToMarch"),
+         finished_at=T0 + timedelta(minutes=9))
+    _job(db, "fetch", _census(504))
+    config, _ = draft_from_history(db, 504)
+    hmis = [s for s in config.sources if s.request["url"] == HMIS_URL]
+    assert len(hmis) == 1 and hmis[0].request["path"].endswith("MonthUpToMarch")
+    assert len(config.sources) == 2

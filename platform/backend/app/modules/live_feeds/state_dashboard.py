@@ -1,6 +1,6 @@
 """dashboard_state: a survey's state-level live values, one row per state per
-financial year, columns named like dashboard_master's website columns
-(`web_<table>_<indicator>`). Rebuilt from web_master's state rows on every
+financial year, columns named exactly like dashboard_master's website columns
+(`merged_column`: snake_case of `web_<table>_<indicator>`). Rebuilt from web_master's state rows on every
 merge; the portal reads it the way it reads dashboard_master.
 
 Only the source's own state figures go here; district values are never summed
@@ -13,7 +13,7 @@ from app.crud import dataset as dataset_crud
 from app.models import WebMaster, WebTable
 from app.models.web_base import parse_key
 from app.modules.merging.schema import DASHBOARD_STATE_TABLE
-from app.modules.merging.web_join import web_column
+from app.modules.merging.web_join import merged_column
 
 MERGE_CONNECTOR = "merge"
 
@@ -29,7 +29,7 @@ def state_frame(db: Session, survey_id: int, web_table_ids: list[str] | None = N
         for r in (db.query(WebMaster)
                   .filter(WebMaster.web_table_id == t.id, WebMaster.level == "state").all()):
             records.append({"state_id": r.state_id, "state_name": r.state_name, "year": r.year,
-                            "column": web_column(t.name, r.indicator), "value": r.value})
+                            "column": merged_column(t.name, r.indicator), "value": r.value})
     if not records:
         return pd.DataFrame()
     long = pd.DataFrame(records)
@@ -57,7 +57,7 @@ def column_kinds(db: Session, survey_id: int) -> dict[str, str]:
     out = {}
     for t in db.query(WebTable).filter(WebTable.survey_id == survey_id, WebTable.kind == "feed"):
         for meta in (t.indicator_meta or {}).values():
-            out[web_column(t.name, meta.get("name") or "")] = meta.get("kind") or "unknown"
+            out[merged_column(t.name, meta.get("name") or "")] = meta.get("kind") or "unknown"
     return out
 
 

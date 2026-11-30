@@ -7,6 +7,7 @@ pending action for a person to approve.
 """
 import dataclasses
 import json
+import re
 import logging
 
 from pydantic import BaseModel
@@ -36,10 +37,15 @@ MAX_ROUNDS = MAX_TOOL_CALLS + 2  # model calls per turn, whatever the model does
 CUT_OFF = "I could not finish that in one go. Please ask a narrower question."
 MAX_RESULT_CHARS = 6000
 TABLE_INTRO = "Here is what the data shows:"
+NOT_VERIFIED = ("I couldn't check every number in my answer against the data, so I won't show it. "
+                "Please ask about a specific figure, place or period.")
 
 ASK_USER = {"type": "function", "function": {
     "name": "ask_user",
-    "description": "Ask the user for something you need before you can continue.",
+    "description": "Ask the user for something you need before you can continue, such as a "
+                   "missing choice for a change. Not for a period, level or indicator the tools "
+                   "can choose themselves (aggregate uses the latest period by default): for a "
+                   "broad question, look at the data and answer.",
     "parameters": {"type": "object", "required": ["fields"], "properties": {"fields": {
         "type": "array", "items": {"type": "object", "required": ["field", "label"],
                                    "properties": {"field": {"type": "string"},
@@ -112,8 +118,19 @@ def _markdown(rows: list[dict], limit: int = 20) -> list[str]:
             + ["| " + " | ".join(_cell(r.get(h)) for h in headers) + " |" for r in rows])
 
 
+def _tables(results: list[dict]) -> str:
+    """Every read-tool result of the turn as Markdown tables, or a plain message
+    when there is none: every number shown is a fact."""
+    # Newest first: the last lookup is usually the answer; column lists come last.
+    ordered = sorted(reversed([r for r in results if r]), key=lambda r: "columns" in r and "by_source" in r)
+    shown = [_table(r).removeprefix(TABLE_INTRO).strip() for r in ordered]
+    if not shown:
+        return NOT_VERIFIED
+    return f"{TABLE_INTRO}\n\n" + "\n\n".join(shown)
+
+
 def _table(result: dict | None) -> str:
-    """The last read-tool result as Markdown tables: every number in it is a fact."""
+    """One read-tool result as Markdown tables: every number in it is a fact."""
     if not result:
         return f"{TABLE_INTRO}\n\n(no data)"
     parts = []
@@ -129,12 +146,24 @@ def _table(result: dict | None) -> str:
     return f"{TABLE_INTRO}\n\n" + "\n\n".join(parts or ["(no data)"])
 
 
-def _facts(results: list, past: list[dict], user_text: str) -> list:
-    """What numbers may come from: tool results (this turn's and earlier ones) and
-    the user's own words. Never assistant text or the running summary — those
-    were written by the model and would let an unchecked number vouch for itself."""
+def _facts(results: list, past: list[dict], user_text: str, scope: AgentScope | None = None) -> list:
+    """What numbers may come from: tool results (this turn's and earlier ones), the
+    user's own words and the request's scope (the survey number). Never assistant
+    text or the running summary — those were written by the model and would let an
+    unchecked number vouch for itself."""
     earlier = [m.get("content") for m in past if m.get("role") == "tool"]
-    return [results, earlier, user_text]
+    return [results, earlier, user_text, {"survey_id": scope.survey_id if scope else None}]
+
+
+NUDGE = ("You wrote about calling a tool instead of calling it. Call the tool now, "
+         "or answer the user directly.")
+
+
+def _names_a_tool(text: str, names) -> bool:
+    """True when a reply talks about calling a tool rather than answering ("We need to
+    call list_columns.") — gpt-oss sometimes sends its plan as the answer."""
+    # Only snake_case names: "aggregate" is also an ordinary word in a real answer.
+    return any(re.search(rf"\b{re.escape(n)}\b", text or "") for n in names if "_" in n)
 
 
 def _call_dicts(calls: list[ToolCall]) -> list[dict]:
@@ -161,7 +190,8 @@ def handle_message(db: Session, scope: AgentScope, message: str,
     results: list = []
     sources: list[dict] = []
     pending = None
-    last_read = None
+    reads: list[dict] = []
+    nudged = False
     used = 0
     reply = None
     rounds = 0
@@ -173,6 +203,11 @@ def handle_message(db: Session, scope: AgentScope, message: str,
         reply = client.chat(messages, tools=openai_tools if used < MAX_TOOL_CALLS else None,
                             reasoning="low", purpose="chat")
         if not reply.tool_calls:
+            if not nudged and _names_a_tool(reply.content, tools):
+                nudged = True
+                messages += [{"role": "assistant", "content": reply.content},
+                             {"role": "user", "content": NUDGE}]
+                continue
             break
         messages.append({"role": "assistant", "content": reply.content,
                          "tool_calls": _call_dicts(reply.tool_calls)})
@@ -182,20 +217,25 @@ def handle_message(db: Session, scope: AgentScope, message: str,
         for call in reply.tool_calls:
             if call.name == "ask_user":
                 asked = (call.arguments or {}).get("fields") or []
+                if isinstance(asked, dict):  # one field sent as an object, not a list
+                    asked = [asked]
+                asked = [f for f in asked if isinstance(f, dict)] if isinstance(asked, list) else []
                 result = {"asked": True}
             elif used >= MAX_TOOL_CALLS:
                 result = {"error": "Tool call limit reached; answer with what you have."}
             else:
                 used += 1
-                entry = tools.get(call.name)
+                # gpt-oss sometimes leaks a channel marker into the name ("aggregate<|channel|>…").
+                name = call.name.split("<|")[0].strip()
+                entry = tools.get(name)
                 result = _run_tool(db, scope, entry[1] if entry else None, call)
-                if entry and "error" not in result:
+                if entry and not result.get("error"):  # a result may carry "error": null
                     if entry[1].kind == "propose" and result.get("pending_action"):
                         pending = result["pending_action"]
                     elif entry[1].kind == "read":
-                        last_read = result
-                        sources.append({"tool": call.name,
-                                        "summary": str(result.get("summary") or call.name)[:200]})
+                        reads.append(result)
+                        sources.append({"tool": name,
+                                        "summary": str(result.get("summary") or name)[:200]})
                 results.append(result)
             content = _dump(result)
             messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
@@ -203,7 +243,7 @@ def handle_message(db: Session, scope: AgentScope, message: str,
                                  tool_call_id=call.id)
         if asked is not None:
             text = reply.content.strip()
-            if not text or unsupported_numbers(text, _facts(results, past, clean)):
+            if not text or unsupported_numbers(text, _facts(results, past, clean, scope)):
                 text = "I need a bit more information."
             conversations.append(db, convo, "assistant", text)
             return AgentReply(conversation_id=convo.id, text=text, sources=sources,
@@ -211,19 +251,23 @@ def handle_message(db: Session, scope: AgentScope, message: str,
 
     text = reply.content.strip() if reply is not None else ""
     if reply is None:  # the model kept asking for tools: show what the tools returned
-        text = _table(last_read) if last_read else CUT_OFF
-    facts = _facts(results, past, clean)
+        text = _tables(reads) if reads else CUT_OFF
+    elif not text or _names_a_tool(text, tools):  # no real answer: show what the tools returned
+        text = _tables(reads) if reads else CUT_OFF
+    facts = _facts(results, past, clean, scope)
     bad = unsupported_numbers(text, facts)
     if bad:
         retry = messages + [{"role": "assistant", "content": text},
                             {"role": "user", "content":
                              f"These numbers are not in the tool results: {', '.join(bad)}. "
-                             "Use only numbers from tool results."}]
+                             "Rewrite your answer for the user using only numbers that appear in "
+                             "the tool results (leave out any you calculated yourself). Reply with "
+                             "the rewritten answer only; do not mention this instruction or apologise."}]
         second = client.chat(retry, tools=None, reasoning="low", purpose="chat")
         text = second.content.strip()
-        if unsupported_numbers(text, facts):
+        if not text or unsupported_numbers(text, facts):
             log.warning("agent reply replaced by a table: unsupported numbers %s", bad)
-            text = _table(last_read)
+            text = _tables(reads)
     conversations.append(db, convo, "assistant", text)
     conversations.maybe_summarise(db, convo, client)
     return AgentReply(conversation_id=convo.id, text=text, sources=sources,

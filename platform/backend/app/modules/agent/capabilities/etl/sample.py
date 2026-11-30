@@ -58,6 +58,31 @@ def _web(db: Session, source: WebSource) -> dict:
         + ", ".join(m.name for m in source.tables) + "."]}
 
 
+def _first_hmis_folder(path: str, report_type: str | None, max_depth: int = 8) -> list[tuple[str, str]]:
+    """[(label, folder)] for the first folder holding reports, in the report type's
+    latest year: a handful of listings. Walking every folder first (plan_chunks)
+    took hours on the real site and hung the chat (2026-11-27)."""
+    report_type = report_type or hmis_reports.DEFAULT_REPORT_TYPE
+    current = path
+    for depth in range(max_depth):
+        entries = hmis_reports.list_directory(current)
+        if any(e.is_data_file for e in entries):
+            return [(" / ".join(current.split("/")[1:]) or current, current)]
+        folders = [e for e in entries if e.is_directory]
+        level = len([p for p in current.strip("/").split("/") if p]) - 1
+        if level == 0:  # the report-type folders
+            folders = [e for e in folders if e.name == report_type] or folders[:0]
+        elif level == 1:  # year folders, named "2019-2020": the latest one
+            folders = sorted(folders, key=lambda e: e.name)[-1:]
+        if not folders:
+            return []
+        child = hmis_reports.strip_basedir(folders[0].path).lstrip("/")
+        if not child or child == current:
+            return []
+        current = child
+    return []
+
+
 def sample_fetch(db: Session, survey_id: int, source: FetchSource | WebSource) -> dict:
     if isinstance(source, WebSource):
         return _web(db, source)
@@ -71,7 +96,7 @@ def sample_fetch(db: Session, survey_id: int, source: FetchSource | WebSource) -
         return _result(result.dataframe, result.warnings)
     if connector == "hmis":
         path = request.get("path") or hmis_reports.ROOT
-        plan = hmis_reports.plan_chunks(path)[:1]
+        plan = _first_hmis_folder(path, request.get("report_type"))
         if not plan:
             raise ValueError(f"No HMIS report folders found under '{path}'.")
         for chunk in hmis_reports.iter_chunks(path, max_files_per_chunk=1, plan=plan,

@@ -5,6 +5,9 @@
   GET  /workflows                       List (survey_id, type filters)
   GET  /workflows/{id}                  One, with its last run and current merge dataset
   PUT  /workflows/{id}                  Change setup / schedule / enabled / name
+  GET  /workflows/{id}/sources/available   Sources the survey fetched that the refresh doesn't
+  POST /workflows/{id}/sources          Add one of those
+  DELETE /workflows/{id}/sources/{key}  Stop refreshing a source (its data is kept)
   POST /workflows/{id}/run              Run now: 202 + run id; 409 while a run is going
   GET  /workflows/{id}/runs             Runs, newest first
   GET  /workflows/runs/{run_id}         One run with its steps and summary
@@ -17,16 +20,18 @@ Every endpoint takes an optional `partner_id` (omitted = Nimbli, the default
 partner) and only sees that partner's rows.
 """
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.models import Notification, Workflow, WorkflowRun, WorkflowStep
 from app.modules.workflows import notifications, runner, service, snapshots
 from app.modules.workflows.etl import TYPE_NAME as ETL_TYPE
+from app.modules.workflows.etl import sources as etl_sources
 from app.modules.workflows.etl.adopt import NothingToAdopt, draft_from_history
 from app.modules.workflows.schemas import (NotificationOut, RunDetail, RunOut, StepOut,
                                            WorkflowCreate, WorkflowDetail, WorkflowOut,
@@ -113,6 +118,38 @@ def update(workflow_id: str, body: WorkflowUpdate, partner_id: int | None = Part
         db, workflow, config=body.config,
         schedule=body.schedule.model_dump() if body.schedule else None,
         enabled=body.enabled, name=body.name)
+
+
+class SourceAdd(BaseModel):
+    key: str = Field(description="A key from GET /workflows/{id}/sources/available.")
+    refresh: Literal["once", "every_run", "recent_years"] | None = Field(
+        default=None, description="How often it is fetched; omit for the suggested one.")
+    recent_years: int | None = Field(default=None, ge=1, le=5,
+                                     description="HMIS: how many of the latest years to re-pull.")
+
+
+@router.get("/{workflow_id}/sources/available")
+def available_sources(workflow_id: str, partner_id: int | None = PartnerParam,
+                      db: Session = Depends(get_db)):
+    """What the survey already fetched or saved that this refresh doesn't fetch yet."""
+    workflow = service.get_workflow(db, workflow_id, partner_id)
+    return {"available": etl_sources.available(db, workflow)}
+
+
+@router.post("/{workflow_id}/sources", response_model=WorkflowOut)
+def add_source(workflow_id: str, body: SourceAdd, partner_id: int | None = PartnerParam,
+               db: Session = Depends(get_db)):
+    """Add one of the available sources; it is fetched from the next run on."""
+    workflow = service.get_workflow(db, workflow_id, partner_id)
+    return etl_sources.add(db, workflow, body.key, body.refresh, body.recent_years)
+
+
+@router.delete("/{workflow_id}/sources/{key}", response_model=WorkflowOut)
+def remove_source(workflow_id: str, key: str, partner_id: int | None = PartnerParam,
+                  db: Session = Depends(get_db)):
+    """Stop refreshing a source. The data it already brought in is kept."""
+    workflow = service.get_workflow(db, workflow_id, partner_id)
+    return etl_sources.remove(db, workflow, key)
 
 
 @router.post("/{workflow_id}/run", status_code=202)

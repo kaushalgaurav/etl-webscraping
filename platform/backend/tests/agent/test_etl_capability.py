@@ -273,7 +273,7 @@ def test_sample_fetch_writes_nothing(db, monkeypatch):
     monkeypatch.setattr(ingestion_service, "ingest_with_params", params)
     monkeypatch.setattr(ingestion_service, "ingest_from_url",
                         lambda url, connector_override=None: IngestResult(frame, "csv_excel", url))
-    monkeypatch.setattr(hmis_reports, "plan_chunks", lambda path: [("a", "p1"), ("b", "p2")])
+    monkeypatch.setattr(sample, "_first_hmis_folder", lambda path, report_type: [("a", "p1")])
     monkeypatch.setattr(sample, "check_public_url", lambda url: None)  # no DNS in tests
     chunk = hmis_reports.Chunk(label="a", path="p1", dataframe=frame, files=1)
     monkeypatch.setattr(hmis_reports, "iter_chunks",
@@ -408,3 +408,45 @@ def test_web_source_sample_does_not_scan_inside_the_request(db, monkeypatch):
     out = sample.sample_fetch(db, 2403, source)
     assert out["rows"] == 0 and out["preview"] == []
     assert "first refresh" in out["warnings"][0]
+
+
+def test_remove_source_proposal_says_stored_data_is_kept(db):
+    make_workflow(db, 2191, with_csv=True)
+    out = tool("propose_remove_source").handler(db, scope(2191), {"key": "csv"})
+    assert "kept" in out["note"] and "Nothing changes until the user approves" in out["note"]
+
+
+def test_hmis_sample_reads_one_file_of_the_latest_year_without_walking_the_site(db, monkeypatch):
+    """A whole-site walk before taking one file hung the chat (2026-11-27)."""
+    from app.modules.ingestion.connectors import hmis_reports
+    from app.modules.ingestion.connectors.hmis_reports import Entry
+    from app.modules.workflows.etl.config import FetchSource
+    report = "9~F.1. Performance of Key HMIS Indicators(upto District Level)"
+    tree = {"Standard Reports": [f"Standard Reports/{report}", "Standard Reports/9~RCH"],
+            f"Standard Reports/{report}": [f"Standard Reports/{report}/{y}"
+                                           for y in ("2018-2019", "2019-2020", "2020-2021")],
+            f"Standard Reports/{report}/2020-2021": [f"Standard Reports/{report}/2020-2021/{s}"
+                                                     for s in ("A&N", "Bihar", "Goa")]}
+    leaf = f"Standard Reports/{report}/2020-2021/A&N"
+    listed = []
+
+    def listing(path):
+        listed.append(path)
+        if path == leaf:
+            return [Entry(name="ALL.xls", path=f"BASEDIR/{leaf}/ALL.xls", is_directory=False)]
+        return [Entry(name=p.rsplit("/", 1)[-1], path=f"BASEDIR/{p}", is_directory=True)
+                for p in tree.get(path, [])]
+
+    seen = {}
+    frame = pd.DataFrame({"district": ["Port Blair"], "value": [1]})
+    monkeypatch.setattr(hmis_reports, "list_directory", listing)
+    monkeypatch.setattr(hmis_reports, "iter_chunks", lambda path, **kw: (
+        seen.update(kw), iter([hmis_reports.Chunk(label="a", path=leaf, dataframe=frame, files=1)]))[1])
+    out = sample.sample_fetch(db, 2001, FetchSource(
+        key="h", label="h", refresh="recent_years",
+        request={"survey_id": 2001, "type": "api", "url": HMIS_URL, "report_type": report}))
+    assert out["rows"] == 1
+    assert seen["plan"] == [(" / ".join(leaf.split("/")[1:]), leaf)] and seen["max_files_per_chunk"] == 1
+    # Root, the report type, the latest year, its first state: nothing else.
+    assert listed == ["Standard Reports", f"Standard Reports/{report}",
+                      f"Standard Reports/{report}/2020-2021", leaf]
