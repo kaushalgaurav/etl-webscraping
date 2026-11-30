@@ -13,11 +13,11 @@
   GET  /workflows/runs/{run_id}         One run with its steps and summary
   GET  /workflows/runs/{run_id}/report.pdf   The run's PDF report
   GET  /workflows/{id}/snapshots        KPI history (latest run by default)
-  GET  /notifications                   Notifications for a user / partner
+  GET  /notifications                   Notifications for a user
   POST /notifications/{id}/read         Mark read
 
-Every endpoint takes an optional `partner_id` (omitted = Nimbli, the default
-partner) and only sees that partner's rows.
+Partners are not exposed for now: every request works on Nimbli's rows (the
+default partner). The tables keep `partner_id` for white-label later.
 """
 from pathlib import Path
 from typing import Literal
@@ -41,11 +41,13 @@ from app.modules.workflows.scope import partner_filter
 router = APIRouter(prefix="/workflows", tags=["workflows"])
 notifications_router = APIRouter(prefix="/notifications", tags=["workflows"])
 
-PartnerParam = Query(default=None, description="White-label partner; omit for Nimbli (the default partner).")
+# Every request is Nimbli's for now (white-label comes later). Then the partner
+# will come from the caller's login, not from the address.
+PARTNER = None  # None = Nimbli, the default partner
 
 
 @router.post("/etl_refresh/adopt")
-def adopt(survey_id: int, partner_id: int | None = PartnerParam, db: Session = Depends(get_db)):
+def adopt(survey_id: int, db: Session = Depends(get_db)):
     """A refresh setup drafted from what was already fetched into the survey. Not saved."""
     try:
         config, source_state = draft_from_history(db, survey_id)
@@ -60,11 +62,11 @@ def adopt(survey_id: int, partner_id: int | None = PartnerParam, db: Session = D
 
 
 @router.post("", response_model=WorkflowOut, status_code=201)
-def create(body: WorkflowCreate, partner_id: int | None = PartnerParam,
+def create(body: WorkflowCreate,
            db: Session = Depends(get_db)):
     try:
         return service.create_workflow(
-            db, type=body.type, partner_id=partner_id, survey_id=body.survey_id, name=body.name,
+            db, type=body.type, partner_id=PARTNER, survey_id=body.survey_id, name=body.name,
             config=body.config, schedule=body.schedule.model_dump(), enabled=body.enabled,
             source_state=body.source_state)
     except service.WorkflowExists as exc:
@@ -72,9 +74,8 @@ def create(body: WorkflowCreate, partner_id: int | None = PartnerParam,
 
 
 @router.get("", response_model=list[WorkflowOut])
-def list_workflows(survey_id: int | None = None, type: str | None = None,
-                   partner_id: int | None = PartnerParam, db: Session = Depends(get_db)):
-    q = db.query(Workflow).filter(partner_filter(Workflow.partner_id, partner_id))
+def list_workflows(survey_id: int | None = None, type: str | None = None, db: Session = Depends(get_db)):
+    q = db.query(Workflow).filter(partner_filter(Workflow.partner_id, PARTNER))
     if survey_id is not None:
         q = q.filter(Workflow.survey_id == survey_id)
     if type is not None:
@@ -83,8 +84,8 @@ def list_workflows(survey_id: int | None = None, type: str | None = None,
 
 
 @router.get("/runs/{run_id}", response_model=RunDetail)
-def get_run(run_id: str, partner_id: int | None = PartnerParam, db: Session = Depends(get_db)):
-    run = service.get_run(db, run_id, partner_id)
+def get_run(run_id: str, db: Session = Depends(get_db)):
+    run = service.get_run(db, run_id, PARTNER)
     steps = (db.query(WorkflowStep).filter(WorkflowStep.run_id == run.id)
              .order_by(WorkflowStep.position).all())
     return RunDetail(**RunOut.model_validate(run).model_dump(),
@@ -92,8 +93,8 @@ def get_run(run_id: str, partner_id: int | None = PartnerParam, db: Session = De
 
 
 @router.get("/runs/{run_id}/report.pdf")
-def get_report(run_id: str, partner_id: int | None = PartnerParam, db: Session = Depends(get_db)):
-    run = service.get_run(db, run_id, partner_id)
+def get_report(run_id: str, db: Session = Depends(get_db)):
+    run = service.get_run(db, run_id, PARTNER)
     if not run.report_path or not Path(run.report_path).is_file():
         raise HTTPException(status_code=404, detail="This run has no report.")
     return FileResponse(run.report_path, media_type="application/pdf",
@@ -101,9 +102,9 @@ def get_report(run_id: str, partner_id: int | None = PartnerParam, db: Session =
 
 
 @router.get("/{workflow_id}", response_model=WorkflowDetail)
-def get_workflow(workflow_id: str, partner_id: int | None = PartnerParam,
+def get_workflow(workflow_id: str,
                  db: Session = Depends(get_db)):
-    workflow = service.get_workflow(db, workflow_id, partner_id)
+    workflow = service.get_workflow(db, workflow_id, PARTNER)
     last = service.last_run(db, workflow.id)
     return WorkflowDetail(**WorkflowOut.model_validate(workflow).model_dump(),
                           last_run=RunOut.model_validate(last) if last else None,
@@ -111,9 +112,9 @@ def get_workflow(workflow_id: str, partner_id: int | None = PartnerParam,
 
 
 @router.put("/{workflow_id}", response_model=WorkflowOut)
-def update(workflow_id: str, body: WorkflowUpdate, partner_id: int | None = PartnerParam,
+def update(workflow_id: str, body: WorkflowUpdate,
            db: Session = Depends(get_db)):
-    workflow = service.get_workflow(db, workflow_id, partner_id)
+    workflow = service.get_workflow(db, workflow_id, PARTNER)
     return service.update_workflow(
         db, workflow, config=body.config,
         schedule=body.schedule.model_dump() if body.schedule else None,
@@ -129,32 +130,32 @@ class SourceAdd(BaseModel):
 
 
 @router.get("/{workflow_id}/sources/available")
-def available_sources(workflow_id: str, partner_id: int | None = PartnerParam,
+def available_sources(workflow_id: str,
                       db: Session = Depends(get_db)):
     """What the survey already fetched or saved that this refresh doesn't fetch yet."""
-    workflow = service.get_workflow(db, workflow_id, partner_id)
+    workflow = service.get_workflow(db, workflow_id, PARTNER)
     return {"available": etl_sources.available(db, workflow)}
 
 
 @router.post("/{workflow_id}/sources", response_model=WorkflowOut)
-def add_source(workflow_id: str, body: SourceAdd, partner_id: int | None = PartnerParam,
+def add_source(workflow_id: str, body: SourceAdd,
                db: Session = Depends(get_db)):
     """Add one of the available sources; it is fetched from the next run on."""
-    workflow = service.get_workflow(db, workflow_id, partner_id)
+    workflow = service.get_workflow(db, workflow_id, PARTNER)
     return etl_sources.add(db, workflow, body.key, body.refresh, body.recent_years)
 
 
 @router.delete("/{workflow_id}/sources/{key}", response_model=WorkflowOut)
-def remove_source(workflow_id: str, key: str, partner_id: int | None = PartnerParam,
+def remove_source(workflow_id: str, key: str,
                   db: Session = Depends(get_db)):
     """Stop refreshing a source. The data it already brought in is kept."""
-    workflow = service.get_workflow(db, workflow_id, partner_id)
+    workflow = service.get_workflow(db, workflow_id, PARTNER)
     return etl_sources.remove(db, workflow, key)
 
 
 @router.post("/{workflow_id}/run", status_code=202)
-def run_now(workflow_id: str, partner_id: int | None = PartnerParam, db: Session = Depends(get_db)):
-    workflow = service.get_workflow(db, workflow_id, partner_id)
+def run_now(workflow_id: str, db: Session = Depends(get_db)):
+    workflow = service.get_workflow(db, workflow_id, PARTNER)
     try:
         run = runner.start_run(db, workflow.id, "manual")
     except runner.RunInProgress as exc:
@@ -163,9 +164,8 @@ def run_now(workflow_id: str, partner_id: int | None = PartnerParam, db: Session
 
 
 @router.get("/{workflow_id}/runs", response_model=list[RunOut])
-def list_runs(workflow_id: str, limit: int = Query(default=20, ge=1, le=200),
-              partner_id: int | None = PartnerParam, db: Session = Depends(get_db)):
-    workflow = service.get_workflow(db, workflow_id, partner_id)
+def list_runs(workflow_id: str, limit: int = Query(default=20, ge=1, le=200), db: Session = Depends(get_db)):
+    workflow = service.get_workflow(db, workflow_id, PARTNER)
     return (db.query(WorkflowRun).filter(WorkflowRun.workflow_id == workflow.id)
             .order_by(WorkflowRun.created_at.desc()).limit(limit).all())
 
@@ -173,25 +173,24 @@ def list_runs(workflow_id: str, limit: int = Query(default=20, ge=1, le=200),
 @router.get("/{workflow_id}/snapshots")
 def get_snapshots(workflow_id: str, metric_key: str | None = None, group_level: str | None = None,
                   group_key: str | None = None, period: str | None = None,
-                  run_id: str | None = None, partner_id: int | None = PartnerParam,
+                  run_id: str | None = None,
                   db: Session = Depends(get_db)):
-    workflow = service.get_workflow(db, workflow_id, partner_id)
+    workflow = service.get_workflow(db, workflow_id, PARTNER)
     return snapshots.query(db, workflow.id, metric_key=metric_key, group_level=group_level,
                            group_key=group_key, period=period, run_id=run_id)
 
 
 @notifications_router.get("", response_model=list[NotificationOut])
-def list_notifications(user_id: str | None = None, unread_only: bool = False,
-                       partner_id: int | None = PartnerParam, db: Session = Depends(get_db)):
-    return notifications.list_for(db, partner_id, user_id, unread_only=unread_only)
+def list_notifications(user_id: str | None = None, unread_only: bool = False, db: Session = Depends(get_db)):
+    return notifications.list_for(db, PARTNER, user_id, unread_only=unread_only)
 
 
 @notifications_router.post("/{notification_id}/read", status_code=204)
-def read_notification(notification_id: str, partner_id: int | None = PartnerParam,
+def read_notification(notification_id: str,
                       db: Session = Depends(get_db)):
     note = (db.query(Notification)
             .filter(Notification.id == notification_id,
-                    partner_filter(Notification.partner_id, partner_id)).first())
+                    partner_filter(Notification.partner_id, PARTNER)).first())
     if note is None:
         raise HTTPException(status_code=404, detail="Notification not found.")
     notifications.mark_read(db, note.id)

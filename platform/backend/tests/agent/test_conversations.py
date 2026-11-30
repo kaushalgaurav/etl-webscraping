@@ -48,15 +48,45 @@ def test_history_never_starts_with_tool_message(db):
     assert full[2] == {"role": "tool", "tool_call_id": "c1", "content": '{"runs": []}'}
 
 
-def test_conversation_of_other_user_404(db):
+def test_unknown_or_foreign_conversation_id_starts_a_fresh_one(db):
     convo = conversations.get_or_create(db, _scope(1704))
     assert conversations.get_or_create(db, _scope(1704, conversation_id=convo.id)).id == convo.id
     for other in (_scope(1704, user="u2", conversation_id=convo.id),
                   _scope(1704, partner=4, conversation_id=convo.id),
                   _scope(1705, conversation_id=convo.id),
                   _scope(1704, conversation_id="missing")):
-        with pytest.raises(ConversationNotFound):
-            conversations.get_or_create(db, other)
+        fresh = conversations.get_or_create(db, other)
+        assert fresh.id != convo.id
+        assert (fresh.partner_id, fresh.user_id, fresh.survey_id) == \
+            (other.partner_id, other.user_id, other.survey_id)
+
+
+def test_find_only_returns_the_callers_own_conversation(db):
+    convo = conversations.get_or_create(db, _scope(1706))
+    assert conversations.find(db, _scope(1706, conversation_id=convo.id)).id == convo.id
+    assert conversations.find(db, _scope(1706, user="u2", conversation_id=convo.id)) is None
+    with pytest.raises(ConversationNotFound):
+        conversations.get_owned(db, _scope(1706, conversation_id="missing"))
+
+
+def test_list_for_user_newest_first_with_titles(db):
+    older = conversations.get_or_create(db, _scope(1707, user="lister"))
+    conversations.append(db, older, "user", "What is the delivery rate in Bihar?")
+    newer = conversations.get_or_create(db, _scope(1707, user="lister"))
+    conversations.append(db, newer, "user", "x" * 200)
+    conversations.append(db, newer, "assistant", "ok")
+    conversations.get_or_create(db, _scope(1707, user="lister"))  # empty: not listed
+    other_survey = conversations.get_or_create(db, _scope(1708, user="lister"))
+    conversations.append(db, other_survey, "user", "hello")
+    someone_else = conversations.get_or_create(db, _scope(1707, user="u2"))
+    conversations.append(db, someone_else, "user", "hi")
+
+    rows = conversations.list_for(db, _scope(1707, user="lister"))
+    assert [r["id"] for r in rows] == [newer.id, older.id]
+    assert rows[1]["title"] == "What is the delivery rate in Bihar?"
+    assert len(rows[0]["title"]) <= 80 and rows[0]["title"].endswith("…")
+    every_survey = conversations.list_for(db, _scope(None, user="lister"))
+    assert {r["id"] for r in every_survey} == {newer.id, older.id, other_survey.id}
 
 
 def test_summarise_folds_old_turns(db):

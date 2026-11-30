@@ -2,11 +2,13 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import settings
 from app.main import app
 from app.models import Job, Workflow, WorkflowRun
 from app.modules.workflows import runner
 
 client = TestClient(app)
+NIMBLI = settings.default_partner_id
 CENSUS_URL = "https://censusindia.gov.in/nada/index.php/api/"
 HMIS_URL = "https://hmis.mohfw.gov.in/"
 
@@ -36,19 +38,20 @@ def test_adopt_then_create_then_get(db):
                               ("hmis_crawl", {"survey_id": 1501, "type": "api", "url": HMIS_URL})):
         db.add(Job(job_type=job_type, status="succeeded", result={"request": request}))
     db.commit()
-    adopted = client.post("/workflows/etl_refresh/adopt", params={"survey_id": 1501, "partner_id": 5})
+    adopted = client.post("/workflows/etl_refresh/adopt", params={"survey_id": 1501})
     assert adopted.status_code == 200, adopted.text
     draft = adopted.json()["draft"]
     assert draft["type"] == "etl_refresh" and len(draft["config"]["sources"]) == 2
-    created = client.post("/workflows", params={"partner_id": 5},
+    created = client.post("/workflows",
                           json={**draft, "source_state": adopted.json()["source_state"]})
     assert created.status_code == 201, created.text
     wf = created.json()
-    assert wf["partner_id"] == 5 and wf["schedule"]["time"] and wf["next_run_at"]
-    got = client.get(f"/workflows/{wf['id']}", params={"partner_id": 5}).json()
+    assert "partner_id" not in wf and db.get(Workflow, wf["id"]).partner_id == NIMBLI
+    assert wf["schedule"]["time"] and wf["next_run_at"]
+    got = client.get(f"/workflows/{wf['id']}").json()
     assert got["last_run"] is None and got["current_merge_dataset_id"] is None
     assert set(got["source_state"]) == {"census", "hmis"}
-    listed = client.get("/workflows", params={"partner_id": 5, "survey_id": 1501}).json()
+    listed = client.get("/workflows", params={"survey_id": 1501}).json()
     assert [w["id"] for w in listed] == [wf["id"]]
 
 
@@ -68,8 +71,8 @@ def test_create_unknown_type_422():
 
 
 def test_create_twice_409():
-    assert client.post("/workflows", params={"partner_id": 6}, json=body(1504)).status_code == 201
-    assert client.post("/workflows", params={"partner_id": 6}, json=body(1504)).status_code == 409
+    assert client.post("/workflows", json=body(1504)).status_code == 201
+    assert client.post("/workflows", json=body(1504)).status_code == 409
 
 
 def test_run_now_twice_conflicts(db):
@@ -84,12 +87,18 @@ def test_run_now_twice_conflicts(db):
     assert run["status"] == "queued" and run["steps"] == []
 
 
-def test_other_partner_gets_404():
+def test_partner_not_exposed_other_partner_rows_hidden(db):
+    """Partners are not exposed for now: the API always works on Nimbli's rows, ignores a
+    partner_id in the address, and can't reach another partner's workflow."""
     wf = client.post("/workflows", params={"partner_id": 8}, json=body(1506)).json()
-    assert client.get(f"/workflows/{wf['id']}", params={"partner_id": 9}).status_code == 404
-    assert client.get(f"/workflows/{wf['id']}").status_code == 404
-    assert client.post(f"/workflows/{wf['id']}/run", params={"partner_id": 9}).status_code == 404
-    assert client.get("/workflows", params={"partner_id": 9, "survey_id": 1506}).json() == []
+    assert db.get(Workflow, wf["id"]).partner_id == NIMBLI
+    foreign = Workflow(type="etl_refresh", partner_id=NIMBLI + 1000, survey_id=1511, name="x",
+                       config=config(1511), schedule={"kind": "manual"})
+    db.add(foreign); db.commit()
+    for params in ({}, {"partner_id": NIMBLI + 1000}):
+        assert client.get(f"/workflows/{foreign.id}", params=params).status_code == 404
+        assert client.post(f"/workflows/{foreign.id}/run", params=params).status_code == 404
+        assert client.get("/workflows", params={**params, "survey_id": 1511}).json() == []
 
 
 def test_report_download_404_without_report(db):
@@ -114,16 +123,17 @@ def test_put_config_bumps_version_and_schedule_sets_next_run(db):
 
 
 def test_snapshots_and_notifications_endpoints(db):
-    wf = client.post("/workflows", params={"partner_id": 10}, json=body(1509)).json()
-    assert client.get(f"/workflows/{wf['id']}/snapshots", params={"partner_id": 10}).json() == []
+    wf = client.post("/workflows", json=body(1509)).json()
+    assert client.get(f"/workflows/{wf['id']}/snapshots").json() == []
     from app.modules.workflows import notifications
-    note = notifications.notify(db, 10, "refresh_succeeded", "Done", "ok")
-    listed = client.get("/notifications", params={"partner_id": 10}).json()
-    assert note.id in [n["id"] for n in listed]
-    assert client.post(f"/notifications/{note.id}/read", params={"partner_id": 10}).status_code == 204
-    unread = client.get("/notifications", params={"partner_id": 10, "unread_only": True}).json()
+    note = notifications.notify(db, None, "refresh_succeeded", "Done", "ok")
+    foreign = notifications.notify(db, NIMBLI + 1000, "refresh_succeeded", "Other", "x")
+    listed = [n["id"] for n in client.get("/notifications").json()]
+    assert note.id in listed and foreign.id not in listed
+    assert client.post(f"/notifications/{note.id}/read").status_code == 204
+    unread = client.get("/notifications", params={"unread_only": True}).json()
     assert note.id not in [n["id"] for n in unread]
-    assert client.post(f"/notifications/{note.id}/read", params={"partner_id": 11}).status_code == 404
+    assert client.post(f"/notifications/{foreign.id}/read").status_code == 404
 
 
 def test_survey_id_taken_from_config_and_mismatch_refused(db):

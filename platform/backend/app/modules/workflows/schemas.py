@@ -35,7 +35,6 @@ class WorkflowOut(BaseModel):
 
     id: str
     type: str
-    partner_id: int | None
     survey_id: int | None
     name: str
     config: dict
@@ -91,7 +90,6 @@ class NotificationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    partner_id: int | None
     user_id: str | None
     kind: str
     title: str

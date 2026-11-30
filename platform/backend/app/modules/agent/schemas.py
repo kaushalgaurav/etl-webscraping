@@ -35,6 +35,14 @@ class MessageOut(BaseModel):
     created_at: datetime
 
 
+class ConversationItem(BaseModel):
+    id: str
+    survey_id: int | None
+    title: str  # the chat's first question, cut to 80 characters
+    created_at: datetime
+    updated_at: datetime
+
+
 class ConversationOut(BaseModel):
     id: str
     survey_id: int | None

@@ -1,4 +1,9 @@
-"""Chat Completions client for Bedrock Mantle, plus a scripted fake for tests.
+"""Chat Completions client for Bedrock Mantle (through the OpenAI SDK), plus a
+scripted fake for tests.
+
+Bedrock Mantle speaks the OpenAI Chat Completions API, so the official `openai`
+SDK talks to it with only `base_url` and the API key changed. The SDK's own
+retries are off: our single retry has to fit the chat turn's time budget.
 
 Measured on 2026-11-23 (`check_llm.py`): `response_format` JSON modes returned
 broken JSON 5 of 7 times on this endpoint, so it is never sent; callers that
@@ -11,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
-import requests
+import openai
 
 from app.core.config import settings
 from app.db.session import SessionLocal
@@ -70,7 +75,8 @@ class LlmClient:
         self.timeout = timeout
         self.retry_wait = retry_wait
         self.on_call = on_call
-        self.session = requests.Session()
+        self.sdk = openai.OpenAI(base_url=self.base_url, api_key=api_key or "missing",
+                                 max_retries=0, timeout=timeout)
 
     def _record(self, purpose: str, input_tokens: int, output_tokens: int, latency_ms: int,
                 ok: bool) -> None:
@@ -81,11 +87,30 @@ class LlmClient:
         except Exception:  # noqa: BLE001 — logging a call must never break it
             log.warning("recording an LLM call failed", exc_info=True)
 
-    def _post(self, body: dict, timeout: float) -> requests.Response:
-        return self.session.post(f"{self.base_url}/chat/completions", json=body,
-                                 timeout=timeout,
-                                 headers={"Authorization": f"Bearer {self.api_key}",
-                                          "Content-Type": "application/json"})
+    def _create(self, body: dict, timeout: float):
+        return self.sdk.chat.completions.create(**body, timeout=timeout)
+
+    def _retryable(self, exc: Exception) -> bool:
+        if isinstance(exc, openai.APIConnectionError):  # includes timeouts
+            return True
+        return isinstance(exc, openai.APIStatusError) and exc.status_code in self.RETRY_STATUSES
+
+    @staticmethod
+    def _reason(exc: Exception) -> str:
+        if isinstance(exc, openai.APIStatusError):
+            return f"HTTP {exc.status_code}: {exc.response.text[:200]}"
+        return f"{type(exc).__name__}: {exc}"
+
+    @staticmethod
+    def _reply(completion, latency: int) -> LlmReply:
+        message = completion.choices[0].message
+        usage = completion.usage
+        return LlmReply(content=message.content or "",
+                        tool_calls=_parse_tool_calls(
+                            [c.model_dump() for c in message.tool_calls or []]),
+                        input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+                        output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+                        latency_ms=latency)
 
     def chat(self, messages: list[dict], *, tools: list[dict] | None = None,
              reasoning: Reasoning = "low", purpose: str, max_tokens: int = 4000,
@@ -99,40 +124,35 @@ class LlmClient:
         if tools:
             body["tools"] = tools
         started = time.monotonic()
-        response, error = None, None
+        completion, error = None, None
         for attempt in range(2):
             left = budget - (time.monotonic() - started)
             if left <= 0.5:
                 error = error or "out of time"
                 break
             try:
-                response = self._post(body, left)
-                error = None
-            except requests.RequestException as exc:
-                response, error = None, f"{type(exc).__name__}: {exc}"
-            retryable = error is not None or response.status_code in self.RETRY_STATUSES
-            if not retryable or attempt == 1:
+                completion, error = self._create(body, left), None
+                break
+            except openai.APIError as exc:
+                error = self._reason(exc)
+                if not self._retryable(exc) or attempt == 1:
+                    break
+            except ValueError as exc:  # a 200 whose body is not JSON: not worth a retry
+                error = f"unreadable reply: {exc}"
                 break
             if time.monotonic() - started + self.retry_wait >= budget:
                 break  # no time for a retry
             time.sleep(self.retry_wait)
         latency = int((time.monotonic() - started) * 1000)
-        if error is not None or response.status_code != 200:
+        if error is not None:
             self._record(purpose, 0, 0, latency, False)
-            reason = error or f"HTTP {response.status_code}: {response.text[:200]}"
-            raise LlmUnavailable(f"The model did not answer ({reason}).")
+            raise LlmUnavailable(f"The model did not answer ({error}).")
         try:
-            data = response.json()
-            message = data["choices"][0]["message"]
-        except (ValueError, KeyError, IndexError) as exc:
+            reply = self._reply(completion, latency)
+        except (AttributeError, IndexError, TypeError, ValueError) as exc:
+            # e.g. a gateway's HTML page sent with status 200, or no message in the reply
             self._record(purpose, 0, 0, latency, False)
             raise LlmUnavailable(f"The model sent an unreadable reply: {exc}") from exc
-        usage = data.get("usage") or {}
-        reply = LlmReply(content=message.get("content") or "",
-                         tool_calls=_parse_tool_calls(message.get("tool_calls")),
-                         input_tokens=int(usage.get("prompt_tokens") or 0),
-                         output_tokens=int(usage.get("completion_tokens") or 0),
-                         latency_ms=latency)
         self._record(purpose, reply.input_tokens, reply.output_tokens, latency, True)
         return reply
 

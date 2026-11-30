@@ -76,4 +76,5 @@ def test_api_without_partner_sees_nimbli_rows(db):
                   config={}, schedule=MANUAL)
     db.add(wf); db.commit()
     assert client.get(f"/workflows/{wf.id}").status_code == 200
-    assert client.get(f"/workflows/{wf.id}", params={"partner_id": NIMBLI + 1000}).status_code == 404
+    # Partners are not exposed for now: a partner_id in the address is ignored.
+    assert client.get(f"/workflows/{wf.id}", params={"partner_id": NIMBLI + 1000}).status_code == 200

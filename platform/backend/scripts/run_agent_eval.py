@@ -4,7 +4,7 @@ Costs money (Bedrock tokens) and reads the database configured in .env; it
 creates conversations and pending actions there (nothing is approved). Never
 run by pytest.
 
-    venv/bin/python scripts/run_agent_eval.py --survey 1 [--partner 3] [--limit 5]
+    venv/bin/python scripts/run_agent_eval.py --survey 1 [--limit 5]
 """
 import argparse
 import sys
@@ -54,7 +54,6 @@ def check(item: dict, reply, tools_called: set[str]) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--survey", type=int, required=True)
-    parser.add_argument("--partner", type=int, default=None)
     parser.add_argument("--limit", type=int, default=None)
     args = parser.parse_args()
     items = yaml.safe_load(QUESTIONS.read_text(encoding="utf-8"))[: args.limit]
@@ -63,7 +62,8 @@ def main() -> int:
     passed = 0
     try:
         for n, item in enumerate(items, 1):
-            scope = AgentScope(partner_id=args.partner, user_id="agent-eval",
+            scope = AgentScope(partner_id=None,  # Nimbli; partners not exposed for now
+                               user_id="agent-eval",
                                survey_id=item.get("survey_id") or args.survey)
             try:
                 reply = handle_message(db, scope, item["question"])

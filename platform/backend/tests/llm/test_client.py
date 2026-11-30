@@ -128,3 +128,28 @@ def test_no_retry_when_the_budget_has_no_room(httpserver):
     with pytest.raises(LlmUnavailable):
         client.chat([{"role": "user", "content": "q"}], purpose="t", timeout=1.0)
     assert len(httpserver.log) == 1
+
+
+def test_requests_go_through_the_openai_sdk(httpserver):
+    httpserver.expect_request("/v1/chat/completions", method="POST").respond_with_json(
+        _ok({"role": "assistant", "content": "hello"}))
+    client, _ = _client(httpserver)
+    client.chat([{"role": "user", "content": "hi"}], purpose="test")
+    request, _ = httpserver.log[0]
+    assert request.headers["User-Agent"].startswith("OpenAI/Python")
+    assert "response_format" not in json.loads(request.data)
+
+
+@pytest.mark.parametrize("body, content_type", [
+    ("<html>gateway</html>", "text/html"),
+    ('{"choices": [', "application/json"),
+    ('{"choices": [{"message": null}]}', "application/json"),
+])
+def test_unreadable_200_reply_is_unavailable_and_recorded(httpserver, body, content_type):
+    httpserver.expect_request("/v1/chat/completions").respond_with_response(
+        Response(body, status=200, content_type=content_type))
+    client, calls = _client(httpserver)
+    with pytest.raises(LlmUnavailable, match="unreadable"):
+        client.chat([{"role": "user", "content": "q"}], purpose="test")
+    assert len(httpserver.log) == 1  # not retried
+    assert calls[-1][-1] is False
