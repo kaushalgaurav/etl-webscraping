@@ -76,7 +76,8 @@ Poll `GET /jobs/{id}` every ~2 seconds until `status` is `succeeded` or `failed`
 Stop polling when the user leaves the screen.
 
 ### Dates
-All timestamps are ISO 8601 strings with a time zone offset. Show them in the user's local time.
+All timestamps are ISO 8601 strings, normally with a time zone offset (`2026-11-27T15:28:35+05:30`).
+If one comes without an offset, it is **UTC**. Show them in the user's local time.
 
 ---
 
@@ -175,7 +176,7 @@ Scan `status`: `running`, `done`, `failed`, `importing`, `imported` (everything 
 | `suggested` | `"keep"` → **tick by default**; `"skip"` → leave unticked |
 | `imported_dataset_id` | not null → already saved: show "already saved" and **disable** the tick box |
 | `preview` + `column_names` | first rows, for a small preview table (rows are arrays in column order) |
-| `signals.joinable` | the backend's guess of the district/state columns. Show "37 of 38 places match a district (column "District")". Use `place_column` / `state_column` as **picker defaults** |
+| `signals.joinable` | the backend's guess of the district/state columns. Show "37 of 38 places match a district (column "District")". Use `place_column` / `state_column` as **picker defaults**. **Can be `null`** (no place column found; `signals` itself can be null too): leave the pickers empty |
 | `signals.live` | present → this is a **live feed** (section 1.6) |
 | `parent_id` | for tables read from a file: the file's `finding_id` |
 
@@ -519,6 +520,10 @@ Reply (200):
 
 **Errors:**
 - `503` `{ "detail": "The assistant is unavailable right now." }`: show it in the chat and let the user retry.
+  The question is already saved even though the turn failed. In an ongoing chat, retry
+  with the same `conversation_id`. If it was the **first** message of a new chat, the 503
+  carries no `conversation_id`, so that chat shows up in the history list with only the
+  question. Retrying (with `conversation_id: null`) starts another chat.
 - `422`: empty or too-long message.
 
 ### 6.3 Previous chats (history sidebar) and resuming
@@ -554,8 +559,8 @@ Reply (200):
 { "id": "act_81f…", "summary": "Change the schedule to weekly on Monday at 02:00",
   "preview": { "before": { … }, "after": { … } } }
 ```
-Card: "Proposed change", the `summary`, an expandable `preview` (show as key/value or JSON),
-and two buttons.
+Card: "Proposed change", the `summary`, an expandable `preview` (show as key/value or JSON;
+it **can be `null`**, e.g. for a schedule change, so hide the section then), and two buttons.
 - **Approve** → `POST /agent/actions/{id}/approve?user_id=lokesh`
 - **Reject** → `POST /agent/actions/{id}/reject?user_id=lokesh`
 
