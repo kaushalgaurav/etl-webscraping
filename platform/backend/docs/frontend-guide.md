@@ -1,4 +1,4 @@
-# Frontend guide: Website data, Auto refresh and the Assistant
+# Frontend guide: Website data, Auto refresh and Nima (the assistant)
 
 For the frontend developer building the Nimbli portal screens on top of this backend.
 It covers everything that changed or is new:
@@ -10,7 +10,7 @@ It covers everything that changed or is new:
 | 3 | **Merge Data** | Website tables can now be merged with Census/HMIS |
 | 4 | **Auto refresh** | A survey refreshes itself on a schedule; runs, PDF reports, sources |
 | 5 | **Notifications** | "Refresh finished / failed" messages |
-| 6 | **Assistant (chat)** | Ask questions about the survey, approve proposed changes, previous chats |
+| 6 | **Nima (assistant chat)** | Ask questions about the survey, approve proposed changes, previous chats |
 
 Full field lists and a "Try it out" button for every endpoint are in the live API docs:
 `https://<host>/etl/docs`.
@@ -53,7 +53,7 @@ Show `detail` as text if it is a string; for a list, join `loc` (without the fir
 | 404 | Not found (or belongs to someone else) |
 | 409 | Conflict: already running, already decided, already saved, name taken |
 | 422 | Bad input (see above) |
-| 503 | The assistant's model is unavailable right now |
+| 503 | Nima (the assistant) is unavailable right now |
 
 ### Background jobs (used by Website search, Website save, Merge)
 Long work never runs inside the request. The endpoint returns **202** with a job:
@@ -465,7 +465,10 @@ Values are per period; never add them across periods.
 
 ---
 
-## 6. Assistant (chat)
+## 6. Nima (assistant chat)
+
+The assistant is called **Nima**: use that name in the panel title, the chat bubbles and
+the input placeholder (e.g. "Ask Nima…"). It also introduces itself as Nima if asked.
 
 A chat panel for the current survey. It answers from stored data. Every number in an answer
 is checked against the data. It can **propose** changes (set up/adjust auto refresh, run a
@@ -519,7 +522,7 @@ Reply (200):
 - `pending_action` (object or null): a proposed change. Show a card (6.4).
 
 **Errors:**
-- `503` `{ "detail": "The assistant is unavailable right now." }`: show it in the chat and let the user retry.
+- `503` `{ "detail": "Nima is unavailable right now." }`: show it in the chat and let the user retry.
   The question is already saved even though the turn failed. In an ongoing chat, retry
   with the same `conversation_id`. If it was the **first** message of a new chat, the 503
   carries no `conversation_id`, so that chat shows up in the history list with only the

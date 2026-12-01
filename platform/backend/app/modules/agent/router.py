@@ -29,7 +29,7 @@ from app.modules.agent.scope import AgentScope
 
 router = APIRouter(prefix="/agent", tags=["assistant"])
 
-UNAVAILABLE = "The assistant is unavailable right now."
+UNAVAILABLE = "Nima is unavailable right now."
 # Every request is Nimbli's for now (white-label comes later). Then the partner
 # will come from the caller's login, not from the address.
 PARTNER = None  # None = Nimbli, the default partner

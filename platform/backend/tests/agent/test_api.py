@@ -57,7 +57,7 @@ def test_chat_model_unavailable_503(db, fake):
     response = client.post("/agent/chat", params={"user_id": "u1"},
                            json={"survey_id": 2302, "message": "hello"})
     assert response.status_code == 503
-    assert response.json() == {"detail": "The assistant is unavailable right now."}
+    assert response.json() == {"detail": "Nima is unavailable right now."}
 
 
 def test_message_too_long_422():

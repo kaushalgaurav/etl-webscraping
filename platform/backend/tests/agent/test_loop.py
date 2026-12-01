@@ -80,6 +80,7 @@ def test_answer_uses_tool_result(db):
     assert reply.pending_action is None and reply.needs_input is None
     system = fake.calls[0][0]["content"]
     assert system.startswith(BASE_RULES) and "Survey 7 context." in system
+    assert "Your name is Nima" in system
     assert {t["function"]["name"] for t in fake.tools_seen[0]} >= {"get_kpi", "ask_user"}
     stored = db.query(AgentMessage).filter_by(conversation_id=reply.conversation_id).all()
     assert [m.role for m in stored] == ["user", "assistant", "tool", "assistant"]
