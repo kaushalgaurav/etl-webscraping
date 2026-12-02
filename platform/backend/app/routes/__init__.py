@@ -7,6 +7,7 @@ from fastapi import APIRouter
 
 from app.modules.agent.router import router as agent_router
 from app.modules.dashboard_report.router import router as dashboard_report_router
+from app.modules.dashboard.router import router as dashboard_router
 from app.modules.ai_data.router import router as ai_data_router
 from app.modules.datasets.router import router as datasets_router
 from app.modules.ingestion.router import router as ingestion_router
@@ -30,6 +31,7 @@ api_router.include_router(scraping_router)
 api_router.include_router(workflows_router)
 api_router.include_router(agent_router)
 api_router.include_router(dashboard_report_router)
+api_router.include_router(dashboard_router)
 # Static /datasets/... paths first, parameterized last.
 api_router.include_router(merging_router)
 api_router.include_router(reports_router)
