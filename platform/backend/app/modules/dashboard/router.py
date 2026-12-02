@@ -1,15 +1,23 @@
-"""The dynamic dashboard (one per survey). The portal draws; we decide everything.
+"""The dynamic dashboard (one per survey). The portal draws; the backend decides
+figures, panels, chart types (ECharts 5.6 options), findings and every number.
 
-GET /dashboards/{survey_id}/filters   filter options with counts, and the defaults
+GET  /dashboards/maps/{name}.geojson   map outlines for echarts.registerMap
+GET  /dashboards/{survey_id}/filters   filter options with counts, and the defaults
+POST /dashboards/{survey_id}/view      the whole dashboard for one set of filters
+POST /dashboards/{survey_id}/panel     one panel (lazy load, or another chart type)
+GET  /dashboards/{survey_id}/figures   every figure with its meaning and where it came from
+GET  /dashboards/{survey_id}/export.csv  the Explore data table (UTF-8 with BOM)
 """
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.modules.dashboard import service
-from app.modules.dashboard.schemas import FilterOptions
+from app.modules.dashboard.schemas import FilterOptions, PanelRequest, ViewRequest
 from app.modules.dashboard.scope import FilterError, Filters
 from app.modules.dashboard_report.summary import SummaryError
+from app.modules.kpi.explorer import ExplorerError
 
 router = APIRouter(prefix="/dashboards", tags=["dashboards"])
 
@@ -24,15 +32,69 @@ def query_filters(period: str | None = Query(None, description="A period key fro
                               "level": level, "theme": theme, "indicator": indicator})
 
 
+def _call(fn, *args):
+    try:
+        return fn(*args)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (FilterError, ExplorerError, service.PanelError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/maps/{name}.geojson", summary="Map outlines (GeoJSON) for a dashboard map")
+def get_map(name: str, request: Request):
+    """`in-states` (India's states) or `in-<state_id>-districts` (one state's districts),
+    as named in a panel's `maps`. Register with `echarts.registerMap(name, geojson)`.
+    Census 2011 boundaries (DataMeet, CC BY 2.5 India). Cached for a day."""
+    try:
+        etag = service.map_etag(name)
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        body = service.map_geojson(name)
+    except service.PanelError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return JSONResponse(body, headers={"Cache-Control": "public, max-age=86400", "ETag": etag})
+
+
 @router.get("/{survey_id}/filters", response_model=FilterOptions,
             summary="Filter options for a survey's dashboard")
 def get_filters(survey_id: int, flt: Filters = Depends(query_filters), db: Session = Depends(get_db)):
     """Only options with values are listed; each carries a count (states: districts
     with values; periods and districts: figures with values). `defaults` is what
     the dashboard shows for the filters sent (a one-state survey opens at its state)."""
-    try:
-        return service.filters(db, survey_id, flt)
-    except SummaryError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except FilterError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _call(service.filters, db, survey_id, flt)
+
+
+@router.post("/{survey_id}/view", summary="The whole dashboard for one set of filters")
+def post_view(survey_id: int, body: ViewRequest, db: Session = Depends(get_db)):
+    """Findings (top 5, one sentence + a small proof chart each), cards, "where to act"
+    panels, Explore panels for `filters.indicator` (default: the headline figure),
+    data notes and meta. Every chart is an ECharts 5.6 `option` to pass to
+    `setOption` as is; clicking an item with a `filter` merges it into the filters
+    and asks again. `sections` limits what is built (findings, cards, act, explore, notes).
+    No model is called; the same filters give the same answer."""
+    return _call(service.view, db, survey_id, Filters.from_dict(body.filters), body.sections)
+
+
+@router.post("/{survey_id}/panel", summary="One panel, optionally as another chart type")
+def post_panel(survey_id: int, body: PanelRequest, db: Session = Depends(get_db)):
+    """`key` from a panel (e.g. `explore.ranking`); `chart` one of that panel's
+    `alternatives` (e.g. `dot_plot`). 422 for an unknown panel or chart type."""
+    return _call(service.panel, db, survey_id, body.key, Filters.from_dict(body.filters), body.chart)
+
+
+@router.get("/{survey_id}/figures", summary="Every figure with its meaning")
+def get_figures(survey_id: int, db: Session = Depends(get_db)):
+    """For Configure: label, theme, direction, kind and, in `how`, where each came
+    from (`person` > `dictionary` > `assistant` > `default`). `key` is the stable key
+    used for saved settings (Website figures keep it when a table is renamed)."""
+    return _call(service.figures, db, survey_id)
+
+
+@router.get("/{survey_id}/export.csv", summary="The Explore data table as CSV")
+def get_export(survey_id: int, flt: Filters = Depends(query_filters), db: Session = Depends(get_db)):
+    """The chosen indicator's values for the scope's places, with previous value,
+    change, rank and flags. UTF-8 with BOM so Excel shows Indian place names."""
+    data = _call(service.export_csv, db, survey_id, flt)
+    return Response(content=data, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="dashboard_{survey_id}.csv"'})

@@ -60,7 +60,7 @@ class SummaryError(ValueError):
 
 # --- small helpers ------------------------------------------------------------
 
-def _change(value, previous, kind: str):
+def change_of(value, previous, kind: str):
     if fmt.missing(value) or fmt.missing(previous):
         return None
     if kind == "pp":
@@ -70,7 +70,7 @@ def _change(value, previous, kind: str):
     return round((float(value) - float(previous)) / abs(float(previous)) * 100, 4)
 
 
-def _verdict(delta, direction: str) -> str | None:
+def verdict_of(delta, direction: str) -> str | None:
     if delta is None:
         return None
     if round(delta, 1) == 0:  # shows as 0.0: neither better nor worse
@@ -323,11 +323,11 @@ def build(ctx: Context, slice_key: str | None, place: str | None,
         f = by_id[fid]
         value = values["overall"].get(fid)
         prev = prev_values["overall"].get(fid) if prev_mode.get(fid) else None
-        delta = _change(value, prev, f.change_kind)
+        delta = change_of(value, prev, f.change_kind)
         card = {**f.public(), "value": value, "value_text": fmt.value(value, f.unit, short=True),
                 "previous": prev, "change": delta, "change_kind": f.change_kind,
                 "change_text": fmt.change(delta, f.unit, f.change_kind) if delta is not None else None,
-                "verdict": _verdict(delta, f.direction), "reporting": reporting.get(fid),
+                "verdict": verdict_of(delta, f.direction), "reporting": reporting.get(fid),
                 "fixed_reference": f.census_only, "previous_source": prev_mode.get(fid),
                 "spark": trend["sparks"].get(fid, [])}
         if place:
@@ -348,7 +348,7 @@ def build(ctx: Context, slice_key: str | None, place: str | None,
         "previous_label": _previous_label(current, previous, prev_mode.get(headline)),
         "headline": {**h.public(), "value": values["overall"].get(headline),
                      "india": india.get(headline) if place else None, "rank": state_rank,
-                     "definition": _definition(h)},
+                     "definition": definition(h)},
         "cards": cards_out,
         "trend": trend["series"],
         "groups": groups,
@@ -392,7 +392,7 @@ def _no_change(f: figs.Figure) -> bool:
     return f.undated and f.period_type == "running_total"
 
 
-def _definition(f: figs.Figure) -> str:
+def definition(f: figs.Figure) -> str:
     text = _base_definition(f)
     if f.derived and f.note:
         text = f"{f.label}: {f.note}"
@@ -478,9 +478,9 @@ def _groups(names: list[str], figures: list[figs.Figure], values: dict, prev_val
     for name in names:
         value = values["groups"].get(headline.id, {}).get(name)
         prev = prev_values["groups"].get(headline.id, {}).get(name) if prev_mode.get(headline.id) else None
-        delta = _change(value, prev, headline.change_kind)
+        delta = change_of(value, prev, headline.change_kind)
         rows.append({"name": name, "value": value, "previous": prev, "change": delta,
-                     "verdict": _verdict(delta, headline.direction),
+                     "verdict": verdict_of(delta, headline.direction),
                      "values": {fid: values["groups"].get(fid, {}).get(name) for fid in cards}})
     reverse = headline.direction != "down"
 

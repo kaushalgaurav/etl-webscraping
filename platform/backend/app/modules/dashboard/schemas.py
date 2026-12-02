@@ -38,3 +38,14 @@ class FilterOptions(BaseModel):
     themes: list[NamedCount]
     indicators: list[IndicatorOption]
     defaults: FilterValues
+
+
+class ViewRequest(BaseModel):
+    filters: dict = {}
+    sections: list[str] | None = None
+
+
+class PanelRequest(BaseModel):
+    key: str
+    filters: dict = {}
+    chart: str | None = None

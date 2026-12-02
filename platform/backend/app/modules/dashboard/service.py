@@ -1,16 +1,325 @@
-"""What the /dashboards endpoints do."""
+"""What the /dashboards endpoints do. No model is called here: AI suggestions are
+prepared after a merge (job `dashboard_prepare`) and read from dash_figure_meta."""
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
+import json
+from datetime import datetime
+
+from sqlalchemy import func
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
+from app.constants import district_crosswalk
+from app.models import DashPrepareRun, Dataset
 from app.modules.dashboard import filters as filter_options
-from app.modules.dashboard import meaning
+from app.modules.dashboard import findings as fd
+from app.modules.dashboard import meaning, rules, trust
+from app.modules.dashboard.cards import build_cards
+from app.modules.dashboard.charts.palette import ECHARTS_VERSION
 from app.modules.dashboard.context import get_context
-from app.modules.dashboard.scope import Filters
+from app.modules.dashboard.scope import FilterError, Filters, Scope, resolve
+from app.modules.dashboard_report import figures as figs
+from app.modules.dashboard_report import frame as fr
+from app.modules.dashboard_report import geo
+from app.modules.dashboard_report.summary import IST, Context, ScopeValues, scope_values
+from app.modules.merging.schema import LAYERS
 
+SECTIONS = ("findings", "cards", "act", "explore", "notes")
+MAX_CANDIDATES = 40
+TOP_FINDINGS = 5
+
+
+class PanelError(ValueError):
+    """An unknown panel key or chart type (422)."""
+
+
+# --- configuration (Task 9 replaces this with dash_config) -------------------------
+
+def load_config(db: Session, survey_id: int) -> dict:
+    return {"version": 0, "panels": {}, "dismissed": [], "cards": None, "headline": None,
+            "hidden_figures": []}
+
+
+def chart_overrides(config: dict) -> dict[str, str]:
+    return {k: v["chart"] for k, v in (config.get("panels") or {}).items() if (v or {}).get("chart")}
+
+
+# --- shared steps --------------------------------------------------------------------
 
 def filters(db: Session, survey_id: int, flt: Filters) -> dict:
     """Raises SummaryError (nothing merged) or FilterError (unknown filter)."""
     ctx = get_context(db, survey_id)
     themes = meaning.themes(meaning.load(db, survey_id, ctx.figures))
     return filter_options.options(ctx, flt, themes=themes)
+
+
+def _visible(ctx: Context, config: dict) -> list[figs.Figure]:
+    hidden = set(config.get("hidden_figures") or [])
+    return [f for f in ctx.figures if f.id not in hidden]
+
+
+def _cards_and_headline(figures: list[figs.Figure], config: dict) -> tuple[list[str], str | None]:
+    ids = {f.id for f in figures}
+    cards = [c for c in (config.get("cards") or figs.default_cards(figures)) if c in ids][:figs.MAX_CARDS]
+    headline = config.get("headline") if config.get("headline") in ids else figs.default_headline(figures, cards)
+    return cards, headline
+
+
+def _theme_ok(m: meaning.Meaning, theme: str | None) -> bool:
+    return theme is None or m.theme == theme
+
+
+def _candidate_figures(figures: list[figs.Figure], meanings: dict[str, meaning.Meaning],
+                       must: list[str], theme: str | None) -> list[figs.Figure]:
+    """Cards + indicator first, then up to 40 figures: dictionary matches first."""
+    by_id = {f.id: f for f in figures}
+    chosen = [by_id[i] for i in dict.fromkeys(must) if i in by_id]
+    rest = [f for f in figures if f.id not in {c.id for c in chosen} and not f.difference
+            and _theme_ok(meanings[f.id], theme)]
+    rest.sort(key=lambda f: (meanings[f.id].how.get("direction") != "dictionary", not f.named, f.id))
+    return (chosen + rest)[:MAX_CANDIDATES]
+
+
+def _with_bases(ctx: Context, figures: list[figs.Figure], meanings: dict[str, meaning.Meaning]) -> list[figs.Figure]:
+    by_id = ctx.by_id
+    extra = [by_id[meanings[f.id].base] for f in figures
+             if meanings[f.id].base in by_id and meanings[f.id].base not in {x.id for x in figures}]
+    return figures + list({f.id: f for f in extra}.values())
+
+
+def _sparks_and_trends(ctx: Context, scope: Scope, figures: list[figs.Figure],
+                       values: ScopeValues) -> dict[str, list[tuple[str, str, float | None]]]:
+    """Per figure: [(period key, label, value)] over distinct periods up to the current one."""
+    level = "district" if scope.is_india and scope.level == "district" else None
+    out: dict[str, list] = {f.id: [] for f in figures}
+    varying = [f for f in figures if not f.census_only and not f.undated]
+    for s in rules.distinct_slices(ctx, scope.period):
+        sv = values if s.key == scope.period.key else scope_values(ctx, s, scope.state, varying, level)
+        for f in varying:
+            out[f.id].append((s.key, s.label, rules.scope_value(sv, scope, f.id)))
+    return out
+
+
+def _level(scope: Scope) -> str | None:
+    return "district" if scope.is_india and scope.level == "district" else None
+
+
+def _unmatched(ctx: Context, scope: Scope) -> list[dict]:
+    if scope.state is None:
+        return list(ctx.unmatched)
+    return [u for u in ctx.unmatched if u.get("state") in (scope.state, None)]
+
+
+def _prepared(db: Session, survey_id: int) -> bool:
+    try:
+        latest = (db.query(func.max(Dataset.id))
+                  .filter(Dataset.survey_id == survey_id, Dataset.table_name.in_(LAYERS)).scalar())
+        run = (db.query(DashPrepareRun).filter(DashPrepareRun.survey_id == survey_id)
+               .order_by(DashPrepareRun.id.desc()).first())
+    except (ProgrammingError, OperationalError):
+        db.rollback()
+        return False
+    return bool(run and run.status == "succeeded" and run.merged_dataset_id == latest)
+
+
+class _State:
+    """Everything one request computes, shared by view / panel / export."""
+
+    def __init__(self, db: Session, survey_id: int, flt: Filters):
+        self.db, self.survey_id = db, survey_id
+        self.ctx = get_context(db, survey_id)
+        self.config = load_config(db, survey_id)
+        self.figures = _visible(self.ctx, self.config)
+        self.meanings = meaning.load(db, survey_id, self.ctx.figures)
+        self.scope = resolve(self.ctx, flt)
+        self.cards, self.headline = _cards_and_headline(self.figures, self.config)
+        indicator = flt.indicator or self.headline
+        if indicator not in {f.id for f in self.figures}:
+            raise FilterError(f"Unknown indicator {indicator!r}.")
+        self.indicator = indicator
+        self.filters = Filters(period=self.scope.period.key, state=self.scope.state,
+                               district=self.scope.district, level=self.scope.level,
+                               theme=flt.theme, indicator=indicator)
+        self.unmatched = _unmatched(self.ctx, self.scope)
+
+    def explore(self, overrides: dict[str, str] | None = None, others: list[rules.Other] | None = None):
+        by_id = self.ctx.by_id
+        fig = by_id[self.indicator]
+        inp = rules.inputs_for(self.ctx, self.scope, fig, self.meanings[fig.id], self.unmatched, others)
+        return rules.explore_panels(inp, {**chart_overrides(self.config), **(overrides or {})})
+
+
+def _candidates(st: _State, figures: list[figs.Figure], sv: ScopeValues,
+                trends: dict[str, list]) -> list[fd.Candidate]:
+    out = []
+    for f in figures:
+        m = st.meanings[f.id]
+        places = sv.places.get(f.id, {}) or {}
+        pf = trust.place_flags(m, f.unit, places)
+        base = sv.places.get(m.base) if m.base else None
+        out.append(fd.Candidate(
+            figure=f, meaning=m, values=sv, rankable=trust.rankable(places, pf),
+            base_places=trust.rankable(base, {}) if base else None,
+            flags=trust.figure_flags(m, f, sv, st.scope, st.unmatched), place_flags=pf,
+            trend=[(label, v) for _, label, v in trends.get(f.id, [])],
+            base_label=st.meanings[m.base].label if m.base in st.meanings else ""))
+    return out
+
+
+def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None = None) -> dict:
+    wanted = set(sections or SECTIONS)
+    unknown = wanted - set(SECTIONS)
+    if unknown:
+        raise FilterError(f"Unknown section(s): {', '.join(sorted(unknown))}.")
+    st = _State(db, survey_id, flt)
+    ctx, scope = st.ctx, st.scope
+    cand_figs = _candidate_figures(st.figures, st.meanings, st.cards + [st.indicator], flt.theme)
+    sv = scope_values(ctx, scope.period, scope.state, _with_bases(ctx, cand_figs, st.meanings), _level(scope))
+    trends = _sparks_and_trends(ctx, scope, cand_figs, sv) if wanted & {"cards", "findings"} else {}
+    cands = _candidates(st, cand_figs, sv, trends)
+    by_fid = {c.fid: c for c in cands}
+
+    out: dict = {"survey_id": survey_id, "filters": st.filters.to_dict(),
+                 "scope": {"type": "district" if scope.district else "state" if scope.state else "india",
+                           "name": scope.name, "state": scope.state, "district": scope.district,
+                           "level": scope.level, "sub_level": scope.sub_level},
+                 "period": scope.period.public(), "sections": {}}
+    prev = fr.previous_slice(ctx.slices, scope.period)
+    out["previous_period"] = prev.public() if prev else None
+
+    if "findings" in wanted:
+        dismissed = set(st.config.get("dismissed") or [])
+        out["findings"] = [f.public() for f in fd.rank(fd.detect(cands, scope, dismissed), TOP_FINDINGS)]
+    if "cards" in wanted:
+        card_figs = [ctx.by_id[c] for c in st.cards]
+        sparks = {fid: [{"period": k, "label": label, "value": v} for k, label, v in pts]
+                  for fid, pts in trends.items() if len([p for p in pts if p[2] is not None]) >= 2}
+        out["cards"] = build_cards(ctx, scope, card_figs, st.meanings, sv,
+                                   {c: by_fid[c].flags for c in st.cards if c in by_fid}, sparks)
+    if "act" in wanted:
+        out["sections"]["act"] = [p.public() for p in fd.act_panels(cands, scope)]
+    if "explore" in wanted:
+        others = [rules.Other(c.figure, c.meaning, c.places, rules.scope_value(sv, scope, c.fid), c.place_flags)
+                  for c in cands if c.fid != st.indicator]
+        out["sections"]["explore"] = [p.public() for p in st.explore(others=others)]
+    if "notes" in wanted:
+        out["notes"] = _notes(st, cands)
+    maps = sorted({m for sec in out["sections"].values() for p in sec for m in p.get("maps", [])})
+    shown = [c.fid for c in cands]
+    out["meta"] = {"prepared": _prepared(db, survey_id),
+                   "meaning_pending": [f for f in shown if st.meanings[f].how.get("direction") == "default"],
+                   "merged_at": ctx.merged_at, "config_version": st.config.get("version", 0),
+                   "generated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
+                   "echarts": ECHARTS_VERSION, "maps": maps,
+                   "sources": sorted({f.group for f in cand_figs if f.group != "Other"})}
+    json.dumps(out, allow_nan=False)   # never send NaN
+    return out
+
+
+def _notes(st: _State, cands: list[fd.Candidate]) -> list[dict]:
+    notes, seen = [], set()
+    for c in cands:
+        for flag in c.flags:
+            if flag.type in ("over_100", "negative", "low_coverage", "reported_only"):
+                key = (flag.type, c.fid)
+                if key in seen:
+                    continue
+                seen.add(key)
+                notes.append({"type": flag.type, "figure": c.fid, "text": f"{c.label}: {flag.text}",
+                              "places": list(flag.places)})
+    if st.unmatched:
+        names = sorted({u["name"] for u in st.unmatched})
+        notes.append({"type": "unmatched_places",
+                      "text": f"{len(names)} place{'s' if len(names) != 1 else ''} in the sources "
+                              "not in the district list", "places": names})
+    if st.ctx.merged_at:
+        notes.append({"type": "merged", "text": f"Merged on {st.ctx.merged_at}", "places": []})
+    return notes
+
+
+def panel(db: Session, survey_id: int, key: str, flt: Filters, chart: str | None) -> dict:
+    if not key.startswith(("explore.", "act.")):
+        raise PanelError(f"Unknown panel {key!r}.")
+    type_ = key.split(".", 1)[1]
+    if chart is not None and chart != type_ and chart not in rules.ALTERNATIVES.get(type_, []):
+        raise PanelError(f"Panel {key!r} can't be drawn as {chart!r}; "
+                         f"choose from {rules.ALTERNATIVES.get(type_, []) or 'nothing else'}.")
+    sections = ["explore"] if key.startswith("explore.") else ["act"]
+    if chart and chart != type_:
+        st = _State(db, survey_id, flt)
+        found = [p for p in st.explore({key: chart}) if p.key == key]
+        if not found:
+            raise PanelError(f"Panel {key!r} doesn't apply to these filters.")
+        return found[0].public()
+    data = view(db, survey_id, flt, sections)
+    found = [p for p in data["sections"].get(sections[0], []) if p["key"] == key]
+    if not found:
+        raise PanelError(f"Panel {key!r} doesn't apply to these filters.")
+    return found[0]
+
+
+def figures(db: Session, survey_id: int) -> list[dict]:
+    ctx = get_context(db, survey_id)
+    ms = meaning.load(db, survey_id, ctx.figures)
+    return [{"id": f.id, "key": ms[f.id].key, "label": ms[f.id].label, "group": f.group, "unit": f.unit,
+             "theme": ms[f.id].theme, "direction": ms[f.id].direction, "kind": ms[f.id].kind,
+             "how": ms[f.id].how, "base": ms[f.id].base, "reported_only": ms[f.id].reported_only}
+            for f in ctx.figures]
+
+
+def export_csv(db: Session, survey_id: int, flt: Filters) -> bytes:
+    st = _State(db, survey_id, flt)
+    table = next(p for p in st.explore() if p.type == "table")
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    label = st.meanings[st.indicator].label
+    writer.writerow(["place", label, "previous", "change", "rank", "flags"])
+    for r in table.rows or []:
+        writer.writerow([r["place"], r["value"], r["previous"] if r["previous"] is not None else "",
+                         r["change"] if r["change"] is not None else "", r["rank"] or "",
+                         "; ".join(r["flags"])])
+    return ("﻿" + buf.getvalue()).encode("utf-8")
+
+
+# --- map outlines ----------------------------------------------------------------
+
+def _state_of_map(name: str) -> str | None | bool:
+    """None for India's states, the state's name for its districts, False if unknown."""
+    if name == "in-states":
+        return None
+    parts = name.split("-")
+    if len(parts) == 3 and parts[0] == "in" and parts[2] == "districts" and parts[1].isdigit():
+        wanted = int(parts[1])
+        for _, entry in district_crosswalk._all_entries():
+            if int(entry["state_id"]) == wanted:
+                return entry["state"]
+    return False
+
+
+def map_geojson(name: str) -> dict:
+    """Outlines as GeoJSON for echarts.registerMap; feature names are place names."""
+    state = _state_of_map(name)
+    if state is False:
+        raise PanelError(f"Unknown map {name!r}.")
+    o = geo.outline(state)
+    if o is None:
+        raise PanelError(f"No outlines for map {name!r}.")
+    features = []
+    for area in o["areas"]:
+        polys = []
+        for ring in area["rings"]:
+            pts = [[ring[i], -ring[i + 1]] for i in range(0, len(ring), 2)]
+            if pts[0] != pts[-1]:
+                pts.append(pts[0])
+            polys.append([pts])
+        features.append({"type": "Feature", "properties": {"name": area["name"]},
+                         "geometry": {"type": "MultiPolygon", "coordinates": polys}})
+    return {"type": "FeatureCollection", "features": features, "source": o.get("source", "")}
+
+
+def map_etag(name: str) -> str:
+    stamp = f"{name}:{geo.SHAPES.stat().st_mtime_ns}"
+    return hashlib.sha1(stamp.encode()).hexdigest()[:16]
