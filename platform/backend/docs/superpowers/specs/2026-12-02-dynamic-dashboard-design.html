@@ -1,0 +1,824 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dynamic Dashboard Design</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#101418;--ink2:#4d5661;--line:#dfe3e8;--soft:#f4f6f8;--blue:#1f6fd1;--blue-soft:#e7f0fc;--good:#0b7a26;--bad:#b42323;--warn:#9a6400;--warn-soft:#fff5dc;--bad-soft:#fdeceb;--good-soft:#e8f6ec}
+*{box-sizing:border-box}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.6 Inter,"Segoe UI",system-ui,sans-serif}
+main{max-width:920px;margin:0 auto;padding:48px 32px 80px}
+h1{font-size:38px;line-height:1.1;letter-spacing:-.02em;margin:0 0 12px;font-weight:800}
+h2{font-size:24px;line-height:1.25;letter-spacing:-.01em;margin:48px 0 12px;font-weight:800;padding-top:12px;border-top:2px solid var(--ink)}
+h3{font-size:18px;margin:28px 0 8px;font-weight:700}
+h4{font-size:15px;margin:20px 0 6px;font-weight:700}
+p{margin:0 0 12px}
+ul,ol{margin:0 0 14px;padding-left:22px}
+li{margin:3px 0}
+code,pre{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12.5px}
+code{background:var(--soft);padding:1px 5px;border-radius:4px}
+pre{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow-x:auto;white-space:pre;line-height:1.5;margin:0 0 16px}
+pre code{background:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:8px 0 18px;font-size:13.5px}
+th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}
+th{background:var(--soft);font-weight:700;font-size:13px}
+.tw{overflow-x:auto}
+.meta{color:var(--ink2);margin-bottom:20px}
+.meta b{color:var(--ink)}
+.lead{font-size:17px;line-height:1.55}
+.box{border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:14px 0 18px;background:#fff}
+.box.blue{background:var(--blue-soft);border-color:#c5dbf6}
+.box.warn{background:var(--warn-soft);border-color:#f0dca8}
+.box.bad{background:var(--bad-soft);border-color:#f2c9c6}
+.box.good{background:var(--good-soft);border-color:#c4e6cd}
+.box h4{margin-top:0}
+.box p:last-child,.box ul:last-child{margin-bottom:0}
+.tag{display:inline-block;font-size:11.5px;font-weight:700;padding:1px 7px;border-radius:999px;background:var(--soft);border:1px solid var(--line);color:var(--ink2);white-space:nowrap}
+.tag.be{background:#eaf2fd;color:#1452a3;border-color:#c5dbf6}
+.tag.fe{background:#f3ecfd;color:#5b2aa8;border-color:#dccbf5}
+.tag.call{background:var(--warn-soft);color:var(--warn);border-color:#f0dca8}
+.toc{columns:2;column-gap:32px;font-size:14px;padding-left:20px}
+.toc li{break-inside:avoid}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.fig{margin:14px 0 20px}
+.fig svg{width:100%;height:auto;display:block}
+.cap{font-size:12.5px;color:var(--ink2);margin-top:6px}
+.sketch{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px;line-height:1.45;background:#fff;border:1px dashed #b8c0ca;border-radius:8px;padding:12px 14px;white-space:pre;overflow-x:auto;margin:0 0 16px}
+.small{font-size:13px;color:var(--ink2)}
+hr{border:0;border-top:1px solid var(--line);margin:28px 0}
+a{color:var(--blue)}
+@media(max-width:700px){main{padding:28px 16px 60px}.grid2{grid-template-columns:1fr}.toc{columns:1}h1{font-size:30px}}
+@page{size:A4;margin:16mm 14mm 18mm}
+@media print{
+  body{font-size:11pt}
+  main{max-width:none;padding:0}
+  h2{margin-top:30px;padding-top:10px;break-after:avoid}
+  h3,h4{break-after:avoid}
+  pre,.box,.fig,.sketch,.toc{break-inside:avoid}
+  thead,th{break-after:avoid}
+  tr{break-inside:avoid}
+  a{color:var(--ink);text-decoration:none}
+  .noprint{display:none}
+  pre,.sketch{white-space:pre-wrap}
+}
+</style>
+</head>
+<body>
+<main>
+
+<h1>Dynamic Dashboard: design and build guide</h1>
+<p class="meta"><b>Date:</b> 2 December 2026 &nbsp;·&nbsp; <b>Status:</b> draft for approval &nbsp;·&nbsp; <b>Readers:</b> backend team (FastAPI) and frontend team (Laravel) &nbsp;·&nbsp; <b>Demo:</b> <a href="https://claude.ai/artifact/33GiE56HCgfbPSg1MQDUo5">Survey 101 dashboard demo</a> (private link, shared by the author)</p>
+
+<p class="lead">The Public Sector Dashboard moves to our backend. The backend decides what to show for each survey and sends it ready to draw. Laravel puts it on screen. The dashboard is no longer a fixed set of panels built for Census + HMIS. It opens with the few things that matter most in <i>this</i> survey's data, proves each one with the right chart, and lets people explore any indicator below. It works for any sector, health, climate or others, because the choices come from the shape of the data, not its subject.</p>
+
+<div class="box blue">
+<h4>The decision in five lines</h4>
+<ol>
+<li><b>Backend owns the dashboard logic:</b> which figures, which panels, which chart type, which findings, every number. <b>Laravel owns the screen:</b> layout, theme, the filter bar, the Configure screen.</li>
+<li><b>Findings first, charts as proof:</b> the page opens with the top 5 ranked findings, then "where to act", then an Explore section of auto-chosen panels, then data notes.</li>
+<li><b>Rules choose the panels.</b> AI only suggests the meaning of unknown figures (higher or lower is better, theme, short name), once after each merge. No model ever produces a number.</li>
+<li><b>One dashboard per survey.</b> Corrections made in Configure apply for everyone who opens that survey.</li>
+<li><b>Every chart is sent as ready-to-draw ECharts JSON.</b> Laravel draws every chart with ECharts through one generic box and builds no custom charts; new chart types need no Laravel work.</li>
+</ol>
+</div>
+
+<h3>Contents</h3>
+<ol class="toc">
+<li><a href="#why">Why we are doing this</a></li>
+<li><a href="#goals">Goals, non-goals, anti-goals</a></li>
+<li><a href="#approaches">Approaches considered and why this one</a></li>
+<li><a href="#flow">How it works, end to end</a></li>
+<li><a href="#page">What the page shows</a></li>
+<li><a href="#concepts">Building blocks</a></li>
+<li><a href="#rules">Panel rules: which chart, when</a></li>
+<li><a href="#findings">Findings: detection and ranking</a></li>
+<li><a href="#trust">Trust flags</a></li>
+<li><a href="#ai">Where AI is used, and where not</a></li>
+<li><a href="#filters">Filters and interaction</a></li>
+<li><a href="#config">Per-survey configuration</a></li>
+<li><a href="#be">Backend guide</a></li>
+<li><a href="#api">API contract</a></li>
+<li><a href="#fe">Frontend (Laravel) guide</a></li>
+<li><a href="#rollout">Rollout in phases</a></li>
+<li><a href="#accept">Acceptance criteria</a></li>
+<li><a href="#open">Open items and calls made</a></li>
+<li><a href="#glossary">Glossary</a></li>
+</ol>
+
+<!-- ================================================================== -->
+<h2 id="why">1. Why we are doing this</h2>
+
+<h3>1.1 How it works today</h3>
+<p>The Public Sector Dashboard on research.nimbli.ai (<code>/dashboard?time=…&amp;level=…&amp;kpi=…</code>) is built by Laravel. Laravel computes its own versions of the 28 fixed KPI cards, the time slices, the groups and the insights from <code>/etl-ingest/dashboard/&lt;n&gt;/data</code> and <code>/compare</code>. The panels are always the same: trend, geographic map, compare states, cross-section, distribution, biggest movers, component breakdown, district scoreboard and the administrative data table. All of them are about the one indicator picked in the drop-down.</p>
+<p>Our backend already has a partly dynamic version of this for the test portal and the state PDF reports: <code>/dashboard-report/summary</code> (<code>app/modules/dashboard_report/</code>). It lists every figure a survey has (Census, HMIS, Website, derived rates), picks default cards and a headline, and builds trend, map, movers, heatmap and fixed-sentence insights. What it does not do is decide <i>which panels make sense</i> for the data.</p>
+
+<h3>1.2 What goes wrong with a fixed dashboard</h3>
+<table>
+<tr><th>Problem</th><th>Example from real data</th></tr>
+<tr><td><b>Empty or meaningless panels</b> for new kinds of data</td><td>Survey 102 (Meghalaya live feeds, Website only) has one snapshot covering 6 matched districts. Trend and biggest movers have nothing to show, and the India map is almost all grey.</td></tr>
+<tr><td><b>Impossible values get ranked</b></td><td>The district scoreboard ranks Karaikal near the top on ANC 4+ coverage of 153%, Kottayam 138%, Alappuzha 130%. Coverage above 100% means the estimated base is too small, not that the district is excellent. In survey 101, 66 state values across 8 coverage indicators are above 100%.</td></tr>
+<tr><td><b>Numbers shown without their caveat</b></td><td>Infant mortality shows 11.8 per 1,000 live births. That is only what facilities reported; the official SRS estimate for 2019 is about 30.</td></tr>
+<tr><td><b>Panels shown even when they say nothing</b></td><td>The cross-section panel prints "Pearson r = −0.16 (no clear negative association)" and is shown anyway.</td></tr>
+<tr><td><b>One indicator at a time</b></td><td>To learn anything about a second indicator, the reader changes the drop-down and reads all ten panels again. The reader has to find the story themselves.</td></tr>
+<tr><td><b>Two sides compute the same numbers differently</b></td><td>Laravel picks one time slice, so its Live Births (2019-20) = 18.99M, while our KPI page summed all snapshots (94.4M). Its biggest mover is Manipur +3.9 points; our backend computes Bihar +3.0. There must be one source of numbers.</td></tr>
+</table>
+
+<h3>1.3 The decision</h3>
+<p>The dashboard is now under our control: the backend handles all the dashboard logic, and Laravel handles the UI. The dashboard is used by <b>anyone with nimbli access</b>, across <b>many sectors</b> (healthcare, climate and others), and <b>filters must work</b> everywhere. So the dashboard cannot assume it is showing health data, and it cannot assume a fixed list of indicators.</p>
+
+<!-- ================================================================== -->
+<h2 id="goals">2. Goals, non-goals, anti-goals</h2>
+
+<h3>2.1 Goals</h3>
+<ol>
+<li><b>Meaning first.</b> The first screen answers "what matters in this data?" in plain sentences, each backed by one chart.</li>
+<li><b>Any sector.</b> Panels and findings are chosen from the shape of the data (kind of number, places, periods), never from hard-coded subject knowledge.</li>
+<li><b>Relevant charts only, rich charts when earned.</b> Heatmaps, treemaps, bubble charts, slope charts, box plots and funnels appear whenever the data supports them, and never when it doesn't.</li>
+<li><b>Trustworthy.</b> Every number comes from the backend's deterministic code. Impossible or weak values are flagged and kept out of rankings.</li>
+<li><b>Filters that always work.</b> Period, place and level options come from the data, show counts, and never lead to an empty screen.</li>
+<li><b>Interactive.</b> Hover detail, click-to-filter, drill-down from state to districts, legend toggles, chart-type switching.</li>
+<li><b>One dashboard per survey</b>, correctable in Configure, the same for everyone.</li>
+<li><b>Laravel builds the drawing once.</b> New chart types and new panels reach the screen without Laravel changes.</li>
+</ol>
+
+<h3>2.2 Non-goals (not in this project)</h3>
+<ul>
+<li>Personal dashboards per user. One dashboard per survey.</li>
+<li>Login, roles and partner (white-label) checks. Same as the rest of the backend today: no endpoint checks who the caller is. Tables carry <code>partner_id</code> for later.</li>
+<li>Targets, gauges and "on track" status. These need targets someone enters. Later.</li>
+<li>Maps of anything other than Indian states and districts (Census 2011 outlines). Data not tied to a place gets cards, trends and bars, but no map.</li>
+<li>Replacing the state PDF reports now. They keep using <code>/dashboard-report</code>. They can move to the new panels later.</li>
+<li>Choosing the visual style. Colours and fonts are Laravel's, through one ECharts theme.</li>
+<li>Live streaming updates. The dashboard reflects the latest merge.</li>
+</ul>
+
+<h3>2.3 Anti-goals (it fails if it does any of these, even if it "works")</h3>
+<div class="box bad">
+<ul>
+<li>A chart that misleads: a funnel whose steps grow, a map shaded by raw counts (big districts always look worst or best), a ranking that includes impossible values, a line drawn from one period, rates added up.</li>
+<li>A number written by a model, or a sentence with a number not found in the computed results.</li>
+<li>A page full of empty or "no data" panels.</li>
+<li>Two people seeing different findings for the same survey and filters.</li>
+<li>Laravel computing, summing or averaging any figure.</li>
+<li>A slow first screen. A model call while someone waits for the dashboard is not allowed.</li>
+</ul>
+</div>
+
+<!-- ================================================================== -->
+<h2 id="approaches">3. Approaches considered and why this one</h2>
+
+<h3>3.1 What the dashboard is</h3>
+<table>
+<tr><th style="width:22%">Approach</th><th>How it works</th><th>Trade-off</th></tr>
+<tr><td><b>A. Smart panels only</b></td><td>Rules pick the right panels and chart types for each indicator; the reader picks an indicator and reads the panels.</td><td>Predictable and close to today's screen. But it is still a wall of charts: the reader has to find the story, one indicator at a time.</td></tr>
+<tr><td><b>B. Findings first, smart panels below</b> <span class="tag">chosen</span></td><td>The backend checks the data for a fixed set of finding types, ranks them, and leads with the top 5, each with its proof chart. "Where to act" follows. The smart panels of A become the Explore section.</td><td>Answers come first and nothing from A is wasted. It needs more backend work (detectors and ranking), and the ranking needs strict thresholds so the top 5 are not noise.</td></tr>
+<tr><td><b>C. Ask-first</b></td><td>The assistant (Nima) builds a dashboard from a typed question.</td><td>Flexible, but people face an empty page and don't know what to ask. It is slower, costs a model call per view, and is harder to trust. Better later as an "Ask about this" button on each finding.</td></tr>
+</table>
+<p><b>Why B.</b> The dashboard has to produce value and meaning for anyone, in any sector. B puts the meaning on the first screen and keeps exploration for people who want it. Similar products work the same way: Power BI "Quick insights" and Tableau "Explain Data" detect patterns with fixed calculations and show the strongest ones. The research line behind them (for example Microsoft's QuickInsights) uses the same building blocks: outstanding top or bottom values, outliers, trends, change points, concentration, correlation.</p>
+
+<h3>3.2 How charts reach the screen</h3>
+<table>
+<tr><th style="width:22%">Option</th><th>How it works</th><th>Trade-off</th></tr>
+<tr><td><b>Meaning and data only</b></td><td>We send <code>{"chart":"ranked_bars","rows":[…]}</code>; Laravel writes code per chart type.</td><td>Laravel controls every pixel, but every new chart type waits for Laravel work and a coordinated release. The dashboard can only be as rich as that backlog allows.</td></tr>
+<tr><td><b>Ready-to-draw ECharts JSON</b> <span class="tag">chosen</span></td><td>We send the full ECharts "option" with the panel's title, explanation and flags; Laravel's generic box calls <code>setOption</code>.</td><td>Zero Laravel work per chart type. Laravel does not build custom charts (decided 2 Dec 2026), so no separate plain data is sent for charts. Only the data table panel carries rows. The test portal (<code>/ui</code>) uses the same box, so what we test is what the portal shows.</td></tr>
+<tr><td><b>Both in every panel</b></td><td>Each panel carries its meaning (type, sentence, rows, filters) and the ECharts option.</td><td>Would let Laravel build custom charts from <code>rows</code>. Not needed, because Laravel draws everything with ECharts. Dropped to keep responses small.</td></tr>
+</table>
+<p><b>Why ECharts:</b> it is free (Apache 2.0), widely used, and draws everything this design needs (bars, lines, maps, heatmaps, treemaps, box plots, funnels, scatter/bubble) with hover, click events, zoom and drill-down built in. Version <b>5.6.0</b> is pinned; the demo was built and checked with it.</p>
+<div class="box blue"><p><b>Decided (2 Dec 2026):</b> Laravel draws every chart with ECharts through the generic box and does not build its own customised charts.</p></div>
+
+<!-- ================================================================== -->
+<h2 id="flow">4. How it works, end to end</h2>
+
+<div class="fig">
+<svg viewBox="0 0 880 430" role="img" aria-label="Flow: merge, prepare job, stored meaning; then view requests from Laravel produce findings and panels">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#4d5661"/></marker></defs>
+<style>.b{fill:#fff;stroke:#9aa5b1;stroke-width:1.2}.bb{fill:#e7f0fc;stroke:#1f6fd1;stroke-width:1.4}.bf{fill:#f3ecfd;stroke:#7b4bc4;stroke-width:1.4}.t{font:600 13px Inter,sans-serif;fill:#101418}.s{font:12px Inter,sans-serif;fill:#4d5661}.l{stroke:#4d5661;stroke-width:1.4;fill:none;marker-end:url(#ar)}.h{font:700 12px Inter,sans-serif;fill:#4d5661;letter-spacing:.02em}</style>
+<text class="h" x="10" y="20">ONCE, AFTER EACH MERGE (background job)</text>
+<rect class="b" x="10" y="34" width="160" height="62" rx="8"/><text class="t" x="24" y="58">Merge finishes</text><text class="s" x="24" y="78">dashboard_master +</text><text class="s" x="24" y="92">dashboard_state</text>
+<rect class="bb" x="210" y="34" width="210" height="62" rx="8"/><text class="t" x="224" y="58">dashboard_prepare job</text><text class="s" x="224" y="78">profile every figure; apply</text><text class="s" x="224" y="92">dictionary; ask AI for gaps</text>
+<rect class="b" x="460" y="34" width="190" height="62" rx="8"/><text class="t" x="474" y="58">Stored per survey</text><text class="s" x="474" y="78">figure meaning (how: dict /</text><text class="s" x="474" y="92">assistant / person) + profile</text>
+<path class="l" d="M170,65 H206"/><path class="l" d="M420,65 H456"/>
+<text class="h" x="10" y="150">EACH VIEW OR FILTER (no model calls)</text>
+<rect class="bf" x="10" y="166" width="160" height="70" rx="8"/><text class="t" x="24" y="190">Laravel page</text><text class="s" x="24" y="210">filter bar, Configure,</text><text class="s" x="24" y="224">generic chart boxes</text>
+<rect class="bb" x="210" y="166" width="210" height="70" rx="8"/><text class="t" x="224" y="190">POST /dashboards/{id}/view</text><text class="s" x="224" y="210">filters in → load survey frame</text><text class="s" x="224" y="224">(cached) + meaning + config</text>
+<rect class="bb" x="460" y="166" width="190" height="70" rx="8"/><text class="t" x="474" y="190">Compute (explorer)</text><text class="s" x="474" y="210">values per place, period,</text><text class="s" x="474" y="224">previous; trust flags</text>
+<rect class="bb" x="690" y="166" width="180" height="70" rx="8"/><text class="t" x="704" y="190">Detect + rank</text><text class="s" x="704" y="210">findings (top 5),</text><text class="s" x="704" y="224">panel rules → panels</text>
+<path class="l" d="M170,190 H206"/><path class="l" d="M420,201 H456"/><path class="l" d="M650,201 H686"/>
+<rect class="bb" x="460" y="290" width="410" height="70" rx="8"/><text class="t" x="474" y="314">Build response</text><text class="s" x="474" y="334">findings + cards + panels (meaning, rows, ECharts option,</text><text class="s" x="474" y="348">alternatives, click filters) + data notes</text>
+<path class="l" d="M780,236 V286"/>
+<path class="l" d="M460,325 H90 V240"/>
+<text class="s" x="190" y="318">JSON back to Laravel; each box calls setOption</text>
+<rect class="bf" x="10" y="380" width="420" height="40" rx="8"/><text class="t" x="24" y="405">Click a state / bar → filter merged → POST /view again</text>
+<path class="l" d="M60,380 V244"/>
+<path class="l" d="M520,96 C520,128 400,128 400,162"/><text class="s" x="470" y="124">read</text>
+</svg>
+<p class="cap">Figure 1. The model runs only in the background job after a merge. Opening and filtering the dashboard uses stored meaning and deterministic code only.</p>
+</div>
+
+<h3>4.1 Step by step</h3>
+<ol>
+<li><b>A merge finishes</b> (Merge Data button, or an Auto refresh workflow run). <code>dashboard_master</code> and <code>dashboard_state</code> now hold the survey's data.</li>
+<li><b>The backend enqueues <code>dashboard_prepare</code></b> for that survey. The job:
+  <ul>
+  <li>loads the survey frame the same way <code>dashboard_report.service.load_context</code> does;</li>
+  <li>builds a <b>profile</b> of every figure (kind, unit, places, periods, coverage; see §6.2);</li>
+  <li>looks each figure up in the <b>indicator dictionary</b> (<code>app/constants/indicator_dictionary.py</code>) and the 28 dashboard KPIs;</li>
+  <li>asks the assistant model <b>once</b>, in one batched call, for what is still unknown: direction, theme, short name, step order for possible funnels;</li>
+  <li>stores the results with where each came from (<code>dictionary</code>, <code>assistant</code>, <code>person</code>).</li>
+  </ul></li>
+<li><b>Someone opens the dashboard.</b> Laravel calls <code>GET /dashboards/{survey}/filters</code> for the filter bar, then <code>POST /dashboards/{survey}/view</code> with the default filters.</li>
+<li><b>The backend computes</b> values per place and period through <code>kpi/explorer</code> (the existing aggregation rules), applies trust flags, runs the finding detectors, ranks them, applies the panel rules, and builds each panel's data and ECharts option.</li>
+<li><b>Laravel draws</b> the findings, cards and panels. Each chart box passes its <code>option</code> to ECharts.</li>
+<li><b>Interaction</b> (click a state, change a filter, drill into a district) sends a new <code>/view</code> request with the new filters. The response can contain different panels: picking one state turns the India map into that state's district map.</li>
+<li><b>Configure</b> (rename a figure, fix "lower is better", hide a panel, pin a panel, switch chart type, dismiss a finding) sends <code>PATCH /dashboards/{survey}/config</code>. The next <code>/view</code> uses it, for everyone.</li>
+</ol>
+
+<h3>4.2 If preparation hasn't run yet</h3>
+<p>If <code>/view</code> is called before <code>dashboard_prepare</code> has finished (or it failed, or there is no model key), the backend still answers. It uses the dictionary only, and unknown figures stay neutral. The response carries <code>meta.prepared = false</code> and Laravel shows a small "Preparing figure details…" note. Nothing waits on the model.</p>
+
+<!-- ================================================================== -->
+<h2 id="page">5. What the page shows</h2>
+
+<div class="sketch">┌────────────────────────────────────────────────────────────────────────────────────────┐
+│ Survey 101 · Census 2011 + HMIS 2019-20                       [Configure] [Export CSV] │
+│ Period [2019-20 Full year v]  Place [All India v]  Level [State v]  Theme [All v]      │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 1  WHAT STANDS OUT                                                                     │
+│ ┌──────────────────────────┐ ┌──────────────────────────┐ ┌──────────────────────────┐ │
+│ │Meghalaya is lowest at    │ │Bihar improved most       │ │3 states hold 37% of      │ │
+│ │50.8%, 43.0 pts below     │ │(+3.0 pts); Tripura       │ │India's 1.90 crore        │ │
+│ │India  [bars, MG lit]     │ │slipped most [div. bars]  │ │deliveries   [treemap]    │ │
+│ └──────────────────────────┘ └──────────────────────────┘ └──────────────────────────┘ │
+│ (up to 5 findings; click one -> Explore with its filters set)                          │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ Cards: Population 120.80 Cr · Literacy 73.0% · Inst. delivery 93.8% +1.0 pts ...       │
+│        Infant mortality 11.8  (!) facility-reported; official SRS about 30             │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 2  WHERE TO ACT   places behind on several indicators, sized by people affected        │
+│    [heatmap: places x indicators]          [bubble map / bars: people affected]        │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 3  EXPLORE        Indicator [Institutional Delivery Rate v]                            │
+│    [map] [ranking] [movers] [distribution] [trend] ... only panels that pass           │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 4  DATA NOTES     66 values above 100% (not ranked) · 5 places not in district list    │
+│                   · sources, merged on 01 Dec 2026, definitions                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘</div>
+
+<table>
+<tr><th style="width:18%">Section</th><th>Content</th><th style="width:30%">Comes from</th></tr>
+<tr><td><b>Filter bar</b></td><td>Period, Place (All India / a state / a district), Level (state / district), Theme. Explore has its own Indicator picker.</td><td><code>/filters</code> (§11)</td></tr>
+<tr><td><b>1. What stands out</b></td><td>Top 5 findings: one sentence + one small proof chart each. A data warning takes a slot only if it affects ≥ 10% of values in scope.</td><td>Finding detectors + ranking (§8)</td></tr>
+<tr><td><b>Cards</b></td><td>Up to 8 headline figures with value, change and verdict (better / worse / same / no change data), mini-line when 2+ periods exist, and a trust flag when one applies.</td><td>Existing card logic (<code>summary._change</code>, <code>_verdict</code>, <code>figures.default_cards</code>), plus configuration</td></tr>
+<tr><td><b>2. Where to act</b></td><td>Places behind on several indicators (heatmap), and people affected when a base count exists.</td><td>"Behind on many" + "people affected" detectors</td></tr>
+<tr><td><b>3. Explore</b></td><td>For the chosen indicator, every panel that passes its rule, in fixed order: map, ranking, movers, trend, distribution, breakdown, relationship, tables.</td><td>Panel rules (§7)</td></tr>
+<tr><td><b>4. Data notes</b></td><td>Trust flags, unmatched places, sources, merge date, figure definitions.</td><td>Trust flags (§9), <code>meta</code></td></tr>
+</table>
+
+<!-- ================================================================== -->
+<h2 id="concepts">6. Building blocks</h2>
+
+<h3>6.1 Figure</h3>
+<p>One number the survey can show, e.g. "Institutional Delivery Rate", "Deliveries", "AQI days above 200". Figures already exist: <code>dashboard_report.figures.Figure</code> and <code>figures.catalog()</code> list every figure of a survey (28 named KPIs, HMIS columns, Census columns, Website figures, derived rates). The new dashboard uses the same catalog and the same ids, so ids stored in configuration stay stable.</p>
+<p>Added on top: <b>meaning</b>, i.e. <code>label</code>, <code>direction</code> (up = higher is better, down, neutral), <code>theme</code>, <code>kind</code> (count / rate), plus <code>how</code> for each (<code>dictionary</code>, <code>assistant</code>, <code>person</code>, <code>default</code>).</p>
+<p><b>Precedence:</b> person &gt; dictionary &gt; assistant &gt; default (neutral). A person's correction always wins.</p>
+<p><b>Stable keys for stored settings.</b> Website figure ids are built from the table name (<code>web_&lt;table name&gt;_&lt;field&gt;</code>, <code>merging/web_join.web_column</code>), so renaming a table changes the id at the next merge. Everything stored in <code>dash_*</code> tables (meaning overrides, hidden/pinned items, dismissed findings, chosen cards) is therefore keyed by a <b>stable figure key</b>: <code>web:&lt;web table external_id&gt;:&lt;field&gt;</code> for Website figures, <code>rate:&lt;formula&gt;:&lt;table external_id&gt;</code> for derived rates, and the column / KPI id for Census, HMIS and the 28 KPIs (these never change). The API keeps using the figure ids people see; the backend translates both ways.</p>
+
+<h3>6.2 Figure profile (facts from the data)</h3>
+<p>Computed in <code>dashboard_prepare</code> for the whole survey, and again at view time for the filtered scope. None of it needs AI.</p>
+<table>
+<tr><th>Fact</th><th>How it is worked out</th></tr>
+<tr><td><code>kind</code></td><td>count / rate / running total: dictionary concept, then <code>Figure.kind</code>, then <code>period_type</code> for live feeds.</td></tr>
+<tr><td><code>unit</code></td><td><code>Figure.unit</code> ("%", "per 1,000 live births", "persons", "").</td></tr>
+<tr><td><code>places</code></td><td>Number of places with a value, at state and at district level.</td></tr>
+<tr><td><code>level</code></td><td>district, state, or both (state-only Website figures come from <code>dashboard_state</code>).</td></tr>
+<tr><td><code>periods</code></td><td>Two separate counts: <b>distinct periods</b> (financial years, or non-overlapping months/quarters when a source has them) and <b>year-to-date windows</b> (HMIS's cumulative Apr–Jun, Apr–Sep, Apr–Dec, Apr–Mar inside one year). Windows overlap, so a count can only grow across them. Windows feed only the year-to-date trend (§7.1). Every other time-based panel and finding uses distinct periods. Live-feed running totals with no period of their own count as one snapshot.</td></tr>
+<tr><td><code>has_previous</code></td><td>HMIS <code>&lt;col&gt;_prev_hmis</code> columns, or the same period a year earlier (existing <code>_prev_spec</code>, <code>frame.previous_slice</code>).</td></tr>
+<tr><td><code>base</code></td><td>The count a rate is a share of, e.g. total deliveries (KPI-26) for institutional delivery rate (KPI-10), or population for per-capita. It comes <b>only</b> from the indicator dictionary's new optional <code>base</code> field (§13.8) or from a derived rate's own denominator, and is never guessed. Today KPI-10 is a single published percentage column with no parts, so its base has to be written into the dictionary. A figure without a base simply skips "people affected", per-1,000 maps of counts, bubble sizing and the reach part of the score (reach then falls back to share of places). The dictionary is a data file anyone can extend for a new sector without code, the same way concepts are added today.</td></tr>
+<tr><td><code>group</code></td><td>Figures from the same source table, or the same theme and unit, for breakdown panels.</td></tr>
+<tr><td><code>coverage</code></td><td>Share of places in scope with a value.</td></tr>
+<tr><td><code>flags</code></td><td>Trust flags for this figure in this scope (§9).</td></tr>
+</table>
+
+<h3>6.3 Finding</h3>
+<p>One ranked statement about the data, with its evidence. Fields: <code>key</code> (stable: type + figure ids + scope), <code>type</code>, <code>sentence</code>, <code>numbers</code> (every number in the sentence, with source), <code>score</code> and its parts, <code>panel</code> (the proof chart), <code>filters</code> (what Explore should open with).</p>
+
+<h3>6.4 Panel</h3>
+<p>One chart box. Fields: <code>key</code>, <code>type</code>, <code>section</code>, <code>title</code>, <code>why</code> (the rule that chose it, shown small), <code>figures</code>, <code>option</code> (ECharts JSON; <code>rows</code> instead for the data table panel only), <code>alternatives</code> (other chart types allowed for it), <code>interactions</code>, <code>flags</code>, <code>size</code>, <code>height</code>. Full schema in §14.</p>
+
+<h3>6.5 Configuration</h3>
+<p>Per survey: figure meaning overrides, hidden figures, panel overrides (hidden, pinned, chosen chart type), dismissed findings, chosen headline and cards. One version number for conflict checks. See §12.</p>
+
+<!-- ================================================================== -->
+<h2 id="rules">7. Panel rules: which chart, when</h2>
+<p>Panels are chosen in two steps: first the facts about the figure (§6.2), then a fixed rulebook. The rules decide; AI does not add or order panels. Thresholds below are starting values, to be tuned against the golden surveys (101, 102) in tests.</p>
+
+<h3>7.1 The rulebook</h3>
+<div class="tw"><table>
+<tr><th>Panel</th><th>Shown only when…</th><th>Chart (ECharts)</th><th>Alternatives</th></tr>
+<tr><td>Card</td><td>Figure is a headline or chosen card and has a value in scope.</td><td>HTML card; mini-line if 2+ periods</td><td>–</td></tr>
+<tr><td>Trend</td><td>3+ distinct periods → one line. Or 3+ year-to-date windows → a year-to-date chart, one line per year (as in today's screenshot), with the note "year-to-date: each point includes the ones before it". Counts and rates both allowed here, because the note says what the line means.</td><td>line</td><td>bars</td></tr>
+<tr><td>Current vs previous</td><td>Exactly 2 periods, or a previous value exists.</td><td>paired bars</td><td>slope (5–30 places)</td></tr>
+<tr><td>Map</td><td>Rate (or count with a base → per 1,000); outlines known for the scope; 5+ areas with values; ≥ 50% of the scope's areas have a value. India scope → states; state scope → its districts.</td><td>map (choropleth), sequential one-hue scale</td><td>ranking</td></tr>
+<tr><td>Ranking</td><td>5+ places with values.</td><td>horizontal bars, sorted; reference line for the parent (India or state); top and bottom 10 when there are more than 25 places</td><td>dot plot</td></tr>
+<tr><td>Share / concentration</td><td>Count across 5+ places.</td><td>treemap (drill state → district)</td><td>bars with share</td></tr>
+<tr><td>Biggest movers</td><td>Previous value exists for 5+ places.</td><td>diverging bars: green = better, red = worse, grey when neutral</td><td>slope</td></tr>
+<tr><td>Distribution</td><td>Rate over 15+ places.</td><td>histogram</td><td>box plot</td></tr>
+<tr><td>Spread inside states</td><td>District values in 3+ states with 5+ districts each.</td><td>box plot</td><td>–</td></tr>
+<tr><td>Places × periods</td><td>5+ places and 4+ <b>distinct</b> periods (never year-to-date windows).</td><td>heatmap</td><td>small multiples</td></tr>
+<tr><td>Rank over time</td><td>3+ <b>distinct</b> periods, 5+ places; at most 20 lines (top and bottom).</td><td>bump chart (line, inverse axis)</td><td>–</td></tr>
+<tr><td>Places × indicators</td><td>3+ indicators with 5+ places each. Cap 12 indicators × 40 places (beyond: the 20 best and 20 worst by score).</td><td>heatmap, colour = direction-aware rank among places</td><td>table</td></tr>
+<tr><td>Relationship grid</td><td>4+ rates sharing 10+ places. Cap 10 indicators.</td><td>heatmap of Spearman ρ, diverging scale</td><td>–</td></tr>
+<tr><td>Cross-section</td><td>Two rates for the same 10+ places with |ρ| ≥ 0.4, not near-duplicates (§8.2).</td><td>scatter; bubble when a base count gives size</td><td>–</td></tr>
+<tr><td>Breakdown</td><td>3+ figures sharing theme and unit.</td><td>horizontal bars; stacked bar when parts add up to a total (within 1%)</td><td>–</td></tr>
+<tr><td>Funnel / cascade</td><td>3–6 counts that are steps of one path (dictionary order or AI-suggested order), and each step ≤ the previous one <b>in the current scope</b>.</td><td>funnel</td><td>bars</td></tr>
+<tr><td>Data table</td><td>Always (Explore).</td><td>HTML table from <code>rows</code>; Export CSV</td><td>–</td></tr>
+</table></div>
+
+<h3>7.2 Never rules</h3>
+<div class="box bad"><ul>
+<li>No line chart from one period. No trend or movers for a running total with no period of its own (most live feeds).</li>
+<li>No adding up rates. Rates are computed from their parts per place (<code>pair_on="uid"</code>), and India's value for a rate is never the sum of states.</li>
+<li>No map shaded by a raw count unless a base turns it into "per 1,000". Counts get ranking and treemap instead.</li>
+<li>No India map for one state's data. No map when fewer than half the areas have values.</li>
+<li>No funnel whose steps grow. If a step is larger than the one before it in the current scope, the panel falls back to bars. (In the demo, "registered in 1st trimester" at 1.87 crore came before "4+ check-ups" at 2.04 crore. The funnel had to go.)</li>
+<li>No flagged value in a ranking, a movers list, a "best/worst" sentence or a finding. It stays visible in tables with its flag.</li>
+<li>No green/red for a neutral figure. No pie charts. No dual axes.</li>
+<li>No more than 8 colours for categories; beyond that, "Other" or small multiples.</li>
+</ul></div>
+
+<h3>7.3 Order of panels</h3>
+<p>Fixed by section (findings → cards → where to act → explore → notes). Inside Explore the order is the rulebook order above. Inside "What stands out" the order is by finding score. Pinned panels go first in their section; hidden panels are left out.</p>
+
+<!-- ================================================================== -->
+<h2 id="findings">8. Findings: detection and ranking</h2>
+
+<h3>8.1 Finding types</h3>
+<p>Each type is a fixed calculation on the computed values for the current filters. It applies only to figures with a direction (except where noted). The thresholds are starting values.</p>
+<div class="tw"><table>
+<tr><th style="width:15%">Type</th><th>Test</th><th>Sentence (template)</th><th style="width:15%">Proof chart</th></tr>
+<tr><td>Stands out</td><td>Best or worst place on a rate, and its distance from the median ≥ 1.5 × IQR or robust z (MAD) ≥ 2. 8+ places.</td><td>"{place} is lowest at {v}, {gap} below {parent}"</td><td>ranking, that place highlighted</td></tr>
+<tr><td>Gap to parent</td><td>Place vs its parent (India or the state) on a rate: |gap| ≥ max(5 points, 10% relative).</td><td>"{district} is {gap} behind {state}"</td><td>dumbbell (two dots joined)</td></tr>
+<tr><td>Change</td><td>Previous exists. Biggest improvement and biggest drop: |Δ| ≥ max(1 point for %, 5% relative). Also "most places worsened" when fewer than 30% improved.</td><td>"{a} improved most ({+Δ}); {b} slipped most ({−Δ})"</td><td>diverging bars / slope</td></tr>
+<tr><td>Turning point</td><td>4+ <b>distinct</b> periods (never year-to-date windows); the last change reverses a run of 2+ changes in one direction.</td><td>"{figure} fell in {period} after rising for {n} periods"</td><td>line with marker</td></tr>
+<tr><td>Concentration</td><td>Count (no direction needed): the top 3 places hold ≥ 40% of the total, or the top 20% of places hold ≥ 50%.</td><td>"{a}, {b} and {c} hold {s}% of {total} {figure}"</td><td>treemap</td></tr>
+<tr><td>Moves together</td><td>Two rates, 10+ shared places, |ρ| ≥ 0.5, not near-duplicates.</td><td>"Where {x} is low, {y} is also low (ρ = {r}). Association, not cause."</td><td>scatter / bubble</td></tr>
+<tr><td>Behind on many</td><td>Places in the bottom fifth on 3+ indicators, and on at least half the indicators they have.</td><td>"{n} districts are in the bottom fifth on 3 or more indicators"</td><td>heatmap places × indicators</td></tr>
+<tr><td>People affected</td><td>Coverage rate (direction up, unit %) with a base count: shortfall = (100% − rate) × base per place. Biggest contributors.</td><td>"{place} accounts for {k} of the {N} {base} without {figure}"</td><td>bars / bubble map</td></tr>
+<tr><td>Data warning</td><td>Any trust flag (§9) affecting ≥ 10% of values in scope.</td><td>"{n} values are above 100%: not ranked"</td><td>flag on cards/heatmap</td></tr>
+</table></div>
+
+<h3>8.2 Near-duplicates</h3>
+<p>Two figures are near-duplicates (and never make a "moves together" finding or a cross-section) when they share a numerator column, map to the same dictionary concept, or have |ρ| ≥ 0.95 and the same theme. In survey 101, Institutional Delivery Rate and Safe Delivery Rate (ρ = 0.95) are a pair like this: true, but it tells nobody anything.</p>
+
+<h3>8.3 Ranking</h3>
+<pre><code>score = size × reach × reliability          (each between 0 and 1)
+
+size        how big the effect is, against the spread of the data
+            (e.g. gap ÷ inter-quartile range, capped at 1; |ρ| for relationships;
+             top-3 share for concentration)
+reach       how much of the scope it touches: share of the scope's base
+            (population, deliveries, …) in the places involved; share of places
+            when no base exists
+reliability 1 − share of flagged or missing values behind it;
+            × 0.5 when fewer than 10 places are involved</code></pre>
+<ul>
+<li><b>Top 5</b> go to "What stands out". At most 2 per figure and 2 per type, so the section isn't five versions of one fact.</li>
+<li>Findings a person dismissed in Configure are left out for that survey.</li>
+<li>Ties are broken by a fixed type order: stands out, change, behind on many, people affected, gap, concentration, moves together, turning point.</li>
+<li>The ranking is deterministic: same data, filters and configuration give the same findings, in the same order, for everyone.</li>
+</ul>
+
+<h3>8.4 Sentences</h3>
+<p>Fixed templates per type, filled with formatted numbers (<code>dashboard_report.fmt</code>). The existing fixed-sentence insights (<code>dashboard_report/insights.py</code>) are reused where they match. There is no model call at view time. Every number in a sentence is listed in <code>numbers</code> with the value it came from, so tests can check it.</p>
+
+<!-- ================================================================== -->
+<h2 id="trust">9. Trust flags</h2>
+<table>
+<tr><th style="width:24%">Flag</th><th>Rule</th><th style="width:30%">Effect</th></tr>
+<tr><td><code>over_100</code></td><td>A coverage or percentage figure above 100% (estimated base too small).</td><td>Excluded from rankings, movers, gaps, findings and "best/worst". <b>Kept in totals and averages</b> (card, state and India values match the sources and the PDF reports); the card says "includes N values above 100%". Shown with a red edge in heatmaps.</td></tr>
+<tr><td><code>negative</code></td><td>A count below 0.</td><td>Excluded from everything except the table.</td></tr>
+<tr><td><code>reported_only</code></td><td>Dictionary marks the figure as facility-reported where an official survey estimate exists (e.g. HMIS infant mortality vs SRS).</td><td>Card note, e.g. "Reported by facilities only". The official number comes from the dictionary, sourced; never from a model.</td></tr>
+<tr><td><code>low_coverage</code></td><td>Fewer than 50% of places in scope have a value.</td><td>Map hidden; rankings shown with "N of M places reported".</td></tr>
+<tr><td><code>outlier</code></td><td>Robust z (MAD) ≥ 3.5 within scope.</td><td>Kept, marked "unusual"; excluded from "stands out" unless confirmed by the previous period.</td></tr>
+<tr><td><code>no_period</code></td><td>Running total with no period of its own (live feeds).</td><td>No change, trend or movers. Card says "total as published on {date}" (existing <code>period_text</code>).</td></tr>
+<tr><td><code>unmatched_places</code></td><td>Source places not in the district list (existing <code>web_warehouse.unmatched</code>).</td><td>Listed in Data notes, with count, for the scope.</td></tr>
+</table>
+<p class="small">The "unusual values" check in <code>insights.py</code> and the period wording from the 2026-12-02 analysis quality pass are reused, not rewritten.</p>
+
+<!-- ================================================================== -->
+<h2 id="ai">10. Where AI is used, and where not</h2>
+<div class="grid2">
+<div class="box good"><h4>AI suggests (marked as a guess)</h4><ul>
+<li>Direction: higher or lower is better</li>
+<li>Theme: e.g. "Maternal health", "Air quality"</li>
+<li>Short, readable name when the source name is technical</li>
+<li>Order of steps for a possible funnel</li>
+<li>Whether a figure is a count, a rate or a running total, only when the dictionary and the name rules can't tell</li>
+</ul></div>
+<div class="box bad"><h4>AI never</h4><ul>
+<li>Computes, sums, averages or rounds any number</li>
+<li>Adds a panel the rules rejected, or orders panels</li>
+<li>Writes a sentence shown on the dashboard</li>
+<li>Runs while someone is waiting for the dashboard</li>
+<li>Overrides a person's correction or the dictionary</li>
+</ul></div>
+</div>
+<h4>How</h4>
+<ul>
+<li>Model: the same assistant model and client as Nima (<code>app/llm/client.py</code>, gpt-oss-120b on Bedrock, Mumbai).</li>
+<li>One batched call per <code>dashboard_prepare</code>, only for figures with gaps. Chunks of at most 60 figures per call.</li>
+<li>Input: figure ids, names, units, source table names, the source page's chart titles when known (Website). No values.</li>
+<li>JSON is asked for in the prompt and validated with Pydantic through <code>jsonreply.json_reply</code>. <b>Never send <code>response_format</code></b> (it returned broken JSON on this endpoint). Logged to <code>llm_calls</code> with purpose <code>dashboard_meaning</code>.</li>
+<li>Answers that aren't one of the allowed values (<code>up|down|neutral</code>, a theme of at most 40 characters, a name of at most 60 characters) are dropped.</li>
+<li>Cached by figure fingerprint (id + name + unit + source table), so a re-merge with the same figures makes no new call.</li>
+<li>No key, an expired key or a failed call: figures stay neutral, and the dashboard still works. <code>meta.meaning_pending</code> lists them.</li>
+<li>Tests never call the real model: inject <code>FakeLlm</code> through <code>llm.client.set_client</code>.</li>
+</ul>
+
+<!-- ================================================================== -->
+<h2 id="filters">11. Filters and interaction</h2>
+
+<h3>11.1 Filters</h3>
+<table>
+<tr><th style="width:16%">Filter</th><th>Options come from</th><th style="width:28%">Default</th></tr>
+<tr><td><code>period</code></td><td>The survey's time slices (<code>frame.slices</code>; live-feed surveys get "Latest published (date)"). Keys are sent back unchanged.</td><td><code>frame.default_slice</code>: latest full year with HMIS, else latest</td></tr>
+<tr><td><code>state</code></td><td>States with any value in the chosen period.</td><td>All India. Only a survey whose rows <b>all</b> belong to one state (district rows and <code>dashboard_state</code> rows together) defaults to that state. A mixed survey like 102 (Meghalaya districts + ABDM/NHA figures for 34 states) opens at All India: state-level figures get the India state map and rankings. Picking Meghalaya then shows its district panels.</td></tr>
+<tr><td><code>district</code></td><td>Districts of the chosen state with any value.</td><td>All</td></tr>
+<tr><td><code>level</code></td><td><code>state</code> or <code>district</code>, only the levels that exist.</td><td>state at All India; district inside a state</td></tr>
+<tr><td><code>theme</code></td><td>Themes of the survey's figures (dictionary / AI / person).</td><td>All</td></tr>
+<tr><td><code>indicator</code></td><td>Figures for the Explore section, grouped by theme.</td><td>The headline figure</td></tr>
+</table>
+<ul>
+<li><b>Cascading, with counts:</b> each option carries how many figures/places have values, e.g. "Bihar (38 districts)". Options with 0 are not offered, so no combination leads to an empty screen.</li>
+<li><b>URL-safe:</b> filters are a flat object. Laravel keeps them in the page's query string so a view can be shared and reloaded.</li>
+<li><b>Changing a filter recomputes everything:</b> findings, cards, panels. The set of panels may change: India scope → state map; state scope → district map; one district → that district against its state and peers.</li>
+</ul>
+
+<h3>11.2 Interaction</h3>
+<table>
+<tr><th>Action</th><th>What happens</th><th style="width:26%">Who does it</th></tr>
+<tr><td>Hover</td><td>Ready-made text per point: value, rank, change, flag ("50.8% · rank 33 of 33 · ▲1.7 pts").</td><td>ECharts; text from backend</td></tr>
+<tr><td>Click a place / bar / cell</td><td>The data item carries <code>filter</code>, e.g. <code>{"state":"Meghalaya"}</code>. The box merges it into the current filters and calls <code>/view</code>.</td><td>Generic box</td></tr>
+<tr><td>Drill-down</td><td>Treemap: built into ECharts (zoom to a state's districts). Map/ranking: click → state scope.</td><td>ECharts / generic box</td></tr>
+<tr><td>Click a period</td><td>Trend point or heatmap column carries <code>{"period": key}</code>.</td><td>Generic box</td></tr>
+<tr><td>Switch chart type</td><td>Choose from <code>panel.alternatives</code>; Laravel calls <code>POST /dashboards/{id}/panel</code> with the chart type and gets a new option. With Configure rights it can be saved for the survey.</td><td>Laravel + backend</td></tr>
+<tr><td>Click a finding</td><td>Opens Explore with <code>finding.filters</code> (indicator + scope).</td><td>Laravel</td></tr>
+<tr><td>Table view</td><td>Every panel can show its <code>rows</code> as a table (accessibility, copy).</td><td>Laravel</td></tr>
+</table>
+
+<!-- ================================================================== -->
+<h2 id="config">12. Per-survey configuration</h2>
+<p>One dashboard per survey: corrections apply for everyone who opens it.</p>
+<table>
+<tr><th style="width:24%">Can change</th><th>Effect</th></tr>
+<tr><td>Figure name</td><td>Used everywhere on the dashboard. (Website figure renames still go through the existing <code>PATCH /warehouse/web/tables/{id}</code>; this override is for the dashboard only.)</td></tr>
+<tr><td>Figure direction</td><td>Changes verdict colours, findings and rankings.</td></tr>
+<tr><td>Figure theme</td><td>Changes grouping, the Theme filter and breakdown panels.</td></tr>
+<tr><td>Hide figure</td><td>Not used anywhere on the dashboard.</td></tr>
+<tr><td>Headline and cards</td><td>Up to 8 cards; the headline drives the Explore default.</td></tr>
+<tr><td>Hide / pin panel</td><td>By panel key. The key is type-based (e.g. <code>explore.map</code>), so it survives filter changes.</td></tr>
+<tr><td>Chart type of a panel</td><td>One of its <code>alternatives</code>.</td></tr>
+<tr><td>Dismiss a finding</td><td>By finding type + figure ("never show 'moves together' for X and Y").</td></tr>
+</table>
+<p>Saved with <code>based_on_version</code>. A save based on an old version gets 409, and Laravel reloads (same pattern as the agent's <code>based_on</code>). Each change records <code>updated_by</code> (a user id string from Laravel; no login checks yet).</p>
+
+<!-- ================================================================== -->
+<h2 id="be">13. Backend guide <span class="tag be">BE</span></h2>
+
+<h3>13.1 Module layout</h3>
+<pre><code>app/modules/dashboard/
+  router.py        endpoints (§14), prefix /dashboards
+  schemas.py       Pydantic request/response models
+  service.py       view(): load → compute → flags → findings → panels → response
+  context.py       survey frame cache (wraps dashboard_report.service.load_context)
+  profile.py       figure facts (§6.2)
+  meaning.py       dictionary + stored overrides + AI suggestions (§10)
+  trust.py         trust flags (§9)
+  findings.py      detectors + scoring (§8)
+  rules.py         panel rulebook + never rules (§7)
+  charts/          one builder per chart type → (rows, ECharts option)
+    bars.py  map.py  heatmap.py  treemap.py  scatter.py  boxplot.py
+    funnel.py  line.py  histogram.py  palette.py
+  filters.py       filter options with counts (§11)
+  config.py        per-survey configuration, version checks (§12)
+  prepare.py       the dashboard_prepare job</code></pre>
+
+<h3>13.2 Reuse, don't rewrite</h3>
+<table>
+<tr><th>Need</th><th>Existing code</th></tr>
+<tr><td>Load the survey (district frame, state rows, figures, slices, sources)</td><td><code>dashboard_report.service.load_context</code>, <code>Context</code></td></tr>
+<tr><td>Figure list, labels, derived rates, default cards/headline</td><td><code>dashboard_report.figures.catalog</code>, <code>derived_rates</code>, <code>default_cards</code>, <code>default_headline</code></td></tr>
+<tr><td>Periods, previous period, canonical places</td><td><code>dashboard_report.frame</code> (<code>slices</code>, <code>previous_slice</code>, <code>trend_slices</code>, <code>prepare</code>)</td></tr>
+<tr><td>Values per place and period (all aggregation)</td><td><code>kpi.explorer.aggregate</code>, which goes through <code>kpi/aggregation.py</code> (Census once per place, HMIS within a period, Website once per district per year)</td></tr>
+<tr><td>Change, verdict, cards, ranks, movers</td><td><code>dashboard_report.summary</code> helpers (<code>_change</code>, <code>_verdict</code>, <code>_rank</code>, <code>_movers</code>, <code>_groups</code>)</td></tr>
+<tr><td>Map outlines</td><td><code>dashboard_report.geo.outline</code> (convert to GeoJSON for ECharts; see §13.6)</td></tr>
+<tr><td>State-level Website values</td><td><code>live_feeds.state_dashboard</code>, <code>summary._state_figures</code></td></tr>
+<tr><td>Fixed sentences, unusual values</td><td><code>dashboard_report.insights</code>, <code>dashboard_report.fmt</code></td></tr>
+<tr><td>Figure meaning</td><td><code>constants/indicator_dictionary.py</code>, <code>constants/dashboard_kpis.py</code></td></tr>
+<tr><td>Model calls</td><td><code>app/llm/client.py</code>, <code>jsonreply.json_reply</code>, <code>record_call</code></td></tr>
+<tr><td>Background job</td><td><code>jobs.service.enqueue</code>; add <code>dashboard_prepare</code> to <code>_run</code></td></tr>
+</table>
+<p>Shared helpers in <code>dashboard_report</code> that the new module needs should be made public (drop the leading underscore) rather than copied.</p>
+
+<h3>13.3 Tables (new)</h3>
+<div class="box warn"><p><b>Naming matters:</b> <code>alembic/env.py</code>'s <code>include_object</code> hides tables starting with <code>dashboard_</code> (and <code>ds_</code>, <code>census_</code>, <code>hmis_</code>, <code>gemini_</code>) from autogenerate. New tables must <b>not</b> start with <code>dashboard_</code>, or the migration will silently leave them out. They use the prefix <code>dash_</code>.</p></div>
+<table>
+<tr><th style="width:24%">Table</th><th>Columns</th></tr>
+<tr><td><code>dash_figure_meta</code></td><td><code>id</code> BIGINT, <code>external_id</code> UUID, <code>partner_id</code> (default Nimbli), <code>survey_id</code>, <code>figure_id</code>, <code>fingerprint</code>, <code>label</code>, <code>label_how</code>, <code>direction</code>, <code>direction_how</code>, <code>theme</code>, <code>theme_how</code>, <code>kind</code>, <code>kind_how</code>, <code>step_order</code> (JSON, for funnels), <code>created_at</code>, <code>updated_at</code>. Unique (<code>survey_id</code>, <code>figure_id</code>).</td></tr>
+<tr><td><code>dash_config</code></td><td><code>id</code>, <code>external_id</code>, <code>partner_id</code>, <code>survey_id</code> (unique), <code>version</code> INT, <code>config</code> JSON (hidden figures, headline, cards, panels, dismissed findings), <code>updated_by</code> TEXT, timestamps.</td></tr>
+<tr><td><code>dash_prepare_runs</code></td><td><code>id</code>, <code>external_id</code>, <code>partner_id</code>, <code>survey_id</code>, <code>job_id</code>, <code>merged_dataset_id</code>, <code>status</code>, <code>profile</code> JSON, <code>figures</code> INT, <code>ai_calls</code> INT, <code>error</code>, timestamps.</td></tr>
+</table>
+<p>Use the <code>WebTableBase</code> id pattern (BIGINT <code>id</code>, UUID <code>external_id</code>, <code>created_at</code>, <code>updated_at</code>); only ids that leave the database go in URLs. Person overrides live in <code>dash_figure_meta</code> with <code>*_how = "person"</code>; a re-prepare never overwrites a person's value.</p>
+<p><b>Migrations:</b> generate with <code>alembic revision --autogenerate -m "dynamic dashboard tables"</code>, read the file, and apply by hand (<code>alembic upgrade head</code>). The app does not migrate on startup. If the tables are missing, <code>/view</code> still works with dictionary meaning and default configuration, and logs a warning (same as the workflow engine's start-up check).</p>
+
+<h3>13.4 The <code>dashboard_prepare</code> job</h3>
+<ul>
+<li>Enqueued at the end of a successful <code>_run_merge_job</code> (both district merge and state-only), and after the merge step of an <code>etl_refresh</code> workflow run. Also on demand: <code>POST /dashboards/{survey}/prepare</code>.</li>
+<li>Runs on the jobs pool (<code>max_workers=2</code>). One at a time per survey: a newer request supersedes a queued one.</li>
+<li>Steps: load context → profile → dictionary → stored person overrides → AI for gaps → store → warm the context cache.</li>
+<li>Result: <code>{"figures": n, "from_dictionary": a, "from_assistant": b, "pending": c, "ai_calls": k}</code>.</li>
+</ul>
+
+<h3>13.5 Speed</h3>
+<ul>
+<li>Loading <code>dashboard_master</code> is the slow part (survey 101: 1,208 rows × 914 columns). Keep the prepared <code>Context</code> in an in-process LRU cache keyed by (<code>survey_id</code>, merged dataset id, config version), size 4. A new merge or a config save invalidates it.</li>
+<li>Compute only the figures the view needs: cards, the indicator in Explore, and the candidates for findings (capped at 40 figures by coverage and dictionary match).</li>
+<li>Targets on survey 101, warm cache: <code>/view</code> ≤ 2 s at the 95th percentile; first view after a merge ≤ 6 s. Measured by a test that fails if it's 3× slower than the target.</li>
+<li>Panels can be fetched one at a time (<code>POST /panel</code>) so Laravel can lazy-load below the fold if needed.</li>
+</ul>
+
+<h3>13.6 Chart builders: rules for the ECharts JSON</h3>
+<ul>
+<li><b>Plain JSON only.</b> No JavaScript functions (formatters, callbacks). Hover text is pre-formatted into a data dimension and referenced with a template: <code>"formatter": "{@tip}"</code>. No <code>NaN</code>/<code>Infinity</code>: missing = <code>null</code>.</li>
+<li><b>Each clickable data item carries <code>filter</code></b> (e.g. <code>{"state": "Bihar"}</code>, <code>{"state": "Bihar", "district": "Patna"}</code>, <code>{"period": "2019-2020|MonthUpToMarch"}</code>).</li>
+<li><b>Colours that carry meaning are in the option:</b> one-hue sequential scale for magnitude, blue ↔ red diverging scale with a grey middle, good/bad status colours for movers. <b>Text, axes, grid, tooltip and background colours are not</b>: they come from Laravel's theme. Palette constants live in <code>charts/palette.py</code> (one place to change).</li>
+<li><b>Label contrast is decided by the backend</b> for labels inside coloured cells (white on dark cells, dark on light), since the theme can't know the fill.</li>
+<li><b>Maps reference a registered map name:</b> <code>"map": "in-states"</code> or <code>"map": "in-&lt;state_id&gt;-districts"</code>. The GeoJSON comes from <code>GET /dashboards/maps/{name}.geojson</code> (built from <code>geo.outline</code>, projected, cached forever with an ETag). Feature <code>name</code> = the place name used in data.</li>
+<li><b>Size hints, not layout:</b> <code>size</code> is <code>half</code>, <code>full</code> or <code>tall</code>; <code>height</code> is a suggested pixel height.</li>
+<li>Pinned to ECharts <b>5.6.0</b>. A test renders each builder's output through <code>json.dumps</code>, and a browser test (marked <code>browser</code>) loads every chart type in Chromium and fails on console errors.</li>
+</ul>
+
+<h3>13.8 Indicator dictionary additions (in scope)</h3>
+<p><code>app/constants/indicator_dictionary.py</code> gains optional fields per concept. Like concepts today, they are data, added without code changes:</p>
+<table>
+<tr><th style="width:22%">Field</th><th>Meaning</th></tr>
+<tr><td><code>theme</code></td><td>Theme name ("Maternal health", "Immunisation", …). Seeded for the 28 KPIs (from their domains) and the hand-written concepts. Figures it doesn't cover fall back to the AI suggestion, then to their source table's name. So the Theme filter still works when the model key has expired.</td></tr>
+<tr><td><code>base</code></td><td>The concept or column id of the count the rate is a share of (§6.2). Seeded for the HMIS KPIs where the count exists in the data (e.g. KPI-10 → KPI-26).</td></tr>
+<tr><td><code>reported_only</code></td><td>Marks figures that facilities report where an official survey estimate exists. A hand-picked list, not every HMIS rate: infant mortality, maternal mortality proxy, infant deaths, maternal deaths. Optional <code>reference</code> = {value per year/state, source name}; until someone supplies one, the flag text has no number.</td></tr>
+<tr><td><code>steps</code></td><td>For a path concept (e.g. antenatal registration → 4+ check-ups → deliveries → facility deliveries), the ordered step concepts that make a funnel. AI suggests orders only for figures the dictionary doesn't cover.</td></tr>
+</table>
+
+<h3>13.7 Tests</h3>
+<ul>
+<li><b>Detectors and rules:</b> small hand-made frames per finding type and per rule, including the never rules (growing funnel → bars; raw-count map refused; flagged values excluded; one period → no trend).</li>
+<li><b>Golden surveys:</b> fixtures shaped like survey 101 (Census + HMIS, 36 states, 600+ districts) and 102 (live feeds, one state, one snapshot). Expected panels and finding types are written down and checked.</li>
+<li><b>Numbers in sentences:</b> every number in <code>sentence</code> must appear in <code>numbers</code> and match the computed value (reuse <code>llm.guard.unsupported_numbers</code> as the checker).</li>
+<li><b>Determinism:</b> same input → same response (except <code>generated_at</code>).</li>
+<li><b>AI:</b> <code>FakeLlm</code> answers, bad answers dropped, no key → neutral, person override never replaced.</li>
+<li><b>API:</b> through <code>tests/conftest.py</code>'s throwaway database. 404 no merged data, 422 bad filter, 409 stale config.</li>
+</ul>
+
+<!-- ================================================================== -->
+<h2 id="api">14. API contract <span class="tag be">BE</span> <span class="tag fe">FE</span></h2>
+<p>All under the app's <code>root_path</code> <code>/etl</code>. Laravel calls them server-side or through its existing <code>/etl-ingest/…</code> proxy pattern.</p>
+<table>
+<tr><th style="width:38%">Endpoint</th><th>Purpose</th></tr>
+<tr><td><code>GET /dashboards/{survey_id}/filters</code></td><td>Filter options with counts and defaults. Query: current filters, for cascading.</td></tr>
+<tr><td><code>POST /dashboards/{survey_id}/view</code></td><td>The whole dashboard for one set of filters.</td></tr>
+<tr><td><code>POST /dashboards/{survey_id}/panel</code></td><td>One panel (lazy load, or another chart type from <code>alternatives</code>).</td></tr>
+<tr><td><code>GET /dashboards/{survey_id}/figures</code></td><td>Every figure with its meaning and where each part came from (for Configure).</td></tr>
+<tr><td><code>GET /dashboards/{survey_id}/config</code></td><td>Current configuration and <code>version</code>.</td></tr>
+<tr><td><code>PATCH /dashboards/{survey_id}/config</code></td><td>Change configuration; body carries <code>based_on_version</code>; 409 if stale.</td></tr>
+<tr><td><code>POST /dashboards/{survey_id}/prepare</code></td><td>Re-run preparation (202 + job id; poll <code>GET /jobs/{id}</code>).</td></tr>
+<tr><td><code>GET /dashboards/{survey_id}/export.csv</code></td><td>The Explore data table for the given filters (UTF-8 with BOM, like other exports).</td></tr>
+<tr><td><code>GET /dashboards/maps/{name}.geojson</code></td><td>Map outlines (<code>in-states</code>, <code>in-&lt;state_id&gt;-districts</code>).</td></tr>
+</table>
+
+<h3>14.1 <code>POST /view</code> request</h3>
+<pre><code>{
+  "filters": {"period": "2019-2020|MonthUpToMarch", "state": null, "district": null,
+              "level": "state", "theme": null, "indicator": "KPI-10"},
+  "sections": ["findings", "cards", "act", "explore", "notes"]   // optional; default all
+}</code></pre>
+
+<h3>14.2 <code>POST /view</code> response (abridged)</h3>
+<pre><code>{
+  "survey_id": 101,
+  "filters": {...applied, with defaults filled in...},
+  "scope": {"type": "india", "name": "All India", "sub_level": "state"},
+  "period": {"key": "2019-2020|MonthUpToMarch", "label": "2019-2020 Full year (Apr–Mar)"},
+  "previous_period": {"key": "2018-2019|MonthUpToMarch", "label": "2018-2019 Full year"},
+  "findings": [{
+     "key": "stands_out:KPI-10:india", "type": "stands_out", "score": 0.81,
+     "sentence": "Meghalaya is lowest at 50.8%, 43.0 points below India",
+     "numbers": [{"text": "50.8%", "value": 50.8, "of": "KPI-10/Meghalaya"},
+                 {"text": "43.0", "value": 43.0, "of": "KPI-10/India−Meghalaya"}],
+     "filters": {"indicator": "KPI-10"},
+     "panel": {...panel object...}
+  }],
+  "cards": [{"id": "KPI-10", "label": "Institutional Delivery Rate", "value": 93.79,
+             "value_text": "93.8%", "change_text": "+1.0 pts", "verdict": "better",
+             "spark": [...], "flags": []},
+            {"id": "KPI-21", "label": "Infant Mortality Rate", "value_text": "11.8",
+             "flags": [{"type": "reported_only",
+                        "text": "Reported by facilities only. Official SRS estimate for 2019: about 30."}]}],
+  "sections": {
+     "act":     [ ...panel objects... ],
+     "explore": [ ...panel objects... ]
+  },
+  "notes": [{"type": "over_100", "text": "66 values above 100% are not ranked"},
+            {"type": "unmatched_places", "text": "5 places are not in the district list", "places": [...]}],
+  "meta": {"prepared": true, "meaning_pending": [], "merged_at": "01 Dec 2026",
+           "config_version": 3, "generated_at": "02 Dec 2026, 04:15 PM IST",
+           "echarts": "5.6.0", "maps": ["in-states"]}
+}</code></pre>
+
+<h3>14.3 Panel object</h3>
+<pre><code>{
+  "key": "explore.ranking",
+  "type": "ranking",                       // rulebook name
+  "section": "explore",
+  "title": "14 states are at 99% or more; 13 sit below the India figure",
+  "why": "Named places, one rate → sorted bars with India as a reference line",
+  "figures": ["KPI-10"],
+  "size": "tall", "height": 760,
+  "option": { ...ECharts 5.6 option, plain JSON... },   // data table panel: "rows" instead
+  "alternatives": ["dot_plot"],
+  "interactions": {"click": "filter", "drill": "state_to_district"},
+  "flags": [],
+  "maps": []                               // map names this option needs registered
+}</code></pre>
+
+<h3>14.4 Errors</h3>
+<table>
+<tr><th>Code</th><th>When</th></tr>
+<tr><td>404</td><td>Survey has no merged data ("Merge it first (Merge Data)").</td></tr>
+<tr><td>422</td><td>Unknown period, place, figure, panel or chart type; text says which.</td></tr>
+<tr><td>409</td><td>Configuration saved against an old <code>version</code>.</td></tr>
+</table>
+
+<!-- ================================================================== -->
+<h2 id="fe">15. Frontend (Laravel) guide <span class="tag fe">FE</span></h2>
+
+<h3>15.1 What Laravel builds</h3>
+<ol>
+<li><b>The page frame:</b> filter bar, sections, cards, finding tiles, panel grid (by <code>size</code>), data notes, Configure and Export buttons.</li>
+<li><b>One ECharts theme</b> (light and dark): colours for text, axes, grid, tooltip, background, fonts. It's the only place style lives.</li>
+<li><b>One generic chart box</b>, used for every chart.</li>
+<li><b>The Configure screen.</b></li>
+</ol>
+
+<h3>15.2 The generic chart box</h3>
+<pre><code>&lt;script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"&gt;&lt;/script&gt;
+&lt;script&gt;
+// once per page: register maps the response needs
+async function ensureMaps(names) {
+  for (const n of names) if (!echarts.getMap(n)) {
+    echarts.registerMap(n, await (await fetch(`/etl-ingest/dashboards/maps/${n}.geojson`)).json());
+  }
+}
+
+// one box = one panel; knows nothing about the chart type
+function drawBox(el, panel, theme, onFilter) {
+  const chart = echarts.init(el, theme);
+  chart.setOption(panel.option);
+  chart.on('click', p =&gt; { if (p.data &amp;&amp; p.data.filter) onFilter(p.data.filter); });
+  new ResizeObserver(() =&gt; chart.resize()).observe(el);
+  return chart;                       // call chart.dispose() before redrawing
+}
+&lt;/script&gt;</code></pre>
+<p><code>onFilter</code> merges the filter into the current filters, updates the URL, and calls <code>/view</code> again.</p>
+
+<h3>15.3 Page flow</h3>
+<ol>
+<li>On load: read filters from the URL → <code>GET /filters</code> → render filter bar → <code>POST /view</code>.</li>
+<li><code>await ensureMaps(response.meta.maps)</code>, then draw: findings (sentence + small box each), cards (HTML from card fields), sections (one box per panel), notes.</li>
+<li>Filter change or a click: dispose old boxes, <code>POST /view</code> with new filters, draw again. Show the previous content dimmed while waiting.</li>
+<li>Chart-type switch: <code>POST /panel</code> with <code>{"key", "filters", "chart"}</code>, then redraw that one box.</li>
+<li>Theme switch (light/dark): dispose and re-init boxes with the other theme; same JSON.</li>
+</ol>
+
+<h3>15.4 Cards and flags</h3>
+<ul>
+<li>Value in large type (<code>value_text</code>); unit below; <code>change_text</code> with ▲/▼ coloured by <code>verdict</code> (better = green, worse = red, same/neutral = grey). <code>null</code> change shows "—", never 0.</li>
+<li>Each <code>flags[]</code> entry shows as a small warning line under the card, with an icon and its text. Never hide flags.</li>
+<li><code>fixed_reference</code> (Census) says "Census 2011, fixed reference" instead of a change.</li>
+</ul>
+
+<h3>15.5 Configure screen</h3>
+<ul>
+<li>Lists figures from <code>GET /figures</code>: name, direction, theme, and a badge for where each came from: <span class="tag">from dictionary</span> <span class="tag call">AI guess</span> <span class="tag">set by a person</span>. Editable: name, direction, theme, hidden.</li>
+<li>Panels: hide, pin, chart type (from <code>alternatives</code>). Findings: dismiss. Headline and cards: pick up to 8.</li>
+<li>Save = <code>PATCH /config</code> with <code>based_on_version</code>. On 409: reload configuration, tell the user someone else changed it, keep their unsaved edits for re-apply.</li>
+<li>Button "Re-check figure details" = <code>POST /prepare</code> (shows job progress from <code>/jobs/{id}</code>).</li>
+</ul>
+
+<h3>15.6 States to handle</h3>
+<table>
+<tr><th>State</th><th>Show</th></tr>
+<tr><td>Loading</td><td>Skeleton tiles in the real layout (no spinner-only page).</td></tr>
+<tr><td>404 no merged data</td><td>"This survey has no merged data yet" + link to Merge Data.</td></tr>
+<tr><td><code>meta.prepared = false</code></td><td>Small note: "Preparing figure details… some figures are shown as neutral for now."</td></tr>
+<tr><td>Empty section</td><td>Leave the section out (the backend sends only panels that pass). No "No data" boxes.</td></tr>
+<tr><td>Box error</td><td>That box shows "This chart could not be drawn" and its table view; the rest of the page stays.</td></tr>
+</table>
+
+<h3>15.7 Laravel must not</h3>
+<div class="box bad"><ul>
+<li>Compute, sum, average, round or re-derive any number. Format only what isn't pre-formatted.</li>
+<li>Re-sort rows in a way that changes meaning, recolour good/bad, or drop flags and notes.</li>
+<li>Add panels or findings of its own on this page, or keep calling the old <code>/etl-ingest/dashboard/&lt;n&gt;/data</code> computations for this page once switched.</li>
+<li>Build customised charts. Every chart is the backend's ECharts option, drawn as sent.</li>
+</ul></div>
+
+<!-- ================================================================== -->
+<h2 id="rollout">16. Rollout in phases</h2>
+<table>
+<tr><th style="width:12%">Phase</th><th>Backend</th><th>Laravel</th><th style="width:22%">Done when</th></tr>
+<tr><td><b>1</b></td><td>Module skeleton; context cache; profile; trust flags; filters; Explore panels from the rulebook; chart builders; maps endpoint; <code>/view</code>, <code>/panel</code>, <code>/filters</code>, <code>export.csv</code>. Tables + migration generated.</td><td>Theme, generic box, filter bar, Explore section, cards, notes. New dashboard behind a toggle next to the old one.</td><td>Surveys 101 and 102 show only relevant panels; flags visible; no Laravel arithmetic.</td></tr>
+<tr><td><b>2</b></td><td>Finding detectors, near-duplicate rule, scoring, "what stands out" and "where to act"; people affected; <code>dashboard_prepare</code> with AI meaning.</td><td>Findings tiles; where-to-act section; "preparing" note.</td><td>Top 5 findings pass review on 101 and 102; meaning guesses marked.</td></tr>
+<tr><td><b>3</b></td><td>Configuration endpoints, versioning; chart-type switching saved; peers ("compared with districts like it").</td><td>Configure screen; chart-type switch; old dashboard removed.</td><td>Corrections apply for everyone; old page retired.</td></tr>
+<tr><td>Later</td><td>State PDF reports built from the same panels; targets; "Ask about this" (Nima) on findings.</td><td>–</td><td>–</td></tr>
+</table>
+
+<!-- ================================================================== -->
+<h2 id="accept">17. Acceptance criteria</h2>
+<ol>
+<li>Survey 101 (Census + HMIS, All India): no empty panel; the cross-section appears only for a pair with |ρ| ≥ 0.4; no value above 100% appears in any ranking, movers list or finding; infant mortality carries its "reported only" flag.</li>
+<li>Survey 102 (Meghalaya live feeds + ABDM/NHA state figures, one snapshot): opens at All India with state maps/rankings for the 34-state figures; no trend, movers or change verdicts anywhere; choosing Meghalaya shows a Meghalaya district map (not India) for the district figures; data notes list the districts not in the district list.</li>
+<li>Survey 101: the trend shows the year-to-date chart with its note; no places × periods heatmap, rank-over-time or turning-point finding (one year only).</li>
+<li>Every number in every sentence matches a computed value (automated check).</li>
+<li>The same survey, filters and configuration give the same response for every caller.</li>
+<li>Choosing a state switches the map to its districts; clicking a bar sends its filter and the page updates.</li>
+<li>A new chart type added on the backend appears in Laravel with no Laravel code change (tested with the demo's chart types: map, bars, diverging bars, heatmap, bubble, relationship grid, treemap, funnel, histogram, box plot).</li>
+<li>A person's direction correction survives a re-merge and a re-prepare.</li>
+<li>No model call happens during <code>/view</code>, <code>/panel</code> or <code>/filters</code> (checked by a test with a <code>FakeLlm</code> that fails if called).</li>
+<li><code>/view</code> on survey 101 within the speed targets in §13.5.</li>
+<li>Numbers shown are the backend's: where they differ from today's Laravel dashboard (e.g. biggest mover, Live Births), the backend is right by definition and the difference is explained in the release note.</li>
+</ol>
+
+<!-- ================================================================== -->
+<h2 id="open">18. Open items and calls made</h2>
+
+<h3>18.1 Decided in conversation</h3>
+<ul>
+<li>The dashboard moves to our backend; Laravel handles UI.</li>
+<li>Users: anyone with nimbli access; many sectors; filters must work.</li>
+<li>AI may be used for suggestions wherever needed (never numbers).</li>
+<li>One dashboard per survey.</li>
+<li>Interactive and richer charts (heatmaps and others) whenever the data supports them, never forced.</li>
+<li>Approach B (findings first, smart panels below), with charts sent as ECharts JSON.</li>
+<li>Laravel draws every chart with ECharts and builds no custom charts, so chart panels carry no separate plain data (2 Dec 2026).</li>
+<li>Impossible or flagged values stay in totals (card values, state and India figures match the sources and the PDF reports). The card says how many such values it includes. They are left out of rankings, movers, gaps to the parent and findings (2 Dec 2026, author's recommendation, accepted with "proceed").</li>
+</ul>
+
+<h3>18.2 Calls made by the author <span class="tag call">please check</span></h3>
+<ul>
+<li>AI does <b>not</b> order panels or write dashboard sentences (an earlier idea). Order and sentences are fixed rules, so the page is predictable and testable and no model runs during viewing.</li>
+<li>All thresholds in §7, §8 and §9 are starting values to be tuned on surveys 101/102.</li>
+<li>New tables use the <code>dash_</code> prefix (Alembic hides <code>dashboard_*</code>).</li>
+<li>New module <code>app/modules/dashboard/</code> under <code>/dashboards</code>; <code>/dashboard-report</code> stays for PDFs until they move over.</li>
+<li>Top 5 findings, at most 2 per figure and 2 per type; up to 8 cards.</li>
+<li>Peers comparison is phase 3, not phase 1.</li>
+<li>Tables carry <code>partner_id</code> (default Nimbli), like the workflow tables.</li>
+<li>Stored settings use stable figure keys, so a renamed Website table keeps its corrections (§6.1).</li>
+<li>HMIS year-to-date windows feed only the year-to-date trend; other time-based panels and findings need distinct periods (§6.2, §7.1).</li>
+<li>A rate's base comes only from the dictionary (new <code>base</code> field) or a derived rate's denominator; without one, people-affected features are skipped (§6.2).</li>
+<li>"One-state survey" means all rows are in one state; mixed surveys open at All India (§11).</li>
+<li>Extending the indicator dictionary (theme, base, reported_only, steps) is part of this project (§13.8).</li>
+</ul>
+
+<h3>18.3 Still open</h3>
+<ul>
+<li><b>Official reference values</b> for "reported only" flags (e.g. SRS infant mortality by year and state): which list, who maintains it. Until then the flag says "reported by facilities" without a number.</li>
+<li><b>Themes vocabulary:</b> free text from AI and people, or a short fixed list per sector. Proposed: free text, with the dictionary's themes suggested first.</li>
+<li><b>Who may use Configure</b> once logins exist (today: anyone who can open the survey).</li>
+</ul>
+
+<!-- ================================================================== -->
+<h2 id="glossary" class="keep">19. Glossary</h2>
+<table>
+<tr><th style="width:24%">Word</th><th>Meaning here</th></tr>
+<tr><td>Survey</td><td>The <code>survey_id</code> that ties a project's sources together. One dashboard each.</td></tr>
+<tr><td>Figure</td><td>One number the survey can show (an indicator, a count, a derived rate).</td></tr>
+<tr><td>Rate / count</td><td>A share or per-unit value (93.8%, 11.8 per 1,000) vs a number of things (1.90 crore deliveries).</td></tr>
+<tr><td>Base</td><td>The count a rate is a share of (deliveries, population).</td></tr>
+<tr><td>Direction</td><td>Whether higher is better (up), worse (down) or neither (neutral).</td></tr>
+<tr><td>Finding</td><td>A ranked statement about the data with its proof chart.</td></tr>
+<tr><td>Panel</td><td>One chart box on the page.</td></tr>
+<tr><td>Trust flag</td><td>A warning attached to values that shouldn't be ranked or read at face value.</td></tr>
+<tr><td>Generic box</td><td>Laravel's one chart component that draws any ECharts JSON the backend sends.</td></tr>
+<tr><td>ECharts option</td><td>The JSON description of a chart that ECharts draws.</td></tr>
+<tr><td>Spearman ρ</td><td>How strongly two figures rise and fall together across places (−1 to +1), robust to outliers.</td></tr>
+<tr><td>IQR / MAD</td><td>Measures of spread used to decide whether a place really stands out.</td></tr>
+</table>
+
+<p class="small" style="margin-top:28px">Sources for examples: survey 101 (Census 2011 + HMIS 2019-20) and survey 102 (meghealth.in live feeds, ABDM, NHA) in the local database, 2 December 2026; screenshots of the current Public Sector Dashboard. Map outlines: DataMeet, Census 2011 districts, CC BY 2.5 India.</p>
+
+</main>
+</body>
+</html>
