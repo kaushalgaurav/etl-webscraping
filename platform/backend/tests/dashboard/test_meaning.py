@@ -74,3 +74,31 @@ def test_load_without_tables_falls_back(db, monkeypatch):
     monkeypatch.setattr(meaning, "_stored", boom)
     ms = meaning.load(db, 999_001, h.context().figures)
     assert ms["KPI-10"].direction == "up" and ms["KPI-10"].how["direction"] == "dictionary"
+
+
+def test_web_fields_never_distincts_over_table_columns(db):
+    """Postgres can't SELECT DISTINCT over JSON columns (web_tables.template,
+    indicator_meta); SQLite doesn't mind, so check the SQL itself."""
+    from sqlalchemy import event
+
+    from app.modules.web_warehouse import service as web_service
+    from tests.web_warehouse.helpers import new_survey, saved_table
+
+    s = new_survey()
+    t = saved_table(db, s, ["District", "Mango yield"], [["Patna", "5"]], name="Fruit", year="2019-2020")
+    web_service.build_clean(db, survey_id=s, table=t.key)
+    web_service.build_master(db, survey_id=s, table=t.key)
+    seen = []
+    engine = db.get_bind()
+
+    def grab(conn, cursor, statement, *a):
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", grab)
+    try:
+        out = meaning.web_fields(db, s)
+    finally:
+        event.remove(engine, "before_cursor_execute", grab)
+    assert list(out.values()) == [f"{t.key}:mango_yield"]
+    distinct = [q for q in seen if "DISTINCT" in q.upper()]
+    assert distinct and not any("web_tables.indicator_meta" in q or "web_tables.template" in q for q in distinct)

@@ -123,11 +123,16 @@ def _stored_from(rows) -> dict[str, dict]:
 def web_fields(db: Session, survey_id: int) -> dict[str, str]:
     """Merged column -> "<table external id>:<field>" for the survey's Website tables.
     The field is the stored figure's key (feeds) or its indicator name (tables)."""
-    rows = (db.query(WebTable, WebMaster.indicator)
-            .join(WebMaster, WebMaster.web_table_id == WebTable.id)
-            .filter(WebTable.survey_id == survey_id).distinct().all())
+    # Distinct (table id, indicator) pairs only: Postgres can't DISTINCT over JSON columns.
+    pairs = (db.query(WebMaster.web_table_id, WebMaster.indicator)
+             .join(WebTable, WebMaster.web_table_id == WebTable.id)
+             .filter(WebTable.survey_id == survey_id).distinct().all())
+    tables = {t.id: t for t in db.query(WebTable).filter(WebTable.survey_id == survey_id).all()}
     out = {}
-    for table, indicator in rows:
+    for table_id, indicator in pairs:
+        table = tables.get(table_id)
+        if table is None:
+            continue
         meta = table.indicator_meta or {}
         name = next((k for k, m in meta.items() if (m or {}).get("name") == indicator), indicator)
         out[merged_column(table.name, indicator)] = f"{table.key}:{name}"
