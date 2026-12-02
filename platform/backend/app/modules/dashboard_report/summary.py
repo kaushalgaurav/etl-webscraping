@@ -124,29 +124,34 @@ def _state_figures(ctx: Context, column: str, year: str | None) -> dict[str, flo
     return {r[fr.STATE]: float(r[column]) for _, r in rows.iterrows()}
 
 
-# --- the summary --------------------------------------------------------------
+@dataclass
+class ScopeValues:
+    """Per-place values of some figures for one scope (India or a state) and period."""
+    level: str                                   # "state" | "district": level of the places
+    overall: dict[str, float | None]
+    previous: dict[str, float | None]
+    places: dict[str, dict[str, float | None]]
+    previous_places: dict[str, dict[str, float | None]]
+    parent: dict[str, float | None]              # India value when the scope is a state
+    reporting: dict[str, int]
+    prev_mode: dict[str, str | None]             # "columns" | "slice" | "state_year" | None
+    place_states: dict[str, str] = field(default_factory=dict)       # district level at India
+    parent_places: dict[str, dict[str, float | None]] = field(default_factory=dict)  # states, when scope is a state
+    sub_places: list[str] = field(default_factory=list)
 
-def build(ctx: Context, slice_key: str | None, place: str | None,
-          card_ids: list[str] | None, headline_id: str | None) -> dict:
-    by_id = ctx.by_id
-    current = fr.find_slice(ctx.slices, slice_key)
-    if current is None:
-        raise SummaryError(f"Unknown period '{slice_key}'.")
-    if place and place not in ctx.places():
-        raise SummaryError(f"No data for '{place}' in survey {ctx.survey_id}.")
-    cards = [c for c in (card_ids or figs.default_cards(ctx.figures)) if c in by_id][:figs.MAX_CARDS]
-    headline = headline_id if headline_id in by_id else figs.default_headline(ctx.figures, cards)
-    if headline is None:
-        raise SummaryError(f"Survey {ctx.survey_id} has no figures to report on.")
-    wanted = list(dict.fromkeys(cards + [headline]))
-    for fid in list(wanted):
-        if by_id[fid].difference:
-            wanted += [p for p in by_id[fid].difference if p not in wanted]
-    figures = [by_id[i] for i in wanted]
+
+def scope_values(ctx: Context, current: fr.Slice, place: str | None,
+                 figures: list[figs.Figure], level: str | None = None) -> ScopeValues:
+    """Values per place for one scope. `level=None`: states at India, districts in a
+    state. `level="district"` at India: every district, named "<district>, <state>".
+    All aggregation is the explorer's; live feeds' state figures are the sources' own."""
     previous = fr.previous_slice(ctx.slices, current)
-    sub = "district" if place else "state"
+    district_india = level == "district" and not place
+    sub = "district" if (place or district_india) else "state"
     filters = {"state": [place]} if place else {}
     year = current.year
+    place_states: dict[str, str] = {}
+    parent_places: dict[str, dict] = {}
 
     # Which previous each figure uses.
     prev_mode: dict[str, str | None] = {}
@@ -171,7 +176,6 @@ def build(ctx: Context, slice_key: str | None, place: str | None,
     prev_values: dict[str, dict] = {"overall": {}, "groups": {}}
     reporting: dict[str, int] = {}
     india: dict[str, float | None] = {}
-    state_rank: dict | None = None
     sub_places: list[str] = []
 
     if ctx.df is not None and specs:
@@ -182,24 +186,37 @@ def build(ctx: Context, slice_key: str | None, place: str | None,
             return explorer.aggregate(df, spec_list, ctx.sources, ctx.dims, flt, time=time,
                                       group_by=group_by, pair_on=pair)
 
-        scoped = df[df[fr.STATE] == place] if place else df
-        column = fr.DISTRICT if place else fr.STATE
-        sub_places = sorted({n for n in scoped[column].dropna().unique() if n})
+        group_by = ["state", "district"] if district_india else [sub]
 
-        cur = run(current.time, filters, [sub], specs + prev_specs)
+        def key_of(g):
+            if district_india:
+                name = f"{g['key']['district']}, {g['key']['state']}"
+                place_states[name] = g["key"]["state"]
+                return name
+            return g["key"][sub]
+
+        if district_india:
+            pairs = df[[fr.DISTRICT, fr.STATE]].dropna().drop_duplicates()
+            sub_places = sorted(f"{d}, {s}" for d, s in pairs.itertuples(index=False) if d and s)
+        else:
+            scoped = df[df[fr.STATE] == place] if place else df
+            column = fr.DISTRICT if place else fr.STATE
+            sub_places = sorted({n for n in scoped[column].dropna().unique() if n})
+
+        cur = run(current.time, filters, group_by, specs + prev_specs)
         for spec in specs + prev_specs:
             target = prev_values if spec["id"].endswith(PREV) else values
             fid = spec["id"].removesuffix(PREV)
             target["overall"][fid] = cur["overall"][spec["id"]]["value"]
             if not spec["id"].endswith(PREV):
                 reporting[fid] = cur["overall"][spec["id"]]["reporting"]
-            target["groups"][fid] = {g["key"][sub]: g["kpis"][spec["id"]]["value"] for g in cur["groups"]}
+            target["groups"][fid] = {key_of(g): g["kpis"][spec["id"]]["value"] for g in cur["groups"]}
         slice_prev = [f.spec for f in figures if prev_mode.get(f.id) == "slice"]
         if slice_prev and previous is not None:
-            old = run(previous.time, filters, [sub], slice_prev)
+            old = run(previous.time, filters, group_by, slice_prev)
             for spec in slice_prev:
                 prev_values["overall"][spec["id"]] = old["overall"][spec["id"]]["value"]
-                prev_values["groups"][spec["id"]] = {g["key"][sub]: g["kpis"][spec["id"]]["value"]
+                prev_values["groups"][spec["id"]] = {key_of(g): g["kpis"][spec["id"]]["value"]
                                                      for g in old["groups"]}
         if place:
             nat = run(current.time, {}, ["state"], specs)
@@ -209,10 +226,8 @@ def build(ctx: Context, slice_key: str | None, place: str | None,
                            for s in specs}
             india = {s["id"]: nat["overall"][s["id"]]["value"] if states_with[s["id"]] >= 2 else None
                      for s in specs}
-            if by_id[headline].spec:
-                ranked = [(g["key"]["state"], g["kpis"][headline]["value"]) for g in nat["groups"]
-                          if not fmt.missing(g["kpis"][headline]["value"])]
-                state_rank = _rank(ranked, place, by_id[headline].direction)
+            parent_places = {s["id"]: {g["key"]["state"]: g["kpis"][s["id"]]["value"] for g in nat["groups"]}
+                             for s in specs}
 
     # Live feeds' own state figures: state-only figures, and the state level of
     # drill-down feeds (never summed from districts).
@@ -229,6 +244,8 @@ def build(ctx: Context, slice_key: str | None, place: str | None,
         old_states = _state_figures(ctx, column, fr.previous_year(y))
         total = sum(states.values()) if f.kind == "count" else None
         old_total = sum(old_states.values()) if f.kind == "count" and old_states else None
+        if district_india:
+            continue  # the sources' own state figures have no district places
         if place:
             values["overall"][f.id] = states.get(place)
             prev_values["overall"][f.id] = old_states.get(place)
@@ -259,6 +276,45 @@ def build(ctx: Context, slice_key: str | None, place: str | None,
     for f in figures:
         if _no_change(f):
             prev_mode[f.id] = None
+
+    return ScopeValues(level=sub, overall=values["overall"], previous=prev_values["overall"],
+                       places=values["groups"], previous_places=prev_values["groups"],
+                       parent={k: v for k, v in india.items()} if place else {},
+                       reporting=reporting, prev_mode=prev_mode, place_states=place_states,
+                       parent_places=parent_places, sub_places=sub_places)
+
+
+# --- the summary --------------------------------------------------------------
+
+def build(ctx: Context, slice_key: str | None, place: str | None,
+          card_ids: list[str] | None, headline_id: str | None) -> dict:
+    by_id = ctx.by_id
+    current = fr.find_slice(ctx.slices, slice_key)
+    if current is None:
+        raise SummaryError(f"Unknown period '{slice_key}'.")
+    if place and place not in ctx.places():
+        raise SummaryError(f"No data for '{place}' in survey {ctx.survey_id}.")
+    cards = [c for c in (card_ids or figs.default_cards(ctx.figures)) if c in by_id][:figs.MAX_CARDS]
+    headline = headline_id if headline_id in by_id else figs.default_headline(ctx.figures, cards)
+    if headline is None:
+        raise SummaryError(f"Survey {ctx.survey_id} has no figures to report on.")
+    wanted = list(dict.fromkeys(cards + [headline]))
+    for fid in list(wanted):
+        if by_id[fid].difference:
+            wanted += [p for p in by_id[fid].difference if p not in wanted]
+    figures = [by_id[i] for i in wanted]
+    previous = fr.previous_slice(ctx.slices, current)
+    sub = "district" if place else "state"
+    filters = {"state": [place]} if place else {}
+
+    sv = scope_values(ctx, current, place, figures)
+    values = {"overall": sv.overall, "groups": sv.places}
+    prev_values = {"overall": sv.previous, "groups": sv.previous_places}
+    reporting, india, prev_mode, sub_places = sv.reporting, sv.parent, sv.prev_mode, sv.sub_places
+    state_rank = None
+    if place and by_id[headline].spec:
+        ranked = [(n, v) for n, v in sv.parent_places.get(headline, {}).items() if not fmt.missing(v)]
+        state_rank = _rank(ranked, place, by_id[headline].direction)
 
     trend = _trend(ctx, current, filters, figures, by_id[headline])
 
