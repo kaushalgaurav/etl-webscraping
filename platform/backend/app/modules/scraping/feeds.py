@@ -100,8 +100,25 @@ def with_param(url: str, key: str, value: int) -> str:
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
+def _figure_objects(obj, path: str = "$", max_depth: int = 6):
+    """Objects whose every value is a number, with their paths: a dashboard card's
+    figures (`{"ACTIVE_MOTHERS": 43825}`)."""
+    if max_depth < 0:
+        return
+    if isinstance(obj, dict):
+        if obj and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in obj.values()):
+            yield path, [obj]
+            return
+        for key, value in obj.items():
+            yield from _figure_objects(value, f"{path}.{key}", max_depth - 1)
+    elif isinstance(obj, list):
+        for i, item in enumerate(obj[:50]):
+            yield from _figure_objects(item, f"{path}[{i}]", max_depth - 1)
+
+
 def _arrays(payload) -> dict[str, list[dict]]:
-    return dict(record_arrays(payload))
+    """Lists of records; a reply with none gives its all-number objects as one-row tables."""
+    return dict(record_arrays(payload)) or dict(_figure_objects(payload))
 
 
 def _next_pages(feed: Feed, first: dict[str, list[dict]], fetcher: Fetcher,
@@ -157,10 +174,14 @@ def collect(feed: Feed, fetcher: Fetcher | None, *, max_pages: int, max_bytes: i
     result.pages = 1
     stacked = _next_pages(feed, first, fetcher, max_pages, max_bytes, byte_budget, result)
     path_name = urlsplit(feed.url).path or "/"
+    tab = getattr(feed, "tab", None)
     for path, rows in stacked.items():
-        title = f"Data feed {path_name}" + (f" {path}" if path != "$" else "")
+        title = (f"{tab} tab · " if tab else "") + f"Data feed {path_name}" + (
+            f" {path}" if path != "$" else "")
         locator = {"source": "feed", "feed_url": feed.url, "path": path, "pages": result.pages,
                    "request": {"method": feed.method, "body": feed.request_body,
                                "headers": feed.request_headers}}
+        if tab:
+            locator["tab"] = tab  # for people; locator_matches ignores it
         result.tables.append(TableItem("feed", title, locator, pd.json_normalize(rows)))
     return result

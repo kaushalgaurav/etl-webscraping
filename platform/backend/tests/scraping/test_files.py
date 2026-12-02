@@ -263,3 +263,25 @@ def test_utf16_export():
     raw = "District\tValue\r\nPatna\t1\r\nगया\t2\r\n".encode("utf-16")
     df = read(raw, "unicode.csv").tables[0].df
     assert list(df.columns) == ["District", "Value"] and df.iloc[1, 0] == "गया"
+
+
+# ViewZen Analytics dashboards (meghealth.in) wrap every row in one key:
+# {"result": [{"data": {"data": {totals}, "children": [{"data": {row}}, ...]}}]}
+WRAPPED = {"result": [{"data": {
+    "data": {"TRI_1ST": 3630, "TRI_2ND": 15478},
+    "children": [{"data": {"MOTHER_DISTRICT": "EAST KHASI HILLS", "TRI_1ST": 968, "TRI_2ND": 3463}},
+                 {"data": {"MOTHER_DISTRICT": "RI BHOI", "TRI_1ST": 412, "TRI_2ND": 1650}}]}}]}
+
+
+def test_record_arrays_sees_through_rows_wrapped_in_one_key():
+    found = list(files.record_arrays(WRAPPED))
+    assert [p for p, _ in found] == ["$.result[0].data.children"]
+    assert found[0][1][0] == {"MOTHER_DISTRICT": "EAST KHASI HILLS", "TRI_1ST": 968, "TRI_2ND": 3463}
+
+
+def test_record_arrays_keeps_one_key_rows_that_are_not_wrappers():
+    # one key whose value is not an object: a narrow list, still ignored
+    assert list(files.record_arrays({"x": [{"a": 1}, {"a": 2}]})) == []
+    # rows under different keys aren't one wrapper: left as they are
+    mixed = [{"a": {"p": 1, "q": 2}}, {"b": {"p": 3, "q": 4}}]
+    assert list(files.record_arrays({"x": mixed})) == [("$.x", mixed)]

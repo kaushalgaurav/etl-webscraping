@@ -66,7 +66,10 @@ def write(db: Session, table: WebTable, fetched: FetchAll, as_of: datetime, *,
                              "level": feed_rows.level, "as_of": as_of})
 
     if fetched.default is not None:
-        add(detect.read_rows(fetched.default, default_path or template_path, state_id=None), None)
+        # A one-state site's districts are read as that state's (template.state_id).
+        own = (table.template or {}).get("state_id")
+        add(detect.read_rows(fetched.default, default_path or template_path, state_id=own,
+                             force="district" if own else None), own)
     for code, payload in fetched.by_state.items():
         feed_rows = detect.read_rows(payload, template_path, state_id=int(code), force="district")
         if feed_rows.level == "district":

@@ -119,3 +119,32 @@ def test_old_feed_locator_still_matches_the_same_feed():
     assert not feeds.locator_matches({**new, "request": {"method": "POST", "body": '{"a":1}',
                                                          "headers": {}}}, new)
     assert not feeds.locator_matches({**old, "path": "$.other"}, new)
+
+
+def test_collect_unwraps_rows_wrapped_in_one_key():
+    payload = {"result": [{"data": {"data": {"TRI_1ST": 1380}, "children": [
+        {"data": {"MOTHER_DISTRICT": "EAST KHASI HILLS", "TRI_1ST": 968}},
+        {"data": {"MOTHER_DISTRICT": "RI BHOI", "TRI_1ST": 412}}]}}]}
+    result = feeds.collect(Feed("https://x/api/data", "POST", payload), None, max_pages=1, max_bytes=1000)
+    assert len(result.tables) == 1
+    assert list(result.tables[0].df.columns) == ["MOTHER_DISTRICT", "TRI_1ST"]
+    assert result.tables[0].locator["path"] == "$.result[0].data.children"
+
+
+def test_collect_turns_a_reply_of_only_figures_into_one_row():
+    # A dashboard card: one number, no list of rows anywhere in the reply.
+    payload = {"result": [{"data": {"data": {"ACTIVE_MOTHERS": 43825}, "children": []}}]}
+    result = feeds.collect(Feed("https://x/api/card", "POST", payload), None, max_pages=1, max_bytes=1000)
+    assert len(result.tables) == 1
+    table = result.tables[0]
+    assert table.locator["path"] == "$.result[0].data.data"
+    assert table.df.to_dict("records") == [{"ACTIVE_MOTHERS": 43825}]
+
+
+def test_collect_ignores_figures_when_the_reply_has_rows_or_text():
+    rows = {"total": {"beds": 7}, "data": records(0, 2)}
+    assert [t.locator["path"] for t in feeds.collect(Feed("https://x/a", "GET", rows), None,
+                                                       max_pages=1, max_bytes=1000).tables] == ["$.data"]
+    settings_reply = {"settings": {"theme": "dark", "grid_gap": 5}}
+    assert feeds.collect(Feed("https://x/b", "GET", settings_reply), None,
+                         max_pages=1, max_bytes=1000).tables == []

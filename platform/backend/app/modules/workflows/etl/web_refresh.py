@@ -10,6 +10,7 @@ from collections.abc import Callable
 
 from sqlalchemy.orm import Session
 
+from app.modules.web_warehouse import unmatched
 from app.core.config import settings
 from app.models import ScrapeFinding, WebTable
 from app.models.common import utcnow
@@ -42,6 +43,7 @@ def _refresh_feed(db: Session, table: WebTable, progress) -> list[str]:
     progress(f"Reading live feed '{table.name}'")
     fetched = live_replay.fetch_all(template, feed_fetcher())
     snap = live_snapshot.write(db, table, fetched, utcnow())
+    unmatched.remember_dropped(table, snap.dropped)  # names the district list doesn't know
     table.status = "saved"  # its clean/master are rebuilt by the run
     template_json = dict(table.template)
     template_json["http_failures"] = 0

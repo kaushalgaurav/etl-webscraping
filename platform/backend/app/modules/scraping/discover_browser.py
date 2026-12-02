@@ -5,7 +5,10 @@ no tables, when the plain read was refused (firewall, 403, a CAPTCHA with no
 data), or when the admin asked for it. Returns the rendered HTML,
 which the scan reads with the same parse_page as a plain page, plus:
   - feeds: JSON the page fetched by itself while loading (its data API),
-  - downloads: files produced by up to 3 Export / Download buttons.
+  - downloads: files produced by up to 3 Export / Download buttons,
+  - tabs: what each tab of a tab strip shows once clicked (`_open_tabs`):
+    dashboards often load a tab's data only when it is clicked. Its feeds are
+    labelled with the tab's name; HTML that holds tables is kept per tab.
 A report-filter form (GET, drop-downs only, nothing to type) on a page with
 no data yet is submitted once with its default choices.
 
@@ -41,6 +44,7 @@ from app.modules.live_feeds.template import RecordedCall, safe_headers, secret_h
 from app.modules.scraping.browser_proxy import FilteringProxy
 from app.modules.scraping.fetcher import Deadline, Fetched
 from app.modules.scraping.files import FILE_EXTS
+from app.modules.scraping import powerbi, tableau
 from app.modules.scraping.safety import AddressPolicy, ScrapeBlocked, message
 
 MB = 1_048_576
@@ -58,6 +62,15 @@ EXPORT_PATTERN = r"\b(export|download|excel|csv)\b"
 MAX_EXPORT_CLICKS = 3
 QUIET_MS = 10_000
 SCROLLS = 3
+MAX_TAB_CLICKS = 15
+TAB_QUIET_MS = 8_000  # longest wait for one tab's data
+TAB_SCROLL_QUIET_MS = 3_000  # after each scroll inside a tab (charts that load when seen)
+TAB_SCROLLS = 2
+TAB_RESERVE_MS = 20_000  # never start a tab with less left: reading and exports come after
+QUIET_GAP_SECONDS = 1.0  # no request for this long = the page has what it asked for
+# Labels never clicked as tabs, even inside a tab strip.
+TAB_SKIP = (r"^\s*(log\s*-?\s*(out|in|off)|sign\s*-?\s*(out|in|up|off)|delete|remove|"
+            r"print|export|download|share|close|cancel|reset|clear)\b")
 LAUNCH_MS = 30_000
 WATCHDOG_GRACE_SECONDS = 5
 
@@ -92,6 +105,22 @@ class Feed:
     size: int = 0  # bytes of the body, counted against the scan's total
     request_body: str | None = None
     request_headers: dict = field(default_factory=dict)  # live_feeds.template.safe_headers()
+    tab: str | None = None  # the tab whose click loaded it; None = the page as it opened
+
+
+@dataclass
+class DashboardReply:
+    """A data reply of an embedded Tableau or Power BI dashboard (not plain JSON)."""
+    url: str
+    request_body: str | None
+    body: bytes
+
+
+@dataclass
+class TabView:
+    """A tab as shown after clicking it, kept only when its HTML holds a table."""
+    label: str
+    html: str
 
 
 @dataclass
@@ -104,6 +133,10 @@ class Rendered:
     # Every xhr/fetch call the page made (for learning feed templates and token
     # steps). Holds real authorization values in memory only; never stored.
     calls: list[RecordedCall] = field(default_factory=list)
+    tabs: list[TabView] = field(default_factory=list)
+    # Embedded Tableau / Power BI dashboards' data replies, decoded by
+    # scraping.tableau and scraping.powerbi.
+    dashboards: list[DashboardReply] = field(default_factory=list)
     over_budget: bool = False
 
 
@@ -125,7 +158,15 @@ def _looks_like_feed(response) -> bool:
         return False
     ctype = (response.headers.get("content-type") or "").lower()
     is_json = "json" in ctype or urlsplit(response.url).path.lower().endswith(".json")
-    return is_json and not _is_noise(response.url)
+    # Tableau's and Power BI's own JSON is their viewers' layout and settings;
+    # their data is read by _DashboardReader.
+    return (is_json and not _is_noise(response.url) and not tableau.is_tableau_url(response.url)
+            and not powerbi.is_powerbi_url(response.url))
+
+
+def _is_dashboard_data(response) -> bool:
+    return (response.status == 200 and response.request.method == "POST"
+            and (tableau.is_data_reply(response.url) or powerbi.is_data_reply(response.url)))
 
 
 class _Clock:
@@ -244,10 +285,14 @@ def _render_page(browser, url: str, clock: _Clock, proxy: FilteringProxy,
         responses = []
         page.on("response", lambda r: responses.append(r)
                 if len(responses) < settings.scrape_feed_max and _looks_like_feed(r) else None)
+        dashboard_raw = []
+        page.on("response", lambda r: dashboard_raw.append(r)
+                if len(dashboard_raw) < settings.scrape_feed_max and _is_dashboard_data(r) else None)
         calls_raw = []
         page.on("response", lambda r: calls_raw.append(r)
                 if len(calls_raw) < 2 * settings.scrape_feed_max
                 and r.request.resource_type in ("xhr", "fetch") else None)
+        inflight = _Inflight(page)
         say("Opening the page in a browser")
         host = urlsplit(url).hostname or ""
         refused = ScrapeBlocked("private_address", message("private_address"), host)
@@ -275,11 +320,23 @@ def _render_page(browser, url: str, clock: _Clock, proxy: FilteringProxy,
         _submit_form(page, clock, say)
         html = page.content()
         final_url = page.url
-        feeds = _read_feeds(responses)
+        # Bodies are read as soon as each view has loaded: a later click may
+        # replace the page, and then they can no longer be read.
+        reader, dashboard_reader = _FeedReader(), _DashboardReader()
+        reader.read(responses)
+        dashboard_reader.read(dashboard_raw)
         calls = _record_calls(calls_raw)
         downloads = _click_exports(page, clock) if click_exports else []
-        return Rendered(final_url=final_url, html=html, feeds=feeds, downloads=downloads,
-                        calls=calls)
+        tabs: list[TabView] = []
+        if not _left_page(page, final_url):  # an export click may have moved us on
+            reader.read(responses)
+            dashboard_reader.read(dashboard_raw)
+            calls += _record_calls(calls_raw[len(calls):])
+            tabs = _open_tabs(page, final_url, clock, say, inflight, responses, calls_raw,
+                              reader, calls)
+            dashboard_reader.read(dashboard_raw)
+        return Rendered(final_url=final_url, html=html, feeds=reader.feeds, downloads=downloads,
+                        calls=calls, tabs=tabs, dashboards=dashboard_reader.replies)
     finally:
         try:
             context.close()
@@ -353,29 +410,268 @@ def _record_calls(responses) -> list[RecordedCall]:
     return calls
 
 
-def _read_feeds(responses) -> list[Feed]:
-    feeds = []
-    cap = settings.scrape_feed_mb * MB
-    total = 0  # all feed bodies held at once stay within the scan's total
-    for response in responses:
-        declared = response.headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > cap:
-            continue
+class _FeedReader:
+    """Reads the feed responses that arrived since its last read. All feed
+    bodies held at once stay within the scan's total; a request already read
+    (same method, address and body, e.g. asked again by a later tab) is kept once."""
+
+    def __init__(self):
+        self.feeds: list[Feed] = []
+        self.upto = 0
+        self._total = 0
+        self._seen: set[tuple] = set()
+
+    def read(self, responses: list, tab: str | None = None) -> None:
+        cap = settings.scrape_feed_mb * MB
+        new, self.upto = responses[self.upto:], len(responses)
+        for response in new:
+            key = (response.request.method, response.url, response.request.post_data)
+            if key in self._seen:
+                continue
+            declared = response.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > cap:
+                continue
+            try:
+                body = response.body()
+            except Exception:
+                continue  # evicted or failed; nothing to read
+            if len(body) > cap or self._total + len(body) > settings.scrape_total_mb * MB:
+                continue
+            try:
+                payload = json.loads(body.decode("utf-8-sig"))
+            except (UnicodeDecodeError, ValueError):
+                continue
+            self._total += len(body)
+            self._seen.add(key)
+            self.feeds.append(Feed(url=response.url, method=response.request.method,
+                                   payload=payload, size=len(body),
+                                   request_body=response.request.post_data,
+                                   request_headers=safe_headers(_request_headers(response.request)),
+                                   tab=tab))
+
+
+class _DashboardReader:
+    """Keeps the bodies of Tableau / Power BI data replies (an embedded
+    dashboard's data), read as soon as each view has loaded, within the feed
+    size limits."""
+
+    def __init__(self):
+        self.replies: list[DashboardReply] = []
+        self.upto = 0
+        self._total = 0
+
+    def read(self, responses: list) -> None:
+        new, self.upto = responses[self.upto:], len(responses)
+        for response in new:
+            try:
+                body = response.body()
+            except Exception:
+                continue
+            if len(body) > settings.scrape_feed_mb * MB or \
+                    self._total + len(body) > settings.scrape_total_mb * MB:
+                continue
+            self._total += len(body)
+            self.replies.append(DashboardReply(response.url, response.request.post_data, body))
+
+
+class _Inflight:
+    """Requests the page has asked for and not yet got, to tell when a click's
+    data has arrived (Playwright's "networkidle" only covers the first load)."""
+    KINDS = ("xhr", "fetch", "script", "document")
+
+    def __init__(self, page):
+        self.pending: set = set()
+        self.last = time.monotonic()
+        page.on("request", self._start)
+        page.on("requestfinished", self._end)
+        page.on("requestfailed", self._end)
+
+    def _start(self, request) -> None:
+        if request.resource_type in self.KINDS:
+            self.pending.add(request)
+            self.last = time.monotonic()
+
+    def _end(self, request) -> None:
+        if request in self.pending:
+            self.pending.discard(request)
+            self.last = time.monotonic()
+
+    def touch(self) -> None:
+        self.last = time.monotonic()
+
+
+def _wait_quiet(page, inflight: _Inflight, clock: _Clock, cap_ms: float) -> None:
+    """Until nothing is pending and nothing started for QUIET_GAP_SECONDS, at most
+    `cap_ms` (a page that keeps polling never goes quiet)."""
+    end = time.monotonic() + clock.ms(cap_ms) / 1000
+    while time.monotonic() < end:
+        page.wait_for_timeout(250)  # also lets the page's events reach us
+        if not inflight.pending and time.monotonic() - inflight.last >= QUIET_GAP_SECONDS:
+            return
+
+
+# The tab strips on the page, by markup only: a tab is a short, visible,
+# clickable label that says it is a tab (role="tab", a Bootstrap tab/pill
+# toggle, or a "tab" class name on it or a near parent: nav-tabs, mat-tab,
+# p-tabmenuitem, ant-tabs-tab, MuiTab... but not "table" or a tab's content
+# panel) and sits in a strip (list, nav, tablist, menubar, or "tab"-classed box)
+# with at least one other tab. Nothing in a table cell, nothing that opens a
+# new window or another site, no log out / delete / print. Per strip, the tab
+# already showing (aria-selected, aria-current, an active/selected/highlight
+# class; else the first) is left alone. Returns [{id, label}] in page order and
+# marks each with data-scan-tab="<id>".
+_FIND_TABS = """([max, skip]) => {
+  const skipRe = new RegExp(skip, "i");
+  document.querySelectorAll("[data-scan-tab]").forEach(e => e.removeAttribute("data-scan-tab"));
+  const tabToken = c => /tab(?!l)/i.test(c) && !/tabul|tab-?(pane|panel|content|body|container)/i.test(c);
+  const tabClass = n => [...(n.classList || [])].some(tabToken);
+  const label = el => (el.innerText || "").trim().replace(/\\s+/g, " ");
+  const opensElsewhere = el => {
+    const a = el.closest("a");
+    if (!a) return false;
+    if ((a.getAttribute("target") || "").toLowerCase() === "_blank") return true;
+    const href = (a.getAttribute("href") || "").trim();
+    if (!href || href.startsWith("#") || href.toLowerCase().startsWith("javascript:")) return false;
+    try { return new URL(href, location.href).origin !== location.origin; } catch (e) { return true; }
+  };
+  const looksLikeTab = el => {
+    if (el.getAttribute("role") === "tab") return true;
+    const toggle = el.getAttribute("data-bs-toggle") || el.getAttribute("data-toggle");
+    if (toggle === "tab" || toggle === "pill") return true;
+    for (let n = el, d = 0; n && n !== document.body && d < 3; n = n.parentElement, d++) {
+      if (tabClass(n)) return true;
+    }
+    return false;
+  };
+  let cands = [...document.querySelectorAll(
+      "a, button, li, [role=tab], [role=menuitem], [data-bs-toggle], [data-toggle]")]
+    .filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden")
+    .filter(el => { const t = label(el); return t && t.length <= 40 && !skipRe.test(t); })
+    .filter(el => !el.closest("td, th, [role=grid], [role=table]") && !opensElsewhere(el))
+    .filter(looksLikeTab);
+  cands = cands.filter(el => !cands.some(o => o !== el && el.contains(o)));  // innermost
+  const isStrip = n => ["UL", "OL", "NAV"].includes(n.tagName) || tabClass(n) ||
+    ["tablist", "menubar", "navigation"].includes(n.getAttribute("role"));
+  const groups = new Map();
+  for (const el of cands) {
+    for (let n = el.parentElement, d = 0; n && n !== document.body && d < 4; n = n.parentElement, d++) {
+      if (isStrip(n) && cands.filter(o => n.contains(o)).length >= 2) {
+        if (!groups.has(n)) groups.set(n, []);
+        groups.get(n).push(el);
+        break;
+      }
+    }
+  }
+  const activeRe = /^(active|selected|current|is-active|is-selected|p-highlight)$|-(active|selected)$/i;
+  const isActive = (el, strip) => {
+    for (let n = el; n && n !== strip; n = n.parentElement) {
+      if (n.getAttribute("aria-selected") === "true") return true;
+      const cur = n.getAttribute("aria-current");
+      if (cur && cur !== "false") return true;
+      if ([...(n.classList || [])].some(c => activeRe.test(c))) return true;
+    }
+    return false;
+  };
+  const out = [];
+  for (const [strip, members] of groups) {
+    const active = members.filter(m => isActive(m, strip));
+    const showing = active.length ? active : [members[0]];
+    for (const el of members) {
+      if (showing.includes(el) || out.length >= max) continue;
+      el.setAttribute("data-scan-tab", String(out.length));
+      out.push({id: String(out.length), label: label(el)});
+    }
+  }
+  const order = [...document.querySelectorAll("[data-scan-tab]")].map(e => e.getAttribute("data-scan-tab"));
+  return order.map(id => out[Number(id)]);
+}"""
+
+
+def _find_tabs(page) -> list[dict]:
+    try:
+        return page.evaluate(_FIND_TABS, [MAX_TAB_CLICKS, TAB_SKIP]) or []
+    except Exception:
+        return []
+
+
+def _same_address(a: str, b: str) -> bool:
+    """Same page: scheme, host and path agree (a tab may change the query or #part)."""
+    return urlsplit(a)[:3] == urlsplit(b)[:3]
+
+
+def _left_page(page, home: str, marked: bool = False) -> bool:
+    """The page moved on: another address, or (when `marked`) a fresh load of it,
+    which loses the marker _open_tabs sets."""
+    if not _same_address(page.url, home):
+        return True
+    if not marked:
+        return False
+    try:
+        return page.evaluate("() => window.__scanStay !== 1")
+    except Exception:
+        return True  # mid-navigation
+
+
+def _open_tabs(page, home: str, clock: _Clock, say: Callable[[str], None], inflight: _Inflight,
+               responses: list, calls_raw: list, reader: _FeedReader,
+               calls: list[RecordedCall]) -> list[TabView]:
+    """Click each tab (`_FIND_TABS`) and read what it loads. A click that takes
+    the browser to another address is undone and what it loaded is dropped."""
+    views: list[TabView] = []
+    queue = _find_tabs(page)
+    clicked = 0
+    while queue and clicked < MAX_TAB_CLICKS and clock.ms() > TAB_RESERVE_MS:
+        tab = queue.pop(0)
+        clicked += 1
+        start, call_start = len(responses), len(calls_raw)
         try:
-            body = response.body()
+            page.evaluate("() => { window.__scanStay = 1; }")
+            target = page.locator(f'[data-scan-tab="{tab["id"]}"]')
+            if not target.count():  # the strip was drawn again: find the tab by its label
+                again = {t["label"]: t for t in _find_tabs(page)}
+                if tab["label"] not in again:
+                    continue
+                queue = [again[t["label"]] for t in queue if t["label"] in again]
+                target = page.locator(f'[data-scan-tab="{again[tab["label"]]["id"]}"]')
+            say(f"Opening the '{tab['label']}' tab")
+            inflight.touch()
+            target.first.click(timeout=clock.ms(3000))
+            _wait_quiet(page, inflight, clock, TAB_QUIET_MS)
+            if _left_page(page, home, marked=True):
+                if not _go_back(page, home, clock, inflight):
+                    break
+                del responses[start:], calls_raw[call_start:]
+                reader.upto = min(reader.upto, len(responses))
+                again = {t["label"]: t for t in _find_tabs(page)}
+                queue = [again[t["label"]] for t in queue if t["label"] in again]
+                continue
+            for _ in range(TAB_SCROLLS):
+                page.evaluate("window.scrollTo(0, document.body ? document.body.scrollHeight : 0)")
+                _wait_quiet(page, inflight, clock, TAB_SCROLL_QUIET_MS)
+            page.evaluate("window.scrollTo(0, 0)")
+            reader.read(responses, tab=tab["label"])
+            calls += _record_calls(calls_raw[len(calls):])
+            html = page.content()
+            if "<table" in html.lower():
+                views.append(TabView(tab["label"], html))
         except Exception:
-            continue  # evicted or failed; nothing to read
-        if len(body) > cap or total + len(body) > settings.scrape_total_mb * MB:
-            continue
+            log.debug("Tab %r could not be opened", tab.get("label"), exc_info=True)
+    return views
+
+
+def _go_back(page, home: str, clock: _Clock, inflight: _Inflight) -> bool:
+    """Back to the page after a tab took us elsewhere; False when that failed."""
+    try:
+        page.go_back(wait_until="load", timeout=clock.ms(10_000))
+    except Exception:
+        pass
+    if not _same_address(page.url, home):
         try:
-            payload = json.loads(body.decode("utf-8-sig"))
-        except (UnicodeDecodeError, ValueError):
-            continue
-        total += len(body)
-        feeds.append(Feed(url=response.url, method=response.request.method, payload=payload,
-                          size=len(body), request_body=response.request.post_data,
-                          request_headers=safe_headers(_request_headers(response.request))))
-    return feeds
+            page.goto(home, wait_until="load", timeout=clock.ms(15_000))
+        except Exception:
+            return False
+    _wait_quiet(page, inflight, clock, TAB_QUIET_MS)
+    return _same_address(page.url, home)
 
 
 def _export_candidates(page) -> list:

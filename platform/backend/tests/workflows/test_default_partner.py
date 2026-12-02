@@ -9,10 +9,10 @@ from fastapi.testclient import TestClient
 from app.core.config import settings
 from app.core.partner import resolve_partner_id
 from app.main import app
-from app.models import AgentAction, AgentConversation, Notification, Workflow
+from app.models import AgentAction, AgentConversation, Workflow
 from app.modules.agent.conversations import get_or_create
 from app.modules.agent.scope import AgentScope
-from app.modules.workflows import notifications, service
+from app.modules.workflows import service
 from app.modules.workflows.scope import partner_filter
 
 client = TestClient(app)
@@ -27,15 +27,13 @@ def test_resolve_partner_id():
 
 def test_new_rows_default_to_nimbli(db):
     wf = Workflow(type="t_default_partner", survey_id=2601, name="d", config={}, schedule=MANUAL)
-    note = Notification(kind="k", title="t", body="b")
-    db.add_all([wf, note]); db.commit()
-    assert wf.partner_id == NIMBLI and note.partner_id == NIMBLI
+    db.add(wf); db.commit()
+    assert wf.partner_id == NIMBLI
 
 
 @pytest.mark.parametrize("model, fields", [
     (Workflow, {"type": "t_null_partner", "survey_id": 2602, "name": "n", "config": {},
                 "schedule": MANUAL}),
-    (Notification, {"kind": "k", "title": "t", "body": "b"}),
     (AgentConversation, {"user_id": "u"}),
     (AgentAction, {"user_id": "u", "capability": "c", "action_type": "a", "summary": "s"}),
 ])
@@ -57,12 +55,6 @@ def test_no_partner_filter_means_nimbli(db):
                                                     partner_filter(Workflow.partner_id, None))}
     assert ids == {wf.id}
     assert service.get_workflow(db, wf.id, None).id == wf.id
-
-
-def test_notify_without_partner_goes_to_nimbli(db):
-    note = notifications.notify(db, None, "run_finished", "t", "b")
-    assert note.partner_id == NIMBLI
-    assert note.id in {n.id for n in notifications.list_for(db, NIMBLI, None)}
 
 
 def test_agent_scope_without_partner_is_nimbli(db):

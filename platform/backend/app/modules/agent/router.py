@@ -15,6 +15,7 @@ Nimbli's (the default partner); the tables keep `partner_id` for white-label lat
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from app.core.api_docs import errors
 from app.db.session import get_db
 from app.llm.client import LlmUnavailable
 from app.models import AgentMessage
@@ -36,9 +37,21 @@ PARTNER = None  # None = Nimbli, the default partner
 UserParam = Query(min_length=1, max_length=64, description="The portal user asking.")
 
 
-@router.post("/chat", response_model=AgentReply)
+@router.post("/chat", response_model=AgentReply, summary="Send one message to Nima",
+             responses=errors(e422="Empty or too-long message.",
+                              e503="Nima is unavailable right now: show it and let the user retry."))
 def chat(body: ChatRequest, user_id: str = UserParam,
          db: Session = Depends(get_db)):
+    """One message in, Nima's reply out. A reply takes 2–45 seconds: set the request timeout to
+    **at least 60 s**, show "Thinking…", and disable Send until it arrives.
+
+    **Always replace your stored `conversation_id` with the reply's.** "New chat" = send
+    `conversation_id: null`. A chat continues only within its own survey.
+
+    On **503** the question is already saved. In an ongoing chat retry with the same
+    `conversation_id`; if it was the first message of a new chat there is no id yet, so the
+    chat shows in the history with only the question, and a retry starts another chat.
+    """
     scope = AgentScope(partner_id=PARTNER, user_id=user_id, survey_id=body.survey_id,
                        conversation_id=body.conversation_id)
     try:
@@ -61,33 +74,48 @@ def _decide(fn, action_id: str, user_id: str, db: Session):
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@router.post("/actions/{action_id}/approve", response_model=ActionOut)
+_DECIDE_ERRORS = errors(e404="Unknown action.",
+                        e409="Already decided, or out of date (the refresh setup changed since the "
+                             "proposal): show `detail`, suggest asking again, keep the buttons disabled.")
+
+
+@router.post("/actions/{action_id}/approve", response_model=ActionOut, summary="Approve a proposed change",
+             responses=_DECIDE_ERRORS)
 def approve(action_id: str, user_id: str = UserParam,
             db: Session = Depends(get_db)):
+    """Applies the change in `pending_action`. Disable both buttons while the call runs."""
     return _decide(actions.approve, action_id, user_id, db)
 
 
-@router.post("/actions/{action_id}/reject", response_model=ActionOut)
+@router.post("/actions/{action_id}/reject", response_model=ActionOut, summary="Reject a proposed change",
+             responses=_DECIDE_ERRORS)
 def reject(action_id: str, user_id: str = UserParam,
            db: Session = Depends(get_db)):
+    """Drops the proposal; nothing changes."""
     return _decide(actions.reject, action_id, user_id, db)
 
 
-@router.get("/conversations", response_model=list[ConversationItem])
+@router.get("/conversations", response_model=list[ConversationItem], summary="Previous chats (history sidebar)")
 def list_conversations(survey_id: int | None = None, limit: int = Query(default=50, ge=1, le=200),
                        user_id: str = UserParam, db: Session = Depends(get_db)):
     """The user's previous chats (only ones with a message), newest activity first.
-    survey_id narrows to one survey. Open one with GET /agent/conversations/{id};
+    survey_id narrows to one survey (omit it to list chats from all surveys). Open one with GET /agent/conversations/{id};
     continue it by sending its id to POST /agent/chat. Send the item's own survey_id
     with both: a chat only resumes within its survey (another survey = a fresh chat)."""
     scope = AgentScope(partner_id=PARTNER, user_id=user_id, survey_id=survey_id)
     return conversations.list_for(db, scope, limit=limit)
 
 
-@router.get("/conversations/{conversation_id}", response_model=ConversationOut)
-def get_conversation(conversation_id: str, survey_id: int | None = None,
+@router.get("/conversations/{conversation_id}", response_model=ConversationOut,
+            summary="Messages of one chat",
+            responses=errors(e404="The chat is gone or belongs to another user/survey: remove it "
+                                  "from the list."))
+def get_conversation(conversation_id: str,
+                     survey_id: int | None = Query(default=None, description="The chat's own survey_id."),
                      user_id: str = UserParam,
                      db: Session = Depends(get_db)):
+    """User questions and Nima's final answers, oldest first (assistant content is Markdown).
+    Then set the current conversation to this id. Old proposed-change cards are not included."""
     scope = AgentScope(partner_id=PARTNER, user_id=user_id, survey_id=survey_id,
                        conversation_id=conversation_id)
     try:
@@ -106,6 +134,6 @@ def get_conversation(conversation_id: str, survey_id: int | None = None,
                            messages=[MessageOut.model_validate(m) for m in messages])
 
 
-@router.post("/index")
+@router.post("/index", summary="Re-index the shared search collections (admin)")
 def reindex(user_id: str = UserParam, db: Session = Depends(get_db)):
     return {"indexed": index_catalogue(db)}

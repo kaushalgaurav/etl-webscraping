@@ -1,14 +1,14 @@
 """A whole ETL refresh run, end to end, with the outside world faked (Task 13).
 
 Fetching, layer rebuilds, the merge and reading dashboard_master are faked;
-the real steps, runner, snapshots, checks, report and notification run.
+the real steps, runner, snapshots, checks and report run.
 """
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from app.models import MetricSnapshot, Notification, Workflow, WorkflowRun, WorkflowStep
+from app.models import MetricSnapshot, Workflow, WorkflowRun, WorkflowStep
 from app.modules.census_warehouse import service as census_service
 from app.modules.hmis_warehouse import service as hmis_service
 from app.modules.merging import run as merge_run, survey
@@ -90,21 +90,15 @@ def _run(db, wf):
     return run, {s.name: s for s in step_rows}
 
 
-def _notes(db, run):
-    return [n for n in db.query(Notification).all() if (n.link or {}).get("run_id") == run.id]
-
-
 def test_full_run_success(db, fake_services):
     wf = _workflow(db, 1401)
     run, by = _run(db, wf)
     assert run.status == "succeeded", {k: (s.status, s.error) for k, s in by.items()}
     assert list(by) == ["fetch_sources", "rebuild_layers", "merge", "compute_metrics", "check",
-                        "report", "notify"]
+                        "report"]   # no notification step: the run record is what the portal shows
     assert db.query(MetricSnapshot).filter_by(run_id=run.id).count() > 0
     assert run.report_path and Path(run.report_path).read_bytes().startswith(b"%PDF")
     assert run.summary["first_run"] is True
-    notes = _notes(db, run)
-    assert [n.kind for n in notes] == ["refresh_succeeded"] and notes[0].partner_id == 7
     assert sorted(fake_services["clean"]) == ["census.clean", "census.master", "hmis.clean",
                                               "hmis.master"]
     db.refresh(wf)
@@ -126,20 +120,17 @@ def test_failed_source_gives_partial_and_skips_its_rebuild(db, fake_services):
     db.refresh(wf)
     assert wf.source_state["hmis"] == {"last_fetched_at": "2026-11-16T02:00:00+00:00",
                                        "last_status": "failed"}
-    assert [n.kind for n in _notes(db, run)] == ["refresh_partial"]
 
 
-def test_merge_failure_fails_run_but_reports_and_notifies(db, fake_services):
+def test_merge_failure_fails_run_but_still_reports(db, fake_services):
     wf = _workflow(db, 1403)
     fake_services["merge_error"] = "This merge would give dashboard_master 1,500 columns"
     run, by = _run(db, wf)
     assert run.status == "failed"
     assert by["merge"].status == "failed" and "1,500 columns" in by["merge"].error
     assert by["compute_metrics"].status == "skipped" and by["check"].status == "skipped"
-    assert by["report"].status == "succeeded" and by["notify"].status == "succeeded"
+    assert by["report"].status == "succeeded"
     assert Path(run.report_path).exists()
-    notes = _notes(db, run)
-    assert [n.kind for n in notes] == ["refresh_failed"] and "1,500 columns" in notes[0].body
 
 
 def test_rebuild_failure_blocks_merge(db, fake_services, monkeypatch):

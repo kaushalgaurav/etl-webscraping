@@ -7,8 +7,7 @@ from app.models.kpi import KpiRequest
 from app.models.scrape import ScrapeFinding, ScrapeScan
 from app.models.source import Source
 from app.models.web_warehouse import WebClean, WebMaster, WebRaw, WebTable
-from app.models.workflow import (MetricSnapshot, Notification, Workflow, WorkflowRun,
-                                 WorkflowStep)
+from app.models.workflow import MetricSnapshot, Workflow, WorkflowRun, WorkflowStep
 
 __all__ = [
     "AgentAction",
@@ -21,7 +20,6 @@ __all__ = [
     "Job",
     "KpiRequest",
     "MetricSnapshot",
-    "Notification",
     "ScrapeFinding",
     "ScrapeScan",
     "Source",

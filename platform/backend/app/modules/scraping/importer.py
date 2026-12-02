@@ -20,6 +20,7 @@ import pandas as pd
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from app.modules.web_warehouse import unmatched
 from app.constants import district_crosswalk
 from app.crud import dataset as dataset_crud
 from app.models import Dataset, Profile, ScrapeFinding, ScrapeScan, WebClean, WebMaster, WebRaw, WebTable
@@ -28,6 +29,7 @@ from app.models.common import utcnow
 from app.models.web_base import bulk_insert
 from app.modules.live_feeds import replay as live_replay, snapshot as live_snapshot
 from app.modules.live_feeds.replay import FetchAll
+from app.modules.live_feeds import naming as live_naming
 from app.modules.live_feeds.template import FeedTemplate
 from app.modules.scraping import feeds, store
 from app.modules.scraping.fetcher import Deadline, Fetcher
@@ -212,6 +214,12 @@ def _raw_rows(df: pd.DataFrame, table: WebTable, survey_id: int, values: list[st
     return rows
 
 
+def _figure_default(field: str, table_name: str, detected: dict) -> str:
+    """An unnamed figure's name: the table's own name when it is the feed's only
+    figure, else the field in words ('AVG_ANC_1ST_TRI' -> 'Average ANC 1st trimester')."""
+    return table_name if len(detected) == 1 else live_naming.readable_field(field)
+
+
 def _save_feed(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
                survey_id: int, live: dict) -> dict:
     """A live feed: one web_tables row per survey + feed, a dated snapshot per Save.
@@ -222,7 +230,8 @@ def _save_feed(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict
     detected = live.get("indicators") or {}
     found = live.get("labels") or {}
     wanted = item.get("indicators") or {
-        f: {"name": (found.get(f) or {}).get("name") or f, "kind": k} for f, k in detected.items()}
+        f: {"name": (found.get(f) or {}).get("name") or _figure_default(f, name, detected), "kind": k}
+        for f, k in detected.items()}
     meta = {f: {"name": (m.get("name") or f).strip() or f, "kind": m.get("kind") or detected.get(f)}
             for f, m in wanted.items() if f in detected and m.get("keep", True)}
 
@@ -251,6 +260,7 @@ def _save_feed(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict
         loop = live_replay.fetch_all(template, feed_fetcher(), default=False)
         fetched.by_state, fetched.failed = loop.by_state, loop.failed
     snap = live_snapshot.write(db, table, fetched, utcnow(), default_path="$")
+    unmatched.remember_dropped(table, snap.dropped)  # names the district list doesn't know
 
     card = db.get(Dataset, table.dataset_id) if table.dataset_id else None
     if card is None:

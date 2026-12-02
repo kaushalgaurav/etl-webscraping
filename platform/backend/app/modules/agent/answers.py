@@ -71,8 +71,11 @@ def tables(results: list[dict]) -> str:
     """Every read-tool result of the turn as Markdown tables, or a plain message
     when there is none."""
     # Newest first: the last lookup is usually the answer; column lists come last.
-    ordered = sorted(reversed([r for r in results if r]),
-                     key=lambda r: "columns" in r and "by_source" in r)
+    listing = lambda r: "columns" in r and "by_source" in r  # noqa: E731
+    kept = [r for r in results if r]
+    if any(not listing(r) for r in kept):
+        kept = [r for r in kept if not listing(r)]  # column lists only when nothing else came back
+    ordered = sorted(reversed(kept), key=listing)
     shown = [table(r).removeprefix(TABLE_INTRO).strip() for r in ordered]
     if not shown:
         return NOT_VERIFIED

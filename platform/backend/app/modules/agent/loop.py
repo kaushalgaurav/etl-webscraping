@@ -6,7 +6,7 @@ arguments), feeds results back, and checks every number in the final answer
 against those results. A change is only ever a pending action for a person to
 approve.
 """
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -20,11 +20,27 @@ from app.modules.agent.tooling import names_a_tool as _names_a_tool  # noqa: F40
 
 
 class AgentReply(BaseModel):
-    conversation_id: str
-    text: str
-    sources: list[dict] = []
-    pending_action: dict | None = None
-    needs_input: list[dict] | None = None
+    conversation_id: str = Field(description=(
+        "**Always store it** and send it with the next message: an unknown or foreign id "
+        "started a fresh chat, and this is the new one."))
+    text: str = Field(description=(
+        "Markdown, including GitHub tables: render with a Markdown renderer, sanitize HTML. When "
+        "the assistant can't verify its own wording it answers with the data as tables, starting "
+        "\"Here is what the data shows:\"."))
+    sources: list[dict] = Field(default=[], description=(
+        "`[{tool, summary}]`: a small grey line \"From: aggregate, list_runs\" (summary as tooltip)."))
+    pending_action: dict | None = Field(default=None, description=(
+        "A proposed change: `{id, summary, preview}` (`preview` `{before, after}` can be null). "
+        "Show a card with Approve / Reject."))
+    needs_input: list[dict] | None = Field(default=None, description=(
+        "`[{field, label, options?}]`: show the labels (options as quick-reply chips). The user's "
+        "answer is simply the next chat message."))
+
+    model_config = {"json_schema_extra": {"examples": [{
+        "conversation_id": "2277525bb8a9",
+        "text": "The last refresh ran on 29 Nov …\n\n| State | Deliveries |\n|---|---|\n| Bihar | 1,234 |",
+        "sources": [{"tool": "aggregate", "summary": "Institutional deliveries by state"}],
+        "pending_action": None, "needs_input": None}]}}
 
 
 def handle_message(db: Session, scope: AgentScope, message: str,

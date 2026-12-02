@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     scrape_browser_sandbox: bool = True
     scrape_browser_seconds: int = 120
     scrape_browser_mb: int = 100
-    scrape_feed_max: int = 30
+    scrape_feed_max: int = 100  # JSON replies kept per browser Search (tabs add theirs)
     scrape_feed_mb: int = 10
     scrape_feed_pages: int = 50
     # Ask the assistant (PLATFORM_LLM_*) to match live feed figures to the page's chart titles.

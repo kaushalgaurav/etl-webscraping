@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.crud import warehouse_rows
+from app.core.api_docs import errors
 from app.db.session import get_db
 from app.models import Dataset
 from app.modules.merging import survey
@@ -13,9 +14,19 @@ from app.modules.jobs.schemas import JobOut
 router = APIRouter(prefix="/datasets", tags=["merging"])
 
 
-@router.post("/merge", response_model=JobOut, status_code=202)
+@router.post("/merge", response_model=JobOut, status_code=202, summary="Merge a survey's sources",
+             responses=errors(e422=""))
 def merge_datasets(body: MergeRequest, db: Session = Depends(get_db)):
     """Merge a survey's sources, clean the result, and write dashboard_master.
+
+    **Merge Data screen:** list Census / HMIS as before, plus Website tables from
+    `GET /warehouse/web/tables?survey_id=…`, each with a tick box: `mergeable: true` → ticked,
+    "ready"; a live feed with `reason: "not cleaned"` → ticked, "ready · cleaned on merge"
+    (call `POST /warehouse/web/master?survey_id=…` once before merging); anything else →
+    disabled, with `reason` shown. Website tables join HMIS on district + year and Census on
+    district; their columns are named `web_<table name>_<indicator>`. A website-only merge is
+    allowed. Live feeds' state rows go to `dashboard_state`. Latest merge:
+    `GET /datasets/merge?survey_id=…&limit=1`.
 
     Runs as a background job; returns a job id immediately. Poll
     `GET /jobs/{job_id}` until `status` is `succeeded`, then read the result

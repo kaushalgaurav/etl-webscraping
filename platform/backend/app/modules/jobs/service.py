@@ -102,6 +102,8 @@ def _run(job_id: str, payload: dict | None = None) -> None:
                 _run_scrape_scan_job(db, job, payload or {})
             elif job.job_type == "scrape_import":
                 _run_scrape_import_job(db, job, payload or {})
+            elif job.job_type == "state_reports":
+                _run_state_reports_job(db, job, payload or {})
             else:
                 raise ValueError(f"Unknown job type '{job.job_type}'")
         except Exception as exc:
@@ -402,3 +404,16 @@ def _run_scrape_import_job(db: Session, job: Job, payload: dict) -> None:
 
 def shutdown() -> None:
     _executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _run_state_reports_job(db: Session, job: Job, payload: dict) -> None:
+    """One PDF per chosen place (Report page)."""
+    from app.modules.dashboard_report.service import run_job
+
+    def update(**fields) -> None:
+        if fields.get("status") in ("succeeded", "failed"):
+            fields["finished_at"] = _now()
+        with _lock:
+            _update(db, job, **fields)
+
+    run_job(db, job, payload, update)

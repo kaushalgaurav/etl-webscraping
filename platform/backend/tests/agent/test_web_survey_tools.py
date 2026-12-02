@@ -84,7 +84,7 @@ def test_aggregate_a_website_figure_takes_the_latest_year(db, web_survey):
 def test_aggregate_a_website_figure_by_state_for_a_chosen_year(db, web_survey):
     out = tool("aggregate").handler(db, scope(web_survey),
                                     {"column": ABHA, "group_by": "state", "period": "2025-2026"})
-    values = {tuple(g["key"].values())[0]: g["kpis"][ABHA]["value"] for g in out["groups"]}
+    values = {g["name"]: g["value"] for g in out["groups"]}  # flat rows: a name, never a code
     assert values == {"Bihar": 150, "Meghalaya": 10}
     with pytest.raises(Exception, match="Unknown period"):
         tool("aggregate").handler(db, scope(web_survey), {"column": ABHA, "period": "1999-2000"})
@@ -92,14 +92,14 @@ def test_aggregate_a_website_figure_by_state_for_a_chosen_year(db, web_survey):
 
 def test_aggregate_a_website_figure_by_district_names_the_district(db, web_survey):
     out = tool("aggregate").handler(db, scope(web_survey), {"column": ABHA, "group_by": "district"})
-    names = sorted(g["labels"]["name"] for g in out["groups"])
+    names = sorted(g["name"] for g in out["groups"])
     assert names == ["Gaya", "Patna", "Shillong"]
 
 
 def test_aggregate_limited_to_one_state_ignores_letter_case(db, web_survey):
     out = tool("aggregate").handler(db, scope(web_survey),
                                     {"column": ABHA, "group_by": "district", "state": "meghalaya"})
-    assert [g["labels"]["name"] for g in out["groups"]] == ["Shillong"]
+    assert [g["name"] for g in out["groups"]] == ["Shillong"]
     assert out["overall"][ABHA]["value"] == 20
     with pytest.raises(Exception, match="Unknown state"):
         tool("aggregate").handler(db, scope(web_survey), {"column": ABHA, "state": "Atlantis"})

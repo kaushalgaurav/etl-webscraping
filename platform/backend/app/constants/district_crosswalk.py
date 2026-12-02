@@ -76,6 +76,7 @@ def _tables() -> tuple[dict, dict]:
 # when the master was drawn must stay unmatched rather than be mapped to a
 # neighbour.
 DISTRICT_ALIASES = {
+    "west jaintia hills": "Jaintia Hills",  # renamed in 2012, when East Jaintia Hills split off
     "cuddapah": "Y.S.R. (Cuddapah)",
     "ysr": "Y.S.R. (Cuddapah)",
     "ysr kadapa": "Y.S.R. (Cuddapah)",

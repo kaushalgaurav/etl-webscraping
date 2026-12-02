@@ -41,10 +41,16 @@ def test_unknown_district_still_unmatched():
 
 
 @pytest.mark.parametrize("state,district", [
-    ("Meghalaya", "East Jaintia Hills"), ("West Bengal", "Purba Barddhaman"),
+    ("West Bengal", "Purba Barddhaman"),
     ("Assam", "South Salmara Mancachar"), ("Jammu & Kashmir", "Jammu & Kashmir")])
 def test_newer_districts_and_state_rows_stay_unmatched(state, district):
     assert uid(state, district) is None
+
+
+def test_meghalaya_post_2011_districts():
+    assert uid("Meghalaya", "East Jaintia Hills") == 1711
+    assert uid("Meghalaya", "North Garo Hills") == 178
+    assert uid("Meghalaya", "WEST JAINTIA HILLS") == 177  # renamed Jaintia Hills
 
 
 def test_bengaluru_spellings():

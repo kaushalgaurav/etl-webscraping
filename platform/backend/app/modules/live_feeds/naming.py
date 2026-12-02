@@ -111,3 +111,59 @@ def guess(feeds: list[dict], headings: list[dict]) -> dict[int, dict]:
         if named:
             out[g.id] = named
     return out
+
+
+def sensible_name(name: str | None, live: dict) -> bool:
+    """False for a suggested table name that is one of the feed's own places
+    ('RI BHOI'), a code ('6abcd623571ffbd17ec28680 data'), or a bare period
+    label: the Search then falls back to the tab the feed was found under."""
+    if not name or not name.strip():
+        return False
+    text = name.strip().lower()
+    from app.constants import district_crosswalk
+    dropped = {str(p).strip().lower() for p in live.get("dropped") or []}
+    if text in dropped or district_crosswalk.find_district(name) or district_crosswalk.lookup_state(name):
+        return False
+    place_field = re.sub(r"[_\s]+", " ", str(live.get("place_field") or "")).strip().lower()
+    if place_field and text == place_field:  # the feed's own place column ('MOTHER DISTRICT')
+        return False
+    if re.search(r"[0-9a-f]{16,}", text):
+        return False
+    if re.match(r"((1st|2nd|3rd|\d+th)\s+trimester|q[1-4])\b", text) or \
+            re.fullmatch(r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*", text):
+        return False
+    return True
+
+
+# Short forms common on Indian health dashboards, spelled out in figure names.
+_WORDS = {"tri": "trimester", "reg": "registrations", "avg": "average", "del": "deliveries",
+          "anc": "ANC", "pnc": "PNC", "ifa": "IFA", "tt": "TT", "hfr": "HFR", "hpr": "HPR",
+          "abha": "ABHA", "opd": "OPD", "ipd": "IPD", "bp": "BP", "rbs": "RBS", "recepients": "recipients"}
+
+
+def readable_field(field: str) -> str:
+    """A feed field as words: 'AVG_ANC_1ST_TRI' -> 'Average ANC 1st trimester'.
+    A technical name ('MEG_..._DETAILS-pregnancy_id-countdistinct') keeps only
+    its last meaningful part."""
+    text = str(field)
+    if " " not in text and re.search(r"[-.]", text):
+        parts = [p for p in re.split(r"[-.]", text) if p and not re.fullmatch(r"(count|countdistinct|doc_count|source)", p, re.I)]
+        text = parts[-1] if parts else text
+    words = [_WORDS.get(w.lower(), w.lower()) for w in re.split(r"[_\s]+", text) if w]
+    out = " ".join(words)
+    return out[:1].upper() + out[1:] if out else str(field)
+
+
+def keep_sensible_figure_names(live: dict) -> None:
+    """Drop the assistant's figure names that can't be right: one name given to
+    several figures of the same feed (they'd collide when saved), a place, a
+    code or period, or the feed's own place column. Those figures fall back to
+    readable_field at Save. This applies to names read off the page too: a
+    number on the page can match a total by chance (a district's chart bar)."""
+    labels = live.get("labels") or {}
+    names = [str(v.get("name") or "").strip().lower() for v in labels.values()]
+    place = readable_field(live.get("place_field") or "").lower()
+    for field, label in list(labels.items()):
+        name = str(label.get("name") or "").strip()
+        if names.count(name.lower()) > 1 or name.lower() == place or not sensible_name(name, live):
+            del labels[field]

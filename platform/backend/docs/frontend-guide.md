@@ -9,7 +9,7 @@ It covers everything that changed or is new:
 | 2 | **Fetched Data → Website tables** | List saved website tables, clean them, rename them |
 | 3 | **Merge Data** | Website tables can now be merged with Census/HMIS |
 | 4 | **Auto refresh** | A survey refreshes itself on a schedule; runs, PDF reports, sources |
-| 5 | **Notifications** | "Refresh finished / failed" messages |
+| 5 | ~~Notifications~~ | **Removed 2026-12-02.** Show refresh results from the runs list instead (§4) |
 | 6 | **Nima (assistant chat)** | Ask questions about the survey, approve proposed changes, previous chats |
 
 Full field lists and a "Try it out" button for every endpoint are in the live API docs:
@@ -26,7 +26,7 @@ The API is deployed under `/etl`. Every path below is relative to it:
 ### No login, no partner
 - There is **no authentication** yet. The portal identifies the person with a `user_id`
   query parameter (any string up to 64 characters, e.g. the portal's user id). It is
-  required on every `/agent/...` call and used to filter notifications.
+  required on every `/agent/...` call.
 - **Do not send `partner_id`** anywhere. White-label is postponed; every request works on
   Nimbli's data. (If an old screen still sends it, the server ignores it.) Responses no
   longer contain `partner_id`.
@@ -362,7 +362,7 @@ These are the sources' own state figures (latest per state and year).
 ## 4. Auto refresh (workflows)
 
 One automatic refresh per survey. Each run does: fetch → clean/master → merge → KPIs →
-compare with last run → PDF report → notification.
+compare with last run → PDF report.
 
 ### 4.1 Screen states
 `GET /workflows?survey_id=7` → list (0 or 1 items).
@@ -443,7 +443,8 @@ already reads: show "new figures for <label>", no picker.
 - Run `status`: `queued`, `running` (poll every 2–4 s), `succeeded`, `partial`, `failed`, `skipped`, `interrupted`.
 - Detail: `GET /workflows/runs/{run_id}` → the run + `steps[]`
   (`{ position, name, status, result, warnings[], error, started_at, finished_at }`).
-  Draw a step list (fetch, clean, merge, kpis, checks, report, notify) with status and warnings.
+  Draw a step list (fetch, clean, merge, kpis, checks, report) with status and warnings.
+  Runs made before 2026-12-02 may still list a `notify` step; show it like any other.
 - `summary` (when finished): `first_run`, `latest_period`, `new_periods[]`, `kpi_changes[]`, `findings[]`.
   One line, e.g. "Compared with the previous run · latest period 2025-26 · 4 KPI changes".
 - PDF: when `report_path` is not null, link to `GET /workflows/runs/{run_id}/report.pdf`.
@@ -455,13 +456,11 @@ Values are per period; never add them across periods.
 
 ---
 
-## 5. Notifications
+## 5. Notifications (removed 2026-12-02)
 
-- List: `GET /notifications?user_id=lokesh&unread_only=true` → `[ { id, user_id, kind, title, body, link, read_at, created_at } ]`
-- Mark read: `POST /notifications/{id}/read` → 204
-- `kind`: `refresh_succeeded`, `refresh_partial`, `refresh_failed`, …
-  `link`: `{ "workflow_id": "…", "run_id": "…" }`: open that run on the Auto refresh screen.
-- Unread badge in the header: count of `unread_only=true`, refreshed every minute or so.
+`GET /notifications` and `POST /notifications/{id}/read` no longer exist (404), and refresh
+runs no longer write messages. To tell people how the last refresh went, read the runs:
+`GET /workflows/{id}` (`last_run`: status, finished time, `summary`) or the runs list (§4).
 
 ---
 
@@ -597,8 +596,9 @@ Disable both buttons while the call runs. Errors:
 ## 7. Checklist of changes since the last frontend build
 
 **Removed**
-- `partner_id` query parameter on every `/workflows`, `/notifications` and `/agent` call. Stop sending it.
-- `partner_id` field in workflow and notification responses.
+- `partner_id` query parameter on every `/workflows` and `/agent` call. Stop sending it.
+- `partner_id` field in workflow responses.
+- The notifications endpoints (`GET /notifications`, `POST /notifications/{id}/read`), 2026-12-02.
 
 **New endpoints**
 - `GET /agent/conversations`: previous chats list.
@@ -617,3 +617,58 @@ Disable both buttons while the call runs. Errors:
 
 **Not available yet** (don't build): login/JWT, white-label partners, survey creation and
 monitoring in the assistant (planned as later flows of the same chat).
+
+## 8. Report and assistant: figure details (2026-12-02)
+
+What changed in `GET /dashboard-report/options` and `POST /dashboard-report/summary`, mostly for
+Website data. Census/HMIS surveys keep their figures and cards; only their insight sentences follow
+the new rules below (rates rank places and show the gap from the state; a count is no longer
+ranked or compared with the national figure). **Nothing was removed or renamed:**
+period `key`s, figure ids, card and headline ids keep their values; new details are new fields.
+
+**Figures (`options.figures[]`, `summary.cards[]`, `summary.headline`) gain four fields:**
+
+| Field | Meaning | Show |
+|---|---|---|
+| `concept` | What the figure measures, from the indicator dictionary (`maternal_deaths`, `high_risk_share`, …) or `null` if unknown | Not needed on screen |
+| `period_type` | `running_total` \| `current` \| `rate` | Not needed on screen |
+| `period_text` | `"total up to 02 Dec 2026"` / `"as published on 02 Dec 2026"` when the source gives no period of its own; `null` otherwise | Under the card value, small grey text |
+| `derived` | `true` for a rate the backend built from two figures (e.g. maternal deaths ÷ deliveries × 1,000) | A small "calculated" tag; `headline.definition` says from what |
+
+`kind` (`count`/`rate`) and `direction` (`up` = higher is better, `down` = lower is better,
+`neutral`) are now set for Website figures too. Derived-rate ids look like
+`rate_<formula>__<table id>` (e.g. `rate_maternal_deaths_per_1000_deliveries__90`) and are
+stable: safe to store as a chosen card or headline.
+
+```json
+{"id": "rate_maternal_deaths_per_1000_deliveries__90", "label": "Maternal deaths per 1,000 deliveries",
+ "group": "Website", "unit": "per 1,000 deliveries", "kind": "rate", "direction": "down",
+ "concept": "maternal_deaths_per_1000_deliveries", "period_type": "rate",
+ "period_text": "total up to 02 Dec 2026", "derived": true, "value": 1.8567, "value_text": "1.86",
+ "previous": null, "change": null, "verdict": null}
+```
+
+**Periods:** a Website-only survey whose sources give no period now reads
+`"label": "Latest published (02 Dec 2026)"` (older snapshots: `"Published during 2025-2026"`).
+The `key` is still the financial year (`"2026-2027"`): send it back unchanged.
+
+**No false changes:** a running total with no period of its own (most live feeds) has
+`previous`, `change` and `verdict` = `null`, no movers and no trend line. Show "—", not 0.
+
+**Unrecognised places:** `summary.meta.unmatched` lists place names a source used that are not
+in the district list (they are left out of every number), sorted by name. A state's report lists
+only that state's names (and those whose state is unknown); All India lists all. Names a
+state-level source could not place are not listed. Empty list = all matched. An insight sentence
+says the same.
+
+**Insights** keep the same shape (`kind`, `text`). New sentences: share of the state for counts
+("East Khasi Hills holds 23% of Meghalaya's Deliveries (…)"), concentration ("3 of 11 districts
+hold 52% of …"), gap from the state for rates ("… is at 3.21, worse than Meghalaya's 1.86 (a gap
+of 1.35)"), unrecognised places. "Needs attention" and "vs national" now appear only for rates
+(a count mostly shows which place is biggest).
+
+**Default cards and headline:** with Website data only, derived rates come first and the
+headline is a rate with a direction (e.g. maternal deaths per 1,000 deliveries).
+
+**Assistant (`POST /agent/chat`):** reply shape unchanged. Answers now say the period as
+above, rank places by rates when asked "worst / where to focus", and never show district codes.

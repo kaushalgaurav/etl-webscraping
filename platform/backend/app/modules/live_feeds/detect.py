@@ -11,9 +11,15 @@ import re
 from dataclasses import dataclass, field
 
 from app.constants import district_crosswalk
+from app.modules.scraping.files import unwrap_rows
 from app.modules.scraping.scoring import parse_number
 
 THRESHOLD = 0.8
+# A one-state site's own district list: districts formed after 2011 can't be
+# matched, so half the names (and at least 3) matching one state's districts
+# is enough. Meghalaya lists 11 districts; 6 existed in 2011.
+ONE_STATE_SHARE = 0.5
+ONE_STATE_MIN = 3
 RATE_WORDS = re.compile(r"(%|percent|pct|rate|ratio|per[ _-]?(1000|100|lakh)|coverage|share)", re.I)
 
 
@@ -24,6 +30,7 @@ class FeedRows:
     indicators: dict[str, str] = field(default_factory=dict)  # field -> count|rate|unknown
     rows: list[dict] = field(default_factory=list)  # {place_text, state_id, unique_id, values}
     dropped: list[str] = field(default_factory=list)
+    state_id: int | None = None  # district rows of one state found without asking for it
 
 
 def records_at(payload, path: str) -> list[dict]:
@@ -37,7 +44,7 @@ def records_at(payload, path: str) -> list[dict]:
             return []
     if isinstance(node, dict):
         node = [node]
-    return [r for r in node if isinstance(r, dict)] if isinstance(node, list) else []
+    return unwrap_rows([r for r in node if isinstance(r, dict)]) if isinstance(node, list) else []
 
 
 def match_states(texts) -> dict[str, tuple[int, str]]:
@@ -57,6 +64,24 @@ def match_districts(texts, state_id: int) -> dict[str, int]:
         if hit:
             out[text] = hit["unique_id"]
     return out
+
+
+def one_state_districts(texts) -> tuple[int, dict[str, int]] | None:
+    """(state id, {text: unique_id}) when the names are mostly one state's
+    districts, as on a site run by one state; None otherwise."""
+    names = list(dict.fromkeys(t for t in texts if t and not district_crosswalk.is_summary_row(str(t))))
+    if not names:
+        return None
+    votes: dict[int, dict[str, int]] = {}
+    for text in names:
+        for entry in district_crosswalk.find_district(str(text)):
+            votes.setdefault(entry["state_id"], {})[text] = entry["unique_id"]
+    if not votes:
+        return None
+    state_id, matches = max(votes.items(), key=lambda kv: len(kv[1]))
+    if len(matches) < ONE_STATE_MIN or len(matches) / len(names) < ONE_STATE_SHARE:
+        return None
+    return state_id, matches
 
 
 def _state_name(state_id: int) -> str | None:
@@ -81,6 +106,29 @@ def _text_fields(records: list[dict]) -> list[str]:
     keys = dict.fromkeys(k for r in records for k in r)
     return [k for k in keys if any(isinstance(r.get(k), str) and r.get(k).strip()
                                    and parse_number(r.get(k)) is None for r in records)]
+
+
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def _without_copies(records: list[dict], figures: dict[str, list]) -> dict[str, list]:
+    """Figures minus copies and bookkeeping. Some dashboards (ViewZen) send each
+    number twice, under a readable name and under a code like '0bf463c9-…', plus
+    a search engine's `doc_count`: keep one field per identical column of values,
+    the readable name first, and drop `doc_count` when real figures remain."""
+    def rank(name: str):
+        return (bool(_UUID.fullmatch(name)), name.lower().endswith("doc_count"), len(name))
+
+    kept: dict[tuple, str] = {}
+    for name in sorted(figures, key=rank):
+        column = tuple(parse_number(r.get(name)) for r in records)
+        if column not in kept:
+            kept[column] = name
+    names = set(kept.values())
+    real = [n for n in names if not n.lower().endswith("doc_count")]
+    if real:
+        names = set(real)
+    return {n: v for n, v in figures.items() if n in names}
 
 
 def looks_like_codes(rows: list[dict], indicators: dict[str, str]) -> bool:
@@ -123,6 +171,16 @@ def read_rows(payload, path: str, *, state_id: int | None,
         for cand in candidates:
             if best is None or cand[0] > best[0]:
                 best = cand
+    if (best is None or best[0] < THRESHOLD) and state_id is None and force is None:
+        # Not a state list: maybe one state's own districts (a state's dashboard).
+        for name in _text_fields(records):
+            texts = [str(r.get(name)).strip() for r in records if str(r.get(name) or "").strip()]
+            found = one_state_districts(texts)
+            if found is not None:
+                state_id = found[0]
+                best = (1.0, name, "district", found[1])
+                out.state_id = state_id
+                break
     if best is None or best[0] < (THRESHOLD if force is None else 1e-9):
         return out
     _, place, level, matches = best
@@ -139,7 +197,7 @@ def read_rows(payload, path: str, *, state_id: int | None,
         nums = [parse_number(v) for v in filled]
         if sum(n is not None for n in nums) / len(filled) >= THRESHOLD:
             figures[name] = [n for n in nums if n is not None]
-    out.indicators = {name: kind_of(name, vals) for name, vals in figures.items()}
+    out.indicators = {name: kind_of(name, vals) for name, vals in _without_copies(records, figures).items()}
 
     for r in records:
         text = str(r.get(place) or "").strip()

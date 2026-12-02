@@ -340,3 +340,12 @@ def test_ask_user_with_a_single_field_object_is_accepted(db):
                                                               '{"fields": {}}')])])
     reply = handle_message(db, SCOPE, "two years ago?", client=fake)
     assert reply.needs_input == [field]
+
+
+def test_fallback_leaves_out_column_lists_when_there_is_a_result():
+    from app.modules.agent import answers
+    listing = {"summary": "27 data column(s)", "by_source": {"web": 27}, "columns": [{"column": "web_x", "name": "X"}]}
+    result = {"summary": "sum of X", "groups": [{"name": "Ribhoi", "value": 5}]}
+    text = answers.tables([listing, result])
+    assert "Ribhoi" in text and "web_x" not in text
+    assert "web_x" in answers.tables([listing])   # a listing alone is still shown

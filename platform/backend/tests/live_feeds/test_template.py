@@ -107,3 +107,29 @@ def test_state_key_from_body_and_query():
 def test_template_never_contains_token_value():
     t = learn(_locator(NHA + "trend", body("ACGS")), _nha_calls())
     assert JWT not in t.model_dump_json()
+
+
+def test_safe_headers_keeps_a_sites_fixed_x_headers():
+    # meghealth.in's data server answers 404 without both of these.
+    got = safe_headers({"X-Product": "ANALYTICS", "X-Tenant-Identifier": "6414470d7cab57efe873f01b",
+                        "X-Time-Offset": "-330", "Accept": "application/json"})
+    assert got == {"x-product": "ANALYTICS", "x-tenant-identifier": "6414470d7cab57efe873f01b",
+                   "x-time-offset": "-330", "accept": "application/json"}
+
+
+def test_safe_headers_drops_x_headers_that_may_be_secret_or_per_request():
+    sent = {"X-Api-Key": "k", "X-Auth-Token": "t", "X-CSRF-Token": "c", "X-XSRF-TOKEN": "c",
+            "X-Session-Id": "s", "X-Request-Id": "r", "X-Correlation-Id": "c", "X-Trace-Id": "t",
+            "X-Signature": "s", "X-Timestamp": "1", "X-Nonce": "n", "X-Client-Secret": "s",
+            "X-Amz-Date": "d", "X-Forwarded-For": "1.2.3.4",
+            "X-App": f"Bearer {JWT}", "X-Blob": "a" * 65, "X-Jwt-Ish": JWT[:40]}
+    assert safe_headers(sent) == {}
+
+
+def test_fixed_x_headers_reach_the_template():
+    locator = {"source": "feed", "feed_url": ABDM, "path": "$.list", "pages": 1,
+               "request": {"method": "POST", "body": "{}",
+                           "headers": safe_headers({"content-type": "application/json",
+                                                    "x-product": "ANALYTICS"})}}
+    t = learn(locator, [])
+    assert t.headers == {"content-type": "application/json", "x-product": "ANALYTICS"}

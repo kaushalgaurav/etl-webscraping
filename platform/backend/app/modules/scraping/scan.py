@@ -31,7 +31,8 @@ from app.models.common import utcnow
 from app.modules.live_feeds import discover as live_discover
 from app.modules.live_feeds import labels as page_labels
 from app.modules.live_feeds import naming as live_naming
-from app.modules.scraping import blocked, discover_browser, discover_http, feeds, files, scoring, store
+from app.modules.scraping import (blocked, discover_browser, discover_http, feeds, files, scoring, store,
+                                  powerbi, tableau)
 from app.modules.scraping.fetcher import Fetched, Fetcher
 from app.modules.scraping.items import TableItem, TextItem
 from app.modules.scraping.safety import ScrapeBlocked
@@ -52,7 +53,12 @@ def _got_through(rendered: "discover_browser.Rendered") -> bool:
     if blocked.detect(seen, rendered.html, expected_file=True) == "bot_protection":
         return False
     page = discover_http.parse_page(rendered.html, rendered.final_url)
-    return bool(page.tables or rendered.feeds or rendered.downloads)
+    return bool(page.tables or rendered.feeds or rendered.downloads or rendered.dashboards)
+
+
+def _fingerprint(df: pd.DataFrame) -> str:
+    """Same headings and cells = same table, wherever on the page it was seen."""
+    return df.to_csv(index=False)
 
 
 def _preview(df: pd.DataFrame) -> list[list]:
@@ -227,6 +233,7 @@ class _Run:
         self.say(f"Found {len(parsed.tables)} table(s) and {len(parsed.file_links)} file link(s)")
         if rendered is not None:
             self.add_feeds(rendered.feeds, rendered.calls, html=rendered.html)
+            self.add_dashboards(rendered.dashboards)
             self.add_downloads(rendered.downloads)
 
         if self.scan.options.get("include_files", True):
@@ -268,13 +275,52 @@ class _Run:
     @staticmethod
     def read_rendered(plain: discover_http.PageScan,
                       rendered: "discover_browser.Rendered") -> discover_http.PageScan:
-        """The rendered page replaces the plain one; file links from both are kept."""
+        """The rendered page replaces the plain one; file links from both are kept.
+        Tables a tab showed (and the page as it opened did not) are added, their
+        locator naming the tab so a re-scan, which clicks the same tabs, finds them."""
         page = discover_http.parse_page(rendered.html, rendered.final_url)
         tables = [dataclasses.replace(t, kind="rendered_table") if t.kind == "html_table" else t
                   for t in page.tables]
         links = list(dict.fromkeys(plain.file_links + page.file_links))
+        seen = {_fingerprint(t.df) for t in tables}
+        for view in rendered.tabs:
+            shown = discover_http.parse_page(view.html, rendered.final_url)
+            links = list(dict.fromkeys(links + shown.file_links))
+            for t in shown.tables:
+                if t.kind != "html_table" or _fingerprint(t.df) in seen:
+                    continue
+                seen.add(_fingerprint(t.df))
+                tables.append(dataclasses.replace(
+                    t, kind="rendered_table", title=f"{view.label} tab · {t.title}",
+                    locator={"source": "page", "tab": view.label, **t.locator}))
         return dataclasses.replace(page, tables=tables, file_links=links,
                                    text=page.text or plain.text, js_shell=False)
+
+    def add_dashboards(self, replies: list) -> None:
+        """Embedded Tableau / Power BI dashboards: each chart becomes a table. A
+        chart sent again in a later reply is kept once, as first read; the bytes
+        count against the scan's total like a feed's."""
+        budget = settings.scrape_total_mb * MB
+        kept = []
+        for reply in replies:
+            if self.bytes_used + len(reply.body) > budget:
+                self.block("too_large", reply.url, n=settings.scrape_total_mb)
+                continue
+            self.bytes_used += len(reply.body)
+            kept.append(reply)
+        found = [t for r in kept if tableau.is_data_reply(r.url) for t in tableau.tables(r.url, r.body)]
+        if found:
+            self.say("Reading an embedded Tableau dashboard")
+        bi = [(r.url, r.request_body, r.body) for r in kept if powerbi.is_data_reply(r.url)]
+        if bi:
+            self.say("Reading an embedded Power BI report")
+            found += powerbi.read(bi)
+        seen: set[tuple] = set()
+        for table in found:
+            key = tuple(sorted(table.locator.items()))
+            if key not in seen:
+                seen.add(key)
+                self.stage_table(table, None)
 
     def add_feeds(self, found: list, calls: list | None = None, html: str = "") -> None:
         """Feeds count against the scan's byte total like files, and are read
@@ -312,7 +358,10 @@ class _Run:
     def _live(self, table, payload, calls: list, numbers: list) -> dict | None:
         """What this feed table is as a live source; never fails the Search."""
         try:
-            return live_discover.describe(table.locator, payload, calls, self.fetcher, numbers)
+            live = live_discover.describe(table.locator, payload, calls, self.fetcher, numbers)
+            if live is not None and (table.locator or {}).get("tab"):
+                live["tab"] = table.locator["tab"]  # a fallback name: the tab it was found under
+            return live
         except Exception:  # noqa: BLE001
             log.debug("Live feed detection failed", exc_info=True)
             return None
@@ -338,9 +387,15 @@ class _Run:
             picked = dict(guesses.get(i) or {})
             table_name = picked.pop("", None)
             live["labels"] = {**picked, **(live.get("labels") or {})}  # the page check wins
+            live_naming.keep_sensible_figure_names(live)
             first = next((live["labels"][f]["name"] for f in live.get("indicators") or {}
                           if f in live["labels"]), None)
             name = (table_name or {}).get("name") or first
+            tab = live.get("tab")
+            if not live_naming.sensible_name(name, live):
+                name = tab or None
+            elif tab and tab.lower() not in name.lower():
+                name = f"{tab} · {name}"  # the tab gives the context a chart title lacks
             if name:
                 base, n = name, 2
                 while name.lower() in used:
