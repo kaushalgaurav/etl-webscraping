@@ -346,3 +346,12 @@ def map_geojson(name: str) -> dict:
 def map_etag(name: str) -> str:
     stamp = f"{name}:{geo.SHAPES.stat().st_mtime_ns}"
     return hashlib.sha1(stamp.encode()).hexdigest()[:16]
+
+
+def start_prepare(db: Session, survey_id: int) -> dict:
+    """Queue a dashboard_prepare run (202). Raises SummaryError when nothing is merged."""
+    from app.modules.dashboard.prepare import JOB_TYPE
+    from app.modules.jobs import service as jobs
+    get_context(db, survey_id)
+    job = jobs.enqueue(db, JOB_TYPE, payload={"survey_id": survey_id})
+    return {"job_id": job.id}

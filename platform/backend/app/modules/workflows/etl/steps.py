@@ -150,6 +150,8 @@ def merge(ctx: RunContext) -> StepResult:
     except merge_run.MergeRequestError as exc:
         ctx.db.rollback()
         return StepResult("failed", error=str(exc))
+    from app.modules.dashboard.prepare import enqueue_after_merge
+    enqueue_after_merge(ctx.db, survey_id)
     if dataset is None:  # state-level sources only: dashboard_state was written
         return StepResult("succeeded", result={"dataset_id": None, "rows": 0,
                                                "state_rows": summary.get("state_rows", 0)},

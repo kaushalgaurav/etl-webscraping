@@ -104,6 +104,8 @@ def _run(job_id: str, payload: dict | None = None) -> None:
                 _run_scrape_import_job(db, job, payload or {})
             elif job.job_type == "state_reports":
                 _run_state_reports_job(db, job, payload or {})
+            elif job.job_type == "dashboard_prepare":
+                _run_dashboard_prepare_job(db, job, payload or {})
             else:
                 raise ValueError(f"Unknown job type '{job.job_type}'")
         except Exception as exc:
@@ -334,12 +336,30 @@ def _run_merge_job(db: Session, job: Job, payload: dict) -> None:
         _update(db, job, status="succeeded",
                 progress=f"Done: {summary.get('state_rows', 0)} state row(s); no district merge",
                 result={"request": payload, **summary}, finished_at=_now())
-        return
-    _update(
-        db, job, status="succeeded", dataset_id=dataset.id,
-        progress=f"Done: {dataset.row_count:,} rows x {dataset.column_count} columns",
-        result={"request": payload, **summary}, finished_at=_now(),
-    )
+    else:
+        _update(
+            db, job, status="succeeded", dataset_id=dataset.id,
+            progress=f"Done: {dataset.row_count:,} rows x {dataset.column_count} columns",
+            result={"request": payload, **summary}, finished_at=_now(),
+        )
+    _prepare_dashboard(db, payload.get("survey_id"))
+
+
+def _prepare_dashboard(db: Session, survey_id) -> None:
+    """Queue the dynamic dashboard's preparation after a merge; never fails the merge."""
+    from app.modules.dashboard.prepare import enqueue_after_merge
+    enqueue_after_merge(db, survey_id)
+
+
+def _run_dashboard_prepare_job(db: Session, job: Job, payload: dict) -> None:
+    """AI meaning suggestions for a survey's dashboard figures (never numbers)."""
+    from app.modules.dashboard.prepare import run
+
+    survey_id = payload.get("survey_id")
+    _update(db, job, progress="Classifying figures")
+    summary = run(db, int(survey_id), job_id=job.id)
+    _update(db, job, status="succeeded", result={"request": payload, **summary},
+            progress=f"Done: {summary['pending']} figure(s) still neutral", finished_at=_now())
 
 
 def _run_merge_clean_job(db: Session, job: Job, payload: dict) -> None:

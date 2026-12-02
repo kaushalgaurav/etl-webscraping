@@ -110,7 +110,10 @@ def resolve(figures: list[Figure], stored: dict[str, dict], web_tables: dict[str
 
 
 def _stored(db: Session, survey_id: int) -> dict[str, dict]:
-    rows = db.query(DashFigureMeta).filter(DashFigureMeta.survey_id == survey_id).all()
+    return _stored_from(db.query(DashFigureMeta).filter(DashFigureMeta.survey_id == survey_id).all())
+
+
+def _stored_from(rows) -> dict[str, dict]:
     names = ("label", "direction", "theme", "kind")
     return {r.figure_key: {**{n: getattr(r, n) for n in names},
                            **{f"{n}_how": getattr(r, f"{n}_how") for n in names},

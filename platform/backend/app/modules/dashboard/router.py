@@ -9,6 +9,7 @@ GET  /dashboards/{survey_id}/figures   every figure with its meaning and where i
 GET  /dashboards/{survey_id}/export.csv  the Explore data table (UTF-8 with BOM)
 GET  /dashboards/{survey_id}/config    the survey's dashboard settings and version
 PATCH /dashboards/{survey_id}/config   change settings (409 when based on an old version)
+POST /dashboards/{survey_id}/prepare   re-run preparation (202 + job id; poll GET /jobs/{id})
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -120,3 +121,11 @@ def patch_config(survey_id: int, body: ConfigPatch, db: Session = Depends(get_db
         return _call(service.patch_config, db, survey_id, body.model_dump(exclude_unset=True))
     except cfg.ConfigConflict as exc:
         return JSONResponse(status_code=409, content={"detail": str(exc), "version": exc.version})
+
+
+@router.post("/{survey_id}/prepare", status_code=202, summary="Re-run the dashboard's preparation")
+def post_prepare(survey_id: int, db: Session = Depends(get_db)):
+    """Runs by itself after every merge. Asks the assistant what the figures the
+    dictionary doesn't know mean (direction, theme, label, kind); it never sees
+    values. Poll `GET /jobs/{job_id}`."""
+    return _call(service.start_prepare, db, survey_id)
