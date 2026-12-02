@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.constants import district_crosswalk
 from app.models import DashPrepareRun, Dataset
+from app.modules.dashboard import config as cfg
 from app.modules.dashboard import filters as filter_options
 from app.modules.dashboard import findings as fd
 from app.modules.dashboard import meaning, rules, trust
@@ -36,11 +37,33 @@ class PanelError(ValueError):
     """An unknown panel key or chart type (422)."""
 
 
-# --- configuration (Task 9 replaces this with dash_config) -------------------------
+# --- configuration ---------------------------------------------------------------
 
-def load_config(db: Session, survey_id: int) -> dict:
-    return {"version": 0, "panels": {}, "dismissed": [], "cards": None, "headline": None,
-            "hidden_figures": []}
+def load_config(db: Session, survey_id: int, figures: list[figs.Figure]) -> dict:
+    """The survey's dashboard config in figure ids (dash_config stores stable keys)."""
+    _, to_id = cfg.key_maps(db, survey_id, figures)
+    return cfg.for_view(cfg.load(db, survey_id), to_id)
+
+
+def arrange(panels: list[dict], config: dict) -> list[dict]:
+    """Hidden panels dropped, pinned panels first (order otherwise kept)."""
+    settings = config.get("panels") or {}
+    shown = [p for p in panels if not (settings.get(p["key"]) or {}).get("hidden")]
+    return sorted(shown, key=lambda p: not (settings.get(p["key"]) or {}).get("pinned"))
+
+
+def get_config(db: Session, survey_id: int) -> dict:
+    ctx = get_context(db, survey_id)
+    return cfg.public(db, survey_id, ctx.figures)
+
+
+def patch_config(db: Session, survey_id: int, patch: dict) -> dict:
+    """Raises cfg.ConfigConflict (409) or cfg.ConfigError (422)."""
+    ctx = get_context(db, survey_id)
+    body = {k: v for k, v in patch.items() if k not in ("based_on_version", "updated_by")}
+    cfg.save(db, survey_id, body, int(patch.get("based_on_version") or 0), patch.get("updated_by"),
+             ctx.figures)
+    return cfg.public(db, survey_id, ctx.figures)
 
 
 def chart_overrides(config: dict) -> dict[str, str]:
@@ -131,7 +154,7 @@ class _State:
     def __init__(self, db: Session, survey_id: int, flt: Filters):
         self.db, self.survey_id = db, survey_id
         self.ctx = get_context(db, survey_id)
-        self.config = load_config(db, survey_id)
+        self.config = load_config(db, survey_id, self.ctx.figures)
         self.figures = _visible(self.ctx, self.config)
         self.meanings = meaning.load(db, survey_id, self.ctx.figures)
         self.scope = resolve(self.ctx, flt)
@@ -200,11 +223,11 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
         out["cards"] = build_cards(ctx, scope, card_figs, st.meanings, sv,
                                    {c: by_fid[c].flags for c in st.cards if c in by_fid}, sparks)
     if "act" in wanted:
-        out["sections"]["act"] = [p.public() for p in fd.act_panels(cands, scope)]
+        out["sections"]["act"] = arrange([p.public() for p in fd.act_panels(cands, scope)], st.config)
     if "explore" in wanted:
         others = [rules.Other(c.figure, c.meaning, c.places, rules.scope_value(sv, scope, c.fid), c.place_flags)
                   for c in cands if c.fid != st.indicator]
-        out["sections"]["explore"] = [p.public() for p in st.explore(others=others)]
+        out["sections"]["explore"] = arrange([p.public() for p in st.explore(others=others)], st.config)
     if "notes" in wanted:
         out["notes"] = _notes(st, cands)
     maps = sorted({m for sec in out["sections"].values() for p in sec for m in p.get("maps", [])})

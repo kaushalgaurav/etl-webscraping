@@ -7,14 +7,17 @@ POST /dashboards/{survey_id}/view      the whole dashboard for one set of filter
 POST /dashboards/{survey_id}/panel     one panel (lazy load, or another chart type)
 GET  /dashboards/{survey_id}/figures   every figure with its meaning and where it came from
 GET  /dashboards/{survey_id}/export.csv  the Explore data table (UTF-8 with BOM)
+GET  /dashboards/{survey_id}/config    the survey's dashboard settings and version
+PATCH /dashboards/{survey_id}/config   change settings (409 when based on an old version)
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.modules.dashboard import config as cfg
 from app.modules.dashboard import service
-from app.modules.dashboard.schemas import FilterOptions, PanelRequest, ViewRequest
+from app.modules.dashboard.schemas import ConfigPatch, FilterOptions, PanelRequest, ViewRequest
 from app.modules.dashboard.scope import FilterError, Filters
 from app.modules.dashboard_report.summary import SummaryError
 from app.modules.kpi.explorer import ExplorerError
@@ -37,7 +40,7 @@ def _call(fn, *args):
         return fn(*args)
     except SummaryError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (FilterError, ExplorerError, service.PanelError) as exc:
+    except (FilterError, ExplorerError, service.PanelError, cfg.ConfigError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -98,3 +101,22 @@ def get_export(survey_id: int, flt: Filters = Depends(query_filters), db: Sessio
     data = _call(service.export_csv, db, survey_id, flt)
     return Response(content=data, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="dashboard_{survey_id}.csv"'})
+
+
+@router.get("/{survey_id}/config", summary="The survey's dashboard settings")
+def get_config(survey_id: int, db: Session = Depends(get_db)):
+    """One dashboard per survey: hidden figures, headline, cards, panel settings
+    (hidden / pinned / chart) and dismissed findings, in figure ids, with `version`."""
+    return _call(service.get_config, db, survey_id)
+
+
+@router.patch("/{survey_id}/config", summary="Change the survey's dashboard settings")
+def patch_config(survey_id: int, body: ConfigPatch, db: Session = Depends(get_db)):
+    """Send `based_on_version` (from GET) and only what changes. A figure's `label`,
+    `direction` (up / down / neutral), `theme` or `kind` becomes a person's correction
+    and beats the dictionary and the assistant; an empty value clears it. At most 8
+    cards. 409 with the current `version` when someone saved in between: reload."""
+    try:
+        return _call(service.patch_config, db, survey_id, body.model_dump(exclude_unset=True))
+    except cfg.ConfigConflict as exc:
+        return JSONResponse(status_code=409, content={"detail": str(exc), "version": exc.version})

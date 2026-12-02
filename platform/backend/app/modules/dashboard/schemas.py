@@ -49,3 +49,14 @@ class PanelRequest(BaseModel):
     key: str
     filters: dict = {}
     chart: str | None = None
+
+
+class ConfigPatch(BaseModel):
+    """Only the parts sent change. Figure ids as in /figures."""
+    based_on_version: int
+    updated_by: str | None = None
+    figures: dict[str, dict] | None = None     # {id: {label, direction, theme, kind, hidden}}
+    panels: dict[str, dict] | None = None      # {key: {hidden, pinned, chart}}
+    findings: dict[str, dict] | None = None    # {"<type>:<figure ids>": {dismissed}}
+    headline: str | None = None
+    cards: list[str] | None = None
