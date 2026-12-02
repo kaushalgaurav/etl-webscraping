@@ -1,5 +1,6 @@
 from app.models.agent import (AgentAction, AgentConversation, AgentDocument, AgentMessage,
                               LlmCall)
+from app.models.dashboard import DashConfig, DashFigureMeta, DashPrepareRun
 from app.models.common import dataset_table_name, new_id, utcnow
 from app.models.dataset import Dataset, Profile
 from app.models.job import Job
@@ -15,6 +16,9 @@ __all__ = [
     "AgentDocument",
     "AgentMessage",
     "LlmCall",
+    "DashConfig",
+    "DashFigureMeta",
+    "DashPrepareRun",
     "Dataset",
     "Profile",
     "Job",

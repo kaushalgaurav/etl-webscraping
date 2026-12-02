@@ -20,7 +20,7 @@ then hand-written before seeded. No match = unclassified, never guessed.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 # Words that make a figure "lower is better", and words that make it a rate.
@@ -44,6 +44,12 @@ class Concept:
     direction: str     # up | down | neutral
     period_type: str   # running_total | current | rate
     words: tuple[str, ...]
+    # Used by the dynamic dashboard (all optional):
+    theme: str | None = None            # e.g. "Maternal Health"
+    base: str | None = None             # figure id of the count this rate is a share of
+    reported_only: bool = False         # low values may be under-reporting, not good news
+    reference: dict | None = None       # a fixed target, e.g. {"value": 90, "label": "..."}
+    steps: tuple[str, ...] = ()         # figure ids of a funnel that starts here
 
 
 @dataclass(frozen=True)
@@ -59,6 +65,37 @@ class Formula:
 
 def _c(id, name, kind, direction, period_type, *words) -> Concept:
     return Concept(id, name, kind, direction, period_type, tuple(words))
+
+
+# Dashboard fields for concepts, by concept id (applied in concepts()).
+_TOTAL_DELIVERIES, _ANC_REGISTERED = "KPI-26", "anc_reg_hmis"
+EXTRA: dict[str, dict] = {
+    "kpi:KPI-10": {"base": _TOTAL_DELIVERIES}, "kpi:KPI-11": {"base": _TOTAL_DELIVERIES},
+    "kpi:KPI-12": {"base": _ANC_REGISTERED}, "kpi:KPI-13": {"base": _ANC_REGISTERED},
+    "hmis:pct_inst_del": {"base": "total_del_hmis"}, "hmis:pct_safe_del": {"base": "total_del_hmis"},
+    "hmis:pct_anc_4plus": {"base": _ANC_REGISTERED}, "hmis:pct_anc_1st_tri": {"base": _ANC_REGISTERED},
+    **{f"kpi:{k}": {"reported_only": True} for k in ("KPI-21", "KPI-22", "KPI-27", "KPI-28")},
+    "hmis:infant_deaths": {"reported_only": True}, "hmis:maternal_deaths": {"reported_only": True},
+    "maternal_deaths": {"reported_only": True}, "infant_deaths": {"reported_only": True},
+    "neonatal_deaths": {"reported_only": True}, "still_births": {"reported_only": True},
+    "hmis:anc_reg": {"steps": ("anc_reg_hmis", "anc_4plus_hmis", _TOTAL_DELIVERIES)},
+}
+# Themes of the hand-written concepts, by their section.
+_THEMES = {
+    "Maternal Health": ("deliveries_", "live_births", "still_births", "maternal_deaths", "anc_",
+                        "avg_anc", "high_risk", "anaemic", "teen_", "age_over", "multigravida",
+                        "tt_doses", "ifa_", "mothers_counselled", "active_mothers"),
+    "Mortality": ("infant_deaths", "neonatal_deaths"),
+    "Child Health": ("full_immunisation", "children_screened"),
+    "Disease Control": ("tb_",),
+    "Health Services": ("opd_", "ipd_", "hospital_", "claims", "cards_", "hospitals_", "abha_",
+                        "facilities_", "professionals_", "meetings_", "vacancies"),
+}
+
+
+def _hand_theme(concept_id: str) -> str | None:
+    hits = [(len(p), t) for t, prefixes in _THEMES.items() for p in prefixes if concept_id.startswith(p)]
+    return max(hits)[1] if hits else None
 
 
 RT, CUR, RATE = "running_total", "current", "rate"
@@ -163,6 +200,8 @@ def _seed_kind(text: str) -> str:
 def _seeds() -> list[Concept]:
     from app.constants import dashboard_kpis, hmis_indicators
     out = []
+    kpi_theme = {kpi[c]: kpi["domain"] for kpi in dashboard_kpis.KPIS
+                 for c in ("column", "numerator") if kpi.get(c)}
     for meta in hmis_indicators.indicator_map().values():
         variable, label = meta.get("variable"), meta.get("indicator")
         if not variable or not label:
@@ -170,20 +209,27 @@ def _seeds() -> list[Concept]:
         kind = _seed_kind(label)
         direction = "down" if DOWN_WORDS.search(label) else "up" if kind == "rate" else "neutral"
         out.append(Concept(f"hmis:{variable}", label, kind, direction,
-                           RATE if kind == "rate" else RT, (label,)))
+                           RATE if kind == "rate" else RT, (label,),
+                           theme=kpi_theme.get(f"{variable}_hmis")))
     for kpi in dashboard_kpis.KPIS:
         kind = "count" if kpi.get("aggregation") == "sum" else "rate"
         direction = ("down" if kpi["id"] in KPI_LOWER_IS_BETTER else
                      "neutral" if kpi["id"] in KPI_NEUTRAL or kind == "count" else "up")
         out.append(Concept(f"kpi:{kpi['id']}", kpi["name"], kind, direction,
-                           RATE if kind == "rate" else RT, (kpi["name"],)))
+                           RATE if kind == "rate" else RT, (kpi["name"],), theme=kpi["domain"]))
     return out
 
 
 @lru_cache(maxsize=1)
 def concepts() -> list[Concept]:
     """Hand-written concepts first, then the seeds from the official lists."""
-    return HAND_WRITTEN + _seeds()
+    out = [replace(c, theme=c.theme or _hand_theme(c.id)) for c in HAND_WRITTEN] + _seeds()
+    return [replace(c, **EXTRA[c.id]) if c.id in EXTRA else c for c in out]
+
+
+@lru_cache(maxsize=1)
+def by_id() -> dict[str, Concept]:
+    return {c.id: c for c in concepts()}
 
 
 # Words that don't change what a plain name ("=" phrase) means: "Total deliveries", "No. of deliveries".

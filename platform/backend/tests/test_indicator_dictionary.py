@@ -40,3 +40,15 @@ def test_formulas_name_known_concepts():
     for f in d.FORMULAS:
         assert f.numerator in known and f.denominator in known
     assert d.formula("maternal_deaths_per_1000_deliveries").scale == 1000
+
+
+def test_new_optional_fields_default_empty_and_seeded():
+    plain = d.match("Maternal deaths")
+    assert plain.base is None and plain.reference is None
+    kpi = {c.id: c for c in d.concepts()}
+    assert kpi["kpi:KPI-10"].theme == "Maternal Health" and kpi["kpi:KPI-10"].base == "KPI-26"
+    assert kpi["kpi:KPI-12"].base == "anc_reg_hmis"
+    assert all(kpi[f"kpi:{k}"].reported_only for k in ("KPI-21", "KPI-22", "KPI-27", "KPI-28"))
+    assert kpi["hmis:infant_deaths"].reported_only
+    assert kpi["hmis:anc_reg"].steps == ("anc_reg_hmis", "anc_4plus_hmis", "KPI-26")
+    assert kpi["deliveries_total"].steps == ()
