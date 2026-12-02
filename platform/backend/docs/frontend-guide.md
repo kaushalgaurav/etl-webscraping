@@ -464,6 +464,34 @@ runs no longer write messages. To tell people how the last refresh went, read th
 
 ---
 
+## 5a. Dynamic dashboard (Public Sector Dashboard)
+
+The dashboard is now built by the backend, one per survey, from whatever data it has.
+The full frontend guide (page frame, theme, generic chart box, Configure screen) is
+§15 of `docs/superpowers/specs/2026-12-02-dynamic-dashboard-design.html`.
+
+| Call | Use |
+|---|---|
+| `GET /dashboards/{survey_id}/filters?period=&state=&district=&level=&theme=&indicator=` | Filter bar options with counts, and `defaults`. Keep filters in the page's query string. |
+| `POST /dashboards/{survey_id}/view` `{"filters": {...}, "sections": [...]}` | The whole page: `findings`, `cards`, `sections.act`, `sections.explore`, `notes`, `meta`. |
+| `POST /dashboards/{survey_id}/panel` `{"key", "filters", "chart"}` | One panel again, e.g. `explore.ranking` as `dot_plot` (from `alternatives`). |
+| `GET /dashboards/maps/{name}.geojson` | Outlines named in `meta.maps`; `echarts.registerMap(name, json)` once. |
+| `GET /dashboards/{survey_id}/figures`, `GET|PATCH /dashboards/{survey_id}/config` | Configure screen. PATCH sends `based_on_version`; 409 = reload. |
+| `POST /dashboards/{survey_id}/prepare` | Re-run preparation (202, poll `GET /jobs/{id}`); it also runs by itself after each merge. |
+| `GET /dashboards/{survey_id}/export.csv` | The Explore table for the current filters. |
+
+**Drawing:** every panel's `option` goes to `chart.setOption(option)` unchanged, in one
+generic box (ECharts 5.6.0 from cdnjs). Do not build chart-specific code. The theme
+(text, axis, tooltip colours, fonts) is yours; mark colours come in the option. On click,
+if `params.data.filter` exists, merge it into the filters and call `/view` again. The
+`table` panel has `rows` instead of `option`. Show each panel's `title`, its `why` in small
+text, and `flags`. Cards carry `flags` too (e.g. "Includes 3 values above 100%").
+
+**Errors:** 404 = nothing merged ("Merge it first"); 422 = unknown period, place, figure,
+panel or chart (the text says which); 409 = settings saved by someone else meanwhile.
+
+---
+
 ## 6. Nima (assistant chat)
 
 The assistant is called **Nima**: use that name in the panel title, the chat bubbles and
