@@ -30,10 +30,11 @@ def ranked_bars(items: list[dict], unit: str, reference: tuple[str, float] | Non
     for it in items:
         colour = HIGHLIGHT if it["name"] == highlight else ACCENT_LIGHT if it.get("flagged") else ACCENT
         data.append(_item(it, colour, [0, 4, 4, 0]))
-    series = {"type": "bar", "barWidth": "62%", "dimensions": ["value", "name", "tip"],
+    for it, d in zip(items, data):        # the label shows the formatted value ("82.8%")
+        d["value"].append(it.get("text") or f"{it['value']}{'%' if unit == '%' else ''}")
+    series = {"type": "bar", "barWidth": "62%", "dimensions": ["value", "name", "tip", "text"],
               "encode": {"x": 0, "y": 1, "tooltip": 2}, "data": data,
-              "label": {"show": len(items) <= 20, "position": "right",
-                        "formatter": "{@value}" + ("%" if unit == "%" else "")}}
+              "label": {"show": len(items) <= 20, "position": "right", "formatter": "{@text}"}}
     if (line := _reference_line(reference)):
         series["markLine"] = line
     return {"grid": {"left": 150, "right": 56, "top": 28, "bottom": 24, "containLabel": False},

@@ -16,17 +16,15 @@ import logging
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.llm import client as llm
 from app.llm.jsonreply import json_reply
-from app.models import DashFigureMeta, DashPrepareRun, Dataset, WebTable
+from app.models import DashFigureMeta, DashPrepareRun, WebTable
 from app.modules.dashboard import context, meaning
 from app.modules.dashboard_report import service as report_service
 from app.modules.dashboard_report.figures import Figure
-from app.modules.merging.schema import LAYERS
 
 log = logging.getLogger(__name__)
 
@@ -144,6 +142,11 @@ def run(db: Session, survey_id: int, job_id: str | None = None) -> dict:
             continue      # asked before about this same figure
         ask.append(by_id[fid])
     guesses, calls = suggest(ask, headings, tables)
+    # The model can take a while: re-read what is stored now, so a person's correction
+    # saved meanwhile is seen (and never overwritten) and its row is not added twice.
+    db.expire_all()
+    rows = _stored_rows(db, survey_id)
+    meanings = meaning.resolve(ctx.figures, meaning._stored_from(rows.values()), meaning.web_fields(db, survey_id))
     written = 0
     if guesses is not None:
         for g in guesses.figures:
@@ -176,8 +179,7 @@ def run(db: Session, survey_id: int, job_id: str | None = None) -> dict:
                 rows[m.key] = row
             rows[m.key].fingerprint = fingerprint(f, tables.get(f.id))
     after = meaning.resolve(ctx.figures, meaning._stored_from(rows.values()), meaning.web_fields(db, survey_id))
-    merged = (db.query(func.max(Dataset.id))
-              .filter(Dataset.survey_id == survey_id, Dataset.table_name.in_(LAYERS)).scalar())
+    merged = context.latest_merge(db, survey_id)
     summary = {"figures": len(ctx.figures),
                "from_dictionary": sum(1 for m in after.values() if m.how.get("direction") == "dictionary"),
                "from_assistant": sum(1 for m in after.values() if m.how.get("direction") == "assistant"),
@@ -190,10 +192,19 @@ def run(db: Session, survey_id: int, job_id: str | None = None) -> dict:
 
 
 def enqueue_after_merge(db: Session, survey_id: int | None) -> None:
-    """Queue a prepare run for the survey; never fails the caller. Skipped when one
-    is already queued (not yet running) for the same survey."""
+    """Right after a merge: record the merged Website columns (meaning.record_web_fields)
+    and queue a prepare run for the survey; never fails the caller. The run is skipped
+    when one is already queued (not yet running) for the same survey."""
     if not survey_id:
         return
+    try:
+        meaning.record_web_fields(db, survey_id, context.latest_merge(db, survey_id))
+    except (ProgrammingError, OperationalError) as exc:
+        db.rollback()
+        log.warning("dashboard column keys not recorded for survey %s: %s", survey_id, exc)
+    except Exception:  # noqa: BLE001 - a merge never fails because of this
+        db.rollback()
+        log.exception("dashboard column keys not recorded for survey %s", survey_id)
     try:
         from app.models import Job
         from app.modules.jobs import service as jobs

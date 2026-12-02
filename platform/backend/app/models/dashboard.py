@@ -5,6 +5,9 @@ dash_figure_meta   what a figure means for one survey (label, direction, theme,
                    person | assistant (dictionary values are never stored).
 dash_config        one dashboard config per survey (pins, hidden panels...).
 dash_prepare_runs  each `dashboard_prepare` job after a merge.
+dash_column_keys   per survey, the merged Website columns of its latest merge ->
+                   "<table external id>:<field>", recorded right after the merge so a
+                   table renamed before the next merge keeps its settings.
 
 `partner_id` as in the workflow tables: required, defaults to Nimbli's row.
 """
@@ -23,7 +26,7 @@ class DashFigureMeta(WebTableBase, Base):
     partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
                                             default=default_partner_id)
     survey_id: Mapped[int] = mapped_column(Integer, index=True)
-    figure_key: Mapped[str] = mapped_column(String(200))
+    figure_key: Mapped[str] = mapped_column(Text)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     label: Mapped[str | None] = mapped_column(String(255), nullable=True)
     label_how: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -54,9 +57,19 @@ class DashPrepareRun(WebTableBase, Base):
                                             default=default_partner_id)
     survey_id: Mapped[int] = mapped_column(Integer, index=True)
     job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    merged_dataset_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    merged_dataset_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status: Mapped[str] = mapped_column(String(16))
     profile: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     figures: Mapped[int] = mapped_column(Integer, default=0)
     ai_calls: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class DashColumnKeys(WebTableBase, Base):
+    __tablename__ = "dash_column_keys"
+
+    partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
+                                            default=default_partner_id)
+    survey_id: Mapped[int] = mapped_column(Integer, unique=True)
+    merged_dataset_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    keys: Mapped[dict] = mapped_column(JSON, default=dict)

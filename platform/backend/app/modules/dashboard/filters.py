@@ -48,13 +48,18 @@ def _period_options(ctx: Context) -> list[dict]:
     return out
 
 
-def _districts_with_values(ctx: Context) -> dict[str, set[str]]:
-    """state -> districts with any figure value."""
+def _filled(df: pd.DataFrame, s: fr.Slice, cols: list[str]) -> pd.DataFrame:
+    """Per row and column: has a value in the chosen period's rows."""
+    return pd.DataFrame({c: df[c].notna() & _rows_of(df, s, c) for c in cols}, index=df.index)
+
+
+def _districts_with_values(ctx: Context, s: fr.Slice) -> dict[str, set[str]]:
+    """state -> districts with any figure value in the chosen period."""
     if not has_district_level(ctx):
         return {}
     cols = _value_columns(ctx)
     df = ctx.df
-    has = df[cols].notna().any(axis=1) if cols else pd.Series(False, index=df.index)
+    has = _filled(df, s, cols).any(axis=1) if cols else pd.Series(False, index=df.index)
     rows = df.loc[has, [fr.STATE, fr.DISTRICT]].dropna().drop_duplicates()
     out: dict[str, set[str]] = {}
     for state, district in rows.itertuples(index=False):
@@ -73,25 +78,31 @@ def _state_level_states(ctx: Context) -> set[str]:
     return set(sd.loc[sd[cols].notna().any(axis=1), fr.STATE].dropna())
 
 
-def options(ctx: Context, filters: Filters, themes: dict[str, str]) -> dict:
-    """What a viewer can pick. `themes` maps figure id -> theme name (Task 3 fills it)."""
+def options(ctx: Context, filters: Filters, themes: dict[str, str],
+            figures: list[figs.Figure] | None = None, labels: dict[str, str] | None = None) -> dict:
+    """What a viewer can pick. `themes` maps figure id -> theme name; `figures` are the
+    ones the survey's config doesn't hide (default: all) and `labels` their names."""
     scope = resolve(ctx, filters)
-    by_state = _districts_with_values(ctx)
+    shown = ctx.figures if figures is None else figures
+    labels = labels or {}
+    by_state = _districts_with_values(ctx, scope.period)
     # A state with only state-level values (live feeds) is offered with 0 districts.
     names = set(by_state) | _state_level_states(ctx)
     states = [{"name": n, "count": len(by_state.get(n, ()))} for n in sorted(names)]
     districts = []
-    if scope.state:
+    if scope.state and has_district_level(ctx):
         rows = ctx.df[ctx.df[fr.STATE] == scope.state]
-        filled = rows[_value_columns(ctx)].notna().groupby(rows[fr.DISTRICT]).any()
+        cols = _value_columns(ctx)
+        filled = _filled(rows, scope.period, cols).groupby(rows[fr.DISTRICT]).any()
         for d in districts_of(ctx, scope.state):
-            count = sum(1 for f in ctx.figures if not f.state_only and d in filled.index
+            count = sum(1 for f in shown if not f.state_only and d in filled.index
                         and any(c in filled.columns and filled.at[d, c] for c in f.columns))
             if count:   # districts: how many figures have a value
                 districts.append({"name": d, "count": count})
-    levels = ["state"] + (["district"] if has_district_level(ctx) else [])
+    district_level = ["district"] if has_district_level(ctx) else []
+    levels = (district_level or ["state"]) if scope.state else ["state"] + district_level
     theme_counts: dict[str, int] = {}
-    for f in ctx.figures:
+    for f in shown:
         if f.id in themes:
             theme_counts[themes[f.id]] = theme_counts.get(themes[f.id], 0) + 1
     defaults = Filters(period=scope.period.key, state=scope.state, district=scope.district,
@@ -100,8 +111,9 @@ def options(ctx: Context, filters: Filters, themes: dict[str, str]) -> dict:
         "periods": _period_options(ctx),
         "states": states,
         "districts": districts,
-        "levels": levels if not scope.state else ["district"],
+        "levels": levels,
         "themes": [{"name": t, "count": n} for t, n in sorted(theme_counts.items())],
-        "indicators": [{"id": f.id, "label": f.label, "theme": themes.get(f.id)} for f in ctx.figures],
+        "indicators": [{"id": f.id, "label": labels.get(f.id, f.label), "theme": themes.get(f.id)}
+                       for f in shown],
         "defaults": defaults.to_dict(),
     }

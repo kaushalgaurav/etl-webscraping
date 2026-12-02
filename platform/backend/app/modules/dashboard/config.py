@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 DIRECTIONS = ("up", "down", "neutral")
 KINDS = ("count", "rate")
 FIGURE_FIELDS = ("label", "direction", "theme", "kind")
+MAX_LENGTH = {"label": 255, "theme": 120}     # dash_figure_meta column sizes
 
 
 class ConfigConflict(Exception):
@@ -121,6 +122,9 @@ def _check_figure_patch(fid: str, change: dict) -> None:
         raise ConfigError(f"Direction of {fid!r} must be up, down or neutral.")
     if "kind" in change and change["kind"] not in (*KINDS, None):
         raise ConfigError(f"Kind of {fid!r} must be count or rate.")
+    for name, most in MAX_LENGTH.items():
+        if isinstance(change.get(name), str) and len(change[name].strip()) > most:
+            raise ConfigError(f"The {name} of {fid!r} can be at most {most} characters.")
     unknown = set(change) - set(FIGURE_FIELDS) - {"hidden"}
     if unknown:
         raise ConfigError(f"Unknown setting(s) for {fid!r}: {', '.join(sorted(unknown))}.")
@@ -141,7 +145,7 @@ def _write_meta(db: Session, survey_id: int, key: str, change: dict) -> None:
                 setattr(row, name, None)
                 setattr(row, f"{name}_how", None)
         else:
-            setattr(row, name, str(value))
+            setattr(row, name, str(value).strip())
             setattr(row, f"{name}_how", "person")
 
 

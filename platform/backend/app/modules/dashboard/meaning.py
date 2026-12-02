@@ -19,7 +19,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.constants import indicator_dictionary as dictionary
-from app.models import DashFigureMeta, WebMaster, WebTable
+from app.models import DashColumnKeys, DashFigureMeta, WebMaster, WebTable
 from app.modules.dashboard_report.figures import Figure
 from app.modules.merging.web_join import merged_column
 
@@ -122,7 +122,36 @@ def _stored_from(rows) -> dict[str, dict]:
 
 def web_fields(db: Session, survey_id: int) -> dict[str, str]:
     """Merged column -> "<table external id>:<field>" for the survey's Website tables.
-    The field is the stored figure's key (feeds) or its indicator name (tables)."""
+    The field is the stored figure's key (feeds) or its indicator name (tables).
+
+    The columns recorded right after the latest merge win: dashboard_master keeps
+    a renamed table's (or feed figure's) old column until the next merge, and the
+    current names would no longer match it."""
+    return {**current_web_fields(db, survey_id), **recorded_web_fields(db, survey_id)}
+
+
+def recorded_web_fields(db: Session, survey_id: int) -> dict[str, str]:
+    try:
+        row = db.query(DashColumnKeys).filter(DashColumnKeys.survey_id == survey_id).first()
+    except (ProgrammingError, OperationalError):
+        db.rollback()
+        return {}
+    return dict(row.keys or {}) if row else {}
+
+
+def record_web_fields(db: Session, survey_id: int, merged_dataset_id: str | None) -> None:
+    """Remember the merged Website columns as they are right after a merge."""
+    row = db.query(DashColumnKeys).filter(DashColumnKeys.survey_id == survey_id).first()
+    if row is None:
+        row = DashColumnKeys(survey_id=survey_id)
+        db.add(row)
+    row.keys = current_web_fields(db, survey_id)
+    row.merged_dataset_id = merged_dataset_id
+    db.commit()
+
+
+def current_web_fields(db: Session, survey_id: int) -> dict[str, str]:
+    """Merged column -> key by the tables' current names (what the next merge will write)."""
     # Distinct (table id, indicator) pairs only: Postgres can't DISTINCT over JSON columns.
     pairs = (db.query(WebMaster.web_table_id, WebMaster.indicator)
              .join(WebTable, WebMaster.web_table_id == WebTable.id)

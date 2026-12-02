@@ -6,6 +6,8 @@ orders panels. Thresholds are starting values (spec §7.1).
 """
 from __future__ import annotations
 
+import dataclasses
+
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -173,11 +175,17 @@ def level_word(sv: ScopeValues) -> str:
 
 
 def place_filter(inp: Inputs, name: str) -> dict:
-    if inp.values.level == "state":
+    return filter_for_place(inp.values, inp.scope.state, name)
+
+
+def filter_for_place(values: ScopeValues, state: str | None, name: str) -> dict:
+    """The click filter for a place in a chart: always names the district's state
+    (at All India, district names are "<district>, <state>")."""
+    if values.level == "state":
         return {"state": name}
-    if name in inp.values.place_states:
-        return {"state": inp.values.place_states[name], "district": name.rsplit(", ", 1)[0]}
-    return {"state": inp.scope.state, "district": name}
+    if name in values.place_states:
+        return {"state": values.place_states[name], "district": name.rsplit(", ", 1)[0]}
+    return {"state": state, "district": name}
 
 
 def best_first(values: dict[str, float], direction: str) -> list[tuple[str, float]]:
@@ -339,8 +347,9 @@ def _map(inp: Inputs, choice: str | None) -> Panel | None:
     scope_places = inp.values.sub_places or list(values)
     if len(on_map) < MIN_PLACES or len(on_map) < MAP_MIN_SHARE * len(scope_places):
         return None
-    if choice == "ranking":
-        return _ranking(inp, None)
+    if choice == "ranking":     # same box, drawn as the ranking (it replaces explore.ranking)
+        shown = _ranking(inp, None)
+        return dataclasses.replace(shown, key="explore.map") if shown else None
     rankable = trust.rankable(on_map, inp.place_flags)
     ranked = best_first(rankable, inp.meaning.direction)
     position = {p: i + 1 for i, (p, _) in enumerate(ranked)}
@@ -555,7 +564,7 @@ def place_indicator_panel(series: list[Other], level: str, section: str = "explo
             text = fmt.value(v, o.figure.unit)
             score = scores[o.figure.id].get(p)
             tip = f"{p} · {o.meaning.label}: {text}" + (" · not ranked (flagged)" if flagged else "")
-            cell_filter = filter_of(p) if filter_of else ({"state": p} if level == "state" else {"district": p})
+            cell_filter = filter_of(p) if filter_of else {"state": p} if level == "state" else None
             cells.append({"x": x, "y": y, "score": score, "text": text, "tip": tip,
                           "filter": cell_filter, "flagged": flagged})
     word = "states" if level == "state" else "districts"
@@ -690,8 +699,10 @@ def _funnel(inp: Inputs, choice: str | None) -> Panel | None:
                   figures=list(steps), flags=False)
 
 
-def _table(inp: Inputs) -> Panel:
+def _table(inp: Inputs) -> Panel | None:
     cur = stats.clean(inp.places)
+    if not cur:
+        return None           # no "No data" boxes
     prev = stats.clean(inp.values.previous_places.get(inp.fid, {}) or {})
     ranked = best_first(trust.rankable(cur, inp.place_flags), inp.meaning.direction)
     rank = {p: i + 1 for i, (p, _) in enumerate(ranked)}
@@ -736,10 +747,6 @@ def explore_panels(inp: Inputs, chart_overrides: dict[str, str]) -> list[Panel]:
     ]
     panels = [p for p in built if p is not None]
     # A map switched to a ranking must not show two rankings.
-    seen, out = set(), []
-    for p in panels:
-        if p.key in seen:
-            continue
-        seen.add(p.key)
-        out.append(p)
-    return sorted(out, key=lambda p: ORDER.index(p.type))
+    if any(p.key == "explore.map" and p.type == "ranking" for p in panels):
+        panels = [p for p in panels if p.key != "explore.ranking"]
+    return sorted(panels, key=lambda p: ORDER.index(p.type))

@@ -58,6 +58,7 @@ class Candidate:
     place_flags: dict[str, list[str]] = field(default_factory=dict)
     trend: list[tuple[str, float | None]] = field(default_factory=list)   # (period label, value), distinct periods
     base_label: str = ""
+    scope_state: str | None = None     # the chosen state (click filters name it)
 
     @property
     def fid(self) -> str:
@@ -89,7 +90,8 @@ class Finding:
     panel: Panel
 
     def public(self) -> dict:
-        return {"key": self.key, "type": self.type, "sentence": self.sentence, "numbers": self.numbers,
+        return {"key": self.key, "dismiss_key": dismiss_key(self), "type": self.type,
+                "sentence": self.sentence, "numbers": self.numbers,
                 "score": round(self.score, 4), "parts": {k: round(v, 4) for k, v in self.parts.items()},
                 "figures": self.figures, "filters": self.filters, "panel": self.panel.public()}
 
@@ -179,8 +181,7 @@ def _ranking_proof(c: Candidate, highlight: str, key: str) -> Panel:
         names = {p for p, _ in ordered[:5] + ordered[-5:]} | {highlight}
         ordered = [(p, v) for p, v in ordered if p in names]
     items = [{"name": p, "value": round(v, 4), "text": fmt.value(v, c.figure.unit),
-              "tip": f"{p}: {fmt.value(v, c.figure.unit)}", "filter": {"state": p} if c.values.level == "state"
-              else {"district": p}} for p, v in reversed(ordered)]
+              "tip": f"{p}: {fmt.value(v, c.figure.unit)}", "filter": rules.filter_for_place(c.values, c.scope_state, p)} for p, v in reversed(ordered)]
     overall = c.values.overall.get(c.fid)
     ref = ("Overall", round(overall, 4)) if stats.is_number(overall) else None
     return _panel(key, "ranking", c.label, "The place against the others", [c.fid],
@@ -418,7 +419,7 @@ def concentration(c: Candidate, scope: Scope) -> list[Finding]:
     sentence = (f"{who} hold {t.num(f'{share * 100:.0f}%', share * 100, 'share')} of all "
                 f"{t.value(total, '', 'total')} {c.label.lower()} in {scope.name}.")
     key = _key("concentration", [c.fid], scope)
-    nodes = [{"name": p, "value": round(v, 4), "filter": {"state": p} if c.values.level == "state" else {"district": p}}
+    nodes = [{"name": p, "value": round(v, 4), "filter": rules.filter_for_place(c.values, c.scope_state, p)}
              for p, v in ordered]
     proof = _panel(key, "share", c.label, "Share of the total by place", [c.fid], treemap.treemap(nodes))
     rel = _reliability(c, len(values))
@@ -452,7 +453,7 @@ def moves_together(cands: list[Candidate], scope: Scope) -> list[Finding]:
             key = _key("moves_together", [a.fid, b.fid], scope)
             points = [{"name": p, "x": round(b.rankable[p], 4), "y": round(a.rankable[p], 4), "size": None,
                        "tip": f"{p}: {fmt.value(b.rankable[p], b.figure.unit)}, {fmt.value(a.rankable[p], a.figure.unit)}",
-                       "filter": {"state": p} if a.values.level == "state" else {"district": p}, "label": False}
+                       "filter": rules.filter_for_place(a.values, a.scope_state, p), "label": False}
                       for p in shared]
             proof = _panel(key, "cross_section", f"{a.label} and {b.label}", "Each dot is a place",
                            [a.fid, b.fid], scatter.scatter(points, b.label, a.label, None), height=300)
@@ -499,7 +500,8 @@ def behind_on_many(cands: list[Candidate], scope: Scope) -> list[Finding]:
     key = _key("behind_on_many", [c.fid for c in usable], scope)
     proof = rules.place_indicator_panel([Other(c.figure, c.meaning, c.places, None, c.place_flags) for c in usable],
                                         first.values.level, section="finding", key=f"finding.{key}",
-                                        title="Places across indicators")
+                                        title="Places across indicators",
+                                        filter_of=lambda p: rules.filter_for_place(first.values, scope.state, p))
     return [Finding(key, "behind_on_many", sentence, t.numbers, size * reach * rel,
                     {"size": size, "reach": reach, "reliability": rel}, [c.fid for c in usable],
                     {**({"state": scope.state} if scope.state else {})}, proof)]
@@ -541,7 +543,7 @@ def _shortfall_bars(c: Candidate, short: dict[str, float]) -> dict:
     top = sorted(short.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
     items = [{"name": p, "value": round(v), "text": fmt.value(round(v), ""),
               "tip": f"{p}: {fmt.value(round(v), '')}",
-              "filter": {"state": p} if c.values.level == "state" else {"district": p}} for p, v in reversed(top)]
+              "filter": rules.filter_for_place(c.values, c.scope_state, p)} for p, v in reversed(top)]
     return bars.breakdown_bars(items, "", stacked=False)
 
 
@@ -615,7 +617,8 @@ def act_panels(cands: list[Candidate], scope: Scope) -> list[Panel]:
         heat = rules.place_indicator_panel(
             [Other(c.figure, c.meaning, c.places, None, c.place_flags) for c in usable],
             usable[0].values.level, section="act", key="act.behind_on_many",
-            title="Places behind on several indicators")
+            title="Places behind on several indicators",
+            filter_of=lambda p: rules.filter_for_place(usable[0].values, scope.state, p))
         if heat is not None:
             out.append(heat)
     best = None

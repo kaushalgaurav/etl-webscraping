@@ -474,7 +474,7 @@ The full frontend guide (page frame, theme, generic chart box, Configure screen)
 |---|---|
 | `GET /dashboards/{survey_id}/filters?period=&state=&district=&level=&theme=&indicator=` | Filter bar options with counts, and `defaults`. Keep filters in the page's query string. |
 | `POST /dashboards/{survey_id}/view` `{"filters": {...}, "sections": [...]}` | The whole page: `findings`, `cards`, `sections.act`, `sections.explore`, `notes`, `meta`. |
-| `POST /dashboards/{survey_id}/panel` `{"key", "filters", "chart"}` | One panel again, e.g. `explore.ranking` as `dot_plot` (from `alternatives`). |
+| `POST /dashboards/{survey_id}/panel` `{"key", "filters", "chart"}` | One panel again, e.g. `explore.ranking` as `dot_plot` (from `alternatives`). The answer keeps the same `key` (a map drawn as a ranking stays `explore.map`), so replace that box. |
 | `GET /dashboards/maps/{name}.geojson` | Outlines named in `meta.maps`; `echarts.registerMap(name, json)` once. |
 | `GET /dashboards/{survey_id}/figures`, `GET|PATCH /dashboards/{survey_id}/config` | Configure screen. PATCH sends `based_on_version`; 409 = reload. |
 | `POST /dashboards/{survey_id}/prepare` | Re-run preparation (202, poll `GET /jobs/{id}`); it also runs by itself after each merge. |
@@ -487,8 +487,15 @@ if `params.data.filter` exists, merge it into the filters and call `/view` again
 `table` panel has `rows` instead of `option`. Show each panel's `title`, its `why` in small
 text, and `flags`. Cards carry `flags` too (e.g. "Includes 3 values above 100%").
 
+**Hiding a finding:** send its `dismiss_key` (not `key`) in the config PATCH:
+`{"based_on_version": n, "findings": {"<dismiss_key>": {"dismissed": true}}}`.
+
+**Filter bar:** `/filters` lists only the states and districts with values in the chosen
+period, and only the figures the survey's settings don't hide, under their configured names.
+
 **Errors:** 404 = nothing merged ("Merge it first"); 422 = unknown period, place, figure,
-panel or chart (the text says which); 409 = settings saved by someone else meanwhile.
+panel or chart, or a period + place with no values (the text says which; show it and keep
+the previous filters); 409 = settings saved by someone else meanwhile.
 
 ---
 

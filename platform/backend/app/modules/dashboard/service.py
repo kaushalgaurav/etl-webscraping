@@ -6,27 +6,26 @@ import csv
 import hashlib
 import io
 import json
+import math
 from datetime import datetime
 
-from sqlalchemy import func
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.constants import district_crosswalk
-from app.models import DashPrepareRun, Dataset
+from app.models import DashPrepareRun
 from app.modules.dashboard import config as cfg
 from app.modules.dashboard import filters as filter_options
 from app.modules.dashboard import findings as fd
-from app.modules.dashboard import meaning, rules, trust
+from app.modules.dashboard import meaning, rules, stats, trust
 from app.modules.dashboard.cards import build_cards
 from app.modules.dashboard.charts.palette import ECHARTS_VERSION
-from app.modules.dashboard.context import get_context
+from app.modules.dashboard.context import get_context, latest_merge
 from app.modules.dashboard.scope import FilterError, Filters, Scope, resolve
 from app.modules.dashboard_report import figures as figs
 from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report import geo
 from app.modules.dashboard_report.summary import IST, Context, ScopeValues, scope_values
-from app.modules.merging.schema import LAYERS
 
 SECTIONS = ("findings", "cards", "act", "explore", "notes")
 MAX_CANDIDATES = 40
@@ -75,8 +74,10 @@ def chart_overrides(config: dict) -> dict[str, str]:
 def filters(db: Session, survey_id: int, flt: Filters) -> dict:
     """Raises SummaryError (nothing merged) or FilterError (unknown filter)."""
     ctx = get_context(db, survey_id)
-    themes = meaning.themes(meaning.load(db, survey_id, ctx.figures))
-    return filter_options.options(ctx, flt, themes=themes)
+    ms = meaning.load(db, survey_id, ctx.figures)
+    shown = _visible(ctx, load_config(db, survey_id, ctx.figures))
+    return filter_options.options(ctx, flt, themes=meaning.themes(ms), figures=shown,
+                                  labels={f.id: ms[f.id].label for f in shown})
 
 
 def _visible(ctx: Context, config: dict) -> list[figs.Figure]:
@@ -138,8 +139,7 @@ def _unmatched(ctx: Context, scope: Scope) -> list[dict]:
 
 def _prepared(db: Session, survey_id: int) -> bool:
     try:
-        latest = (db.query(func.max(Dataset.id))
-                  .filter(Dataset.survey_id == survey_id, Dataset.table_name.in_(LAYERS)).scalar())
+        latest = latest_merge(db, survey_id)
         run = (db.query(DashPrepareRun).filter(DashPrepareRun.survey_id == survey_id)
                .order_by(DashPrepareRun.id.desc()).first())
     except (ProgrammingError, OperationalError):
@@ -188,11 +188,14 @@ def _candidates(st: _State, figures: list[figs.Figure], sv: ScopeValues,
             base_places=trust.rankable(base, {}) if base else None,
             flags=trust.figure_flags(m, f, sv, st.scope, st.unmatched), place_flags=pf,
             trend=[(label, v) for _, label, v in trends.get(f.id, [])],
-            base_label=st.meanings[m.base].label if m.base in st.meanings else ""))
+            base_label=st.meanings[m.base].label if m.base in st.meanings else "",
+            scope_state=st.scope.state))
     return out
 
 
-def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None = None) -> dict:
+def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None = None,
+         overrides: dict[str, str] | None = None) -> dict:
+    """`overrides`: panel key -> chart type for this answer only (the /panel chart switch)."""
     wanted = set(sections or SECTIONS)
     unknown = wanted - set(SECTIONS)
     if unknown:
@@ -203,6 +206,8 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
     sv = scope_values(ctx, scope.period, scope.state, _with_bases(ctx, cand_figs, st.meanings), _level(scope))
     trends = _sparks_and_trends(ctx, scope, cand_figs, sv) if wanted & {"cards", "findings"} else {}
     cands = _candidates(st, cand_figs, sv, trends)
+    if not any(rules.scope_value(sv, scope, c.fid) is not None or stats.clean(c.places) for c in cands):
+        raise FilterError(f"No values for {scope.name} in {scope.period.label}; pick another period or place.")
     by_fid = {c.fid: c for c in cands}
 
     out: dict = {"survey_id": survey_id, "filters": st.filters.to_dict(),
@@ -227,7 +232,7 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
     if "explore" in wanted:
         others = [rules.Other(c.figure, c.meaning, c.places, rules.scope_value(sv, scope, c.fid), c.place_flags)
                   for c in cands if c.fid != st.indicator]
-        out["sections"]["explore"] = arrange([p.public() for p in st.explore(others=others)], st.config)
+        out["sections"]["explore"] = arrange([p.public() for p in st.explore(overrides, others)], st.config)
     if "notes" in wanted:
         out["notes"] = _notes(st, cands)
     maps = sorted({m for sec in out["sections"].values() for p in sec for m in p.get("maps", [])})
@@ -238,8 +243,20 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
                    "generated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
                    "echarts": ECHARTS_VERSION, "maps": maps,
                    "sources": sorted({f.group for f in cand_figs if f.group != "Other"})}
-    json.dumps(out, allow_nan=False)   # never send NaN
+    out = finite(out)                  # missing = null: never NaN or infinity
+    json.dumps(out, allow_nan=False)
     return out
+
+
+def finite(obj):
+    """The same structure with every NaN / infinite float replaced by None."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: finite(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [finite(v) for v in obj]
+    return obj
 
 
 def _notes(st: _State, cands: list[fd.Candidate]) -> list[dict]:
@@ -271,13 +288,8 @@ def panel(db: Session, survey_id: int, key: str, flt: Filters, chart: str | None
         raise PanelError(f"Panel {key!r} can't be drawn as {chart!r}; "
                          f"choose from {rules.ALTERNATIVES.get(type_, []) or 'nothing else'}.")
     sections = ["explore"] if key.startswith("explore.") else ["act"]
-    if chart and chart != type_:
-        st = _State(db, survey_id, flt)
-        found = [p for p in st.explore({key: chart}) if p.key == key]
-        if not found:
-            raise PanelError(f"Panel {key!r} doesn't apply to these filters.")
-        return found[0].public()
-    data = view(db, survey_id, flt, sections)
+    switch = {key: chart} if chart and chart != type_ else None
+    data = view(db, survey_id, flt, sections, overrides=switch)
     found = [p for p in data["sections"].get(sections[0], []) if p["key"] == key]
     if not found:
         raise PanelError(f"Panel {key!r} doesn't apply to these filters.")
@@ -295,12 +307,12 @@ def figures(db: Session, survey_id: int) -> list[dict]:
 
 def export_csv(db: Session, survey_id: int, flt: Filters) -> bytes:
     st = _State(db, survey_id, flt)
-    table = next(p for p in st.explore() if p.type == "table")
+    table = next((p for p in st.explore() if p.type == "table"), None)
     buf = io.StringIO()
     writer = csv.writer(buf)
     label = st.meanings[st.indicator].label
     writer.writerow(["place", label, "previous", "change", "rank", "flags"])
-    for r in table.rows or []:
+    for r in (table.rows if table else None) or []:
         writer.writerow([r["place"], r["value"], r["previous"] if r["previous"] is not None else "",
                          r["change"] if r["change"] is not None else "", r["rank"] or "",
                          "; ".join(r["flags"])])

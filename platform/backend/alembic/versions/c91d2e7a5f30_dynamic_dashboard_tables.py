@@ -1,10 +1,10 @@
-"""dynamic dashboard tables: dash_figure_meta, dash_config, dash_prepare_runs
+"""dynamic dashboard tables: dash_figure_meta, dash_config, dash_prepare_runs, dash_column_keys
 
 Revision ID: c91d2e7a5f30
 Revises: a7c3e91d4b20
 Create Date: 2026-12-02 18:00:00
 
-Hand-written. Three new tables for the dynamic dashboard (/dashboards); nothing
+Hand-written. Four new tables for the dynamic dashboard (/dashboards); nothing
 existing changes. Downgrade drops them.
 """
 from typing import Sequence, Union
@@ -35,7 +35,7 @@ def _base_columns() -> list:
 def upgrade() -> None:
     op.create_table('dash_figure_meta',
     *_base_columns(),
-    sa.Column('figure_key', sa.String(length=200), nullable=False),
+    sa.Column('figure_key', sa.Text(), nullable=False),
     sa.Column('fingerprint', sa.String(length=64), nullable=True),
     sa.Column('label', sa.String(length=255), nullable=True),
     sa.Column('label_how', sa.String(length=16), nullable=True),
@@ -67,7 +67,7 @@ def upgrade() -> None:
     op.create_table('dash_prepare_runs',
     *_base_columns(),
     sa.Column('job_id', sa.String(length=64), nullable=True),
-    sa.Column('merged_dataset_id', sa.Integer(), nullable=True),
+    sa.Column('merged_dataset_id', sa.String(length=16), nullable=True),
     sa.Column('status', sa.String(length=16), nullable=False),
     sa.Column('profile', sa.JSON(), nullable=True),
     sa.Column('figures', sa.Integer(), nullable=False),
@@ -79,8 +79,20 @@ def upgrade() -> None:
     op.create_index(op.f('ix_dash_prepare_runs_partner_id'), 'dash_prepare_runs', ['partner_id'], unique=False)
     op.create_index(op.f('ix_dash_prepare_runs_survey_id'), 'dash_prepare_runs', ['survey_id'], unique=False)
 
+    op.create_table('dash_column_keys',
+    *_base_columns(),
+    sa.Column('merged_dataset_id', sa.String(length=16), nullable=True),
+    sa.Column('keys', sa.JSON(), nullable=False),
+    sa.PrimaryKeyConstraint('id'),
+    sa.UniqueConstraint('external_id'),
+    sa.UniqueConstraint('survey_id'),
+    )
+    op.create_index(op.f('ix_dash_column_keys_partner_id'), 'dash_column_keys', ['partner_id'], unique=False)
+
 
 def downgrade() -> None:
+    op.drop_index(op.f('ix_dash_column_keys_partner_id'), table_name='dash_column_keys')
+    op.drop_table('dash_column_keys')
     op.drop_index(op.f('ix_dash_prepare_runs_survey_id'), table_name='dash_prepare_runs')
     op.drop_index(op.f('ix_dash_prepare_runs_partner_id'), table_name='dash_prepare_runs')
     op.drop_table('dash_prepare_runs')

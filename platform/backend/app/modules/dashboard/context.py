@@ -1,18 +1,18 @@
 """A small cache of loaded surveys, so filter changes don't re-read the database.
 
-Keyed by the survey's latest merge (dashboard_master / dashboard_state record
-cards), the latest change to its Website tables (renames) and the dashboard
-config version, so a new merge or rename is picked up on the next request.
+Keyed by the survey's latest merge (the newest dashboard_master / dashboard_state
+record card), so a new merge is picked up on the next request. A Website table
+renamed since keeps its merged column until the next merge, so a rename alone
+doesn't reload. Dataset ids are random, so "latest" is by time, never max(id).
 """
 from __future__ import annotations
 
 import threading
 from collections import OrderedDict
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models import Dataset, WebTable
+from app.models import Dataset
 from app.modules.dashboard_report import service as report_service
 from app.modules.dashboard_report.summary import Context
 from app.modules.merging.schema import LAYERS
@@ -22,16 +22,16 @@ _cache: OrderedDict[tuple, Context] = OrderedDict()
 _lock = threading.Lock()
 
 
-def config_version(db: Session, survey_id: int) -> int:
-    """The survey's dashboard config version (0 until a config is saved)."""
-    return 0
+def latest_merge(db: Session, survey_id: int) -> str | None:
+    """Id of the survey's newest merge record card (dashboard_master or dashboard_state)."""
+    row = (db.query(Dataset.id)
+           .filter(Dataset.survey_id == survey_id, Dataset.table_name.in_(LAYERS))
+           .order_by(Dataset.created_at.desc(), Dataset.id.desc()).first())
+    return row[0] if row else None
 
 
 def cache_key(db: Session, survey_id: int) -> tuple:
-    merged = (db.query(func.max(Dataset.id))
-              .filter(Dataset.survey_id == survey_id, Dataset.table_name.in_(LAYERS)).scalar())
-    renamed = db.query(func.max(WebTable.updated_at)).filter(WebTable.survey_id == survey_id).scalar()
-    return (survey_id, merged, str(renamed) if renamed else None, config_version(db, survey_id))
+    return (survey_id, latest_merge(db, survey_id))
 
 
 def get_context(db: Session, survey_id: int) -> Context:
