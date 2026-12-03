@@ -21,7 +21,7 @@
 @page {
   size: A4;
   margin: 20mm 16mm 18mm 16mm;
-  background: url("designs/{{ design.key }}/page.svg") no-repeat -16mm -20mm / 210mm 297mm;
+  background: url("{{ page_art }}") no-repeat -16mm -20mm / 210mm 297mm;
   @bottom-left { content: "{{ footer | css_string }}"; }
   @bottom-right { content: "page " counter(page) " of " counter(pages); }
 }
@@ -124,7 +124,7 @@
       <tbody>
       {% for r in p.rows or [] %}
         <tr><td>{{ r.place }}</td><td>{{ r.value_text or "—" }}</td><td>{{ r.change_text or "—" }}</td>
-            <td>{{ r.rank or "" }}</td><td>{{ (r.flags or []) | join("; ") }}</td></tr>
+            <td>{{ r.rank or "" }}</td><td>{{ r.flags | flag_words }}</td></tr>
       {% endfor %}
       </tbody>
     </table>

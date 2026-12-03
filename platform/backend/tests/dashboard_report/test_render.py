@@ -1,4 +1,5 @@
 """Report HTML built from one dashboard view, per design."""
+import base64
 import html
 import json
 import re
@@ -79,7 +80,8 @@ def test_each_design_uses_its_tokens_and_art(db, ctx):
         out = render.html(v, design=key, survey_name="S", maps={})
         tokens = (designs.TEMPLATES_DIR / "designs" / key / "tokens.css").read_text()
         heading = re.search(r"--heading: (#[0-9A-Fa-f]{6})", tokens).group(1)
-        assert heading in out and f"designs/{key}/page.svg" in out
+        art = base64.b64encode((designs.TEMPLATES_DIR / "designs" / key / "page.svg").read_bytes()).decode()
+        assert heading in out and f"data:image/svg+xml;base64,{art}" in out   # inline: Chrome skips @page URLs
         assert _payload(out)["palette"] == list(designs.DESIGNS[key].palette)
 
 
@@ -102,3 +104,9 @@ def test_logo_only_when_the_file_exists(db, ctx, monkeypatch):
     monkeypatch.setattr(designs, "logo_file", lambda variant: f"sambodhi-logo{'-reversed' if variant == 'reversed' else ''}.png")
     out = render.html(v, design="mosaic", survey_name="S", maps={})
     assert 'src="assets/sambodhi-logo-reversed.png"' in out and 'src="assets/sambodhi-logo.png"' in out
+
+
+def test_table_flags_in_words(db, ctx):
+    v = service.view(db, 1, Filters(state="Bihar"))
+    out = _before_data(render.html(v, design="blocks", survey_name="S", maps={}))
+    assert "over_100" not in out and "above 100%" in out

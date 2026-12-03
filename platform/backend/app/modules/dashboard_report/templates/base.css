@@ -21,10 +21,10 @@ h1, h2, h3, .cap, .card-value, .rail, .dot, dt, .back-key { font-family: "Work S
 .cover-sheet, .back-sheet { page: cover; position: relative; width: 210mm; height: 297mm; overflow: hidden; break-after: page; }
 .back-sheet { break-before: page; break-after: auto; }
 .art, .art svg { position: absolute; inset: 0; width: 210mm; height: 297mm; display: block; }
-.logo { position: absolute; left: 150px; top: 56px; height: 34px; width: auto; }
+.logo { position: absolute; left: var(--cover-logo-left); top: 56px; height: 40px; max-width: 170px; width: auto; }
 .back-sheet .logo { left: 60px; top: 64px; }
-.cover-text { position: absolute; left: 430px; top: 230px; width: 304px; }
-.cover-text .year { font: 700 44pt/1.05 "Work Sans", Arial, sans-serif; color: var(--cover-year); }
+.cover-text { position: absolute; left: var(--cover-text-left); top: var(--cover-text-top); width: var(--cover-text-width); }
+.cover-text .year { font: 700 34pt/1.05 "Work Sans", Arial, sans-serif; color: var(--cover-year); white-space: nowrap; }
 .cover-text .title-light { font: 300 24pt/1.15 "Work Sans", Arial, sans-serif; color: var(--cover-text); margin-top: 6px; overflow-wrap: anywhere; }
 .cover-text .title-bold { font: 700 30pt/1.12 "Work Sans", Arial, sans-serif; color: var(--cover-text); }
 .cover-rule { width: 180px; height: 2px; background: var(--cover-text); margin: 22px 0 14px; }

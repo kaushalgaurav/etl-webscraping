@@ -7,6 +7,7 @@ Everything the page loads lives under BASE (served by `printer.py`).
 """
 from __future__ import annotations
 
+import base64
 import re
 from functools import lru_cache
 
@@ -25,11 +26,20 @@ def _css_string(value: object) -> Markup:
     return Markup(text)
 
 
+FLAG_WORDS = {"over_100": "above 100%", "negative": "negative value", "low_coverage": "few places reporting",
+              "reported_only": "reported places only"}
+
+
+def _flag_words(flags) -> str:
+    return "; ".join(FLAG_WORDS.get(f, str(f).replace("_", " ")) for f in flags or [])
+
+
 @lru_cache(maxsize=1)
 def _env() -> Environment:
     env = Environment(loader=FileSystemLoader(designs.TEMPLATES_DIR),
                       autoescape=select_autoescape(["html"]), trim_blocks=True, lstrip_blocks=True)
     env.filters["css_string"] = _css_string
+    env.filters["flag_words"] = _flag_words
     return env
 
 
@@ -82,5 +92,6 @@ def html(view: dict, *, design: str, survey_name: str, maps: dict[str, dict]) ->
         view=view, design=d, survey_name=survey_name, indicator_label=_indicator_label(view), base=BASE, payload=payload,
         chart_id=lambda panel: by_panel.get(panel["key"]),
         tokens=_read(folder / "tokens.css"), base_css=_read(designs.TEMPLATES_DIR / "base.css"),
+        page_art="data:image/svg+xml;base64," + base64.b64encode((folder / "page.svg").read_bytes()).decode(),
         cover_art=_read(folder / "cover.svg"), back_art=_read(folder / "back.svg"),
         cover_logo=designs.logo_file(d.logo), back_logo=designs.logo_file("normal"))
