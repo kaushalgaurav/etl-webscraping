@@ -17,6 +17,7 @@ from app.models import DashPrepareRun
 from app.modules.dashboard import config as cfg
 from app.modules.dashboard import filters as filter_options
 from app.modules.dashboard import findings as fd
+from app.modules.dashboard import insights as ins
 from app.modules.dashboard import meaning, rules, stats, trust
 from app.modules.dashboard.cards import build_cards
 from app.modules.dashboard.charts import APEXCHARTS_VERSION
@@ -29,6 +30,7 @@ from app.modules.dashboard_report import geo
 from app.modules.dashboard_report.summary import IST, Context, ScopeValues, scope_values
 
 SECTIONS = ("findings", "cards", "act", "explore", "notes")
+OPT_IN = ("insights",)
 MAX_CANDIDATES = 40
 TOP_FINDINGS = 5
 
@@ -219,14 +221,14 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
          overrides: dict[str, str] | None = None) -> dict:
     """`overrides`: panel key -> chart type for this answer only (the /panel chart switch)."""
     wanted = set(sections or SECTIONS)
-    unknown = wanted - set(SECTIONS)
+    unknown = wanted - set(SECTIONS + OPT_IN)
     if unknown:
         raise FilterError(f"Unknown section(s): {', '.join(sorted(unknown))}.")
     st = _State(db, survey_id, flt)
     ctx, scope = st.ctx, st.scope
     cand_figs = _candidate_figures(st.figures, st.meanings, st.cards + [st.indicator], flt.theme)
     sv = scope_values(ctx, scope.period, scope.state, _with_bases(ctx, cand_figs, st.meanings), _level(scope))
-    trends = _sparks_and_trends(ctx, scope, cand_figs, sv) if wanted & {"cards", "findings"} else {}
+    trends = _sparks_and_trends(ctx, scope, cand_figs, sv) if wanted & {"cards", "findings", "insights"} else {}
     cands = _candidates(st, cand_figs, sv, trends)
     if not any(rules.scope_value(sv, scope, c.fid) is not None or stats.clean(c.places) for c in cands):
         raise FilterError(f"No values for {scope.name} in {scope.period.label}; pick another period or place.")
@@ -239,9 +241,9 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
                  "period": scope.period.public(), "sections": {}}
     prev = fr.previous_slice(ctx.slices, scope.period)
     out["previous_period"] = prev.public() if prev else None
+    dismissed = set(st.config.get("dismissed") or [])
 
     if "findings" in wanted:
-        dismissed = set(st.config.get("dismissed") or [])
         out["findings"] = [f.public() for f in fd.rank(fd.detect(cands, scope, dismissed), TOP_FINDINGS)]
     if "cards" in wanted:
         card_figs = [ctx.by_id[c] for c in st.cards]
@@ -257,6 +259,13 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
         out["sections"]["explore"] = arrange([p.public() for p in st.explore(overrides, others)], st.config)
     if "notes" in wanted:
         out["notes"] = _notes(st, cands)
+    if "insights" in wanted:
+        distinct = rules.distinct_slices(ctx, ctx.slices[-1]) if ctx.slices else []
+        latest = bool(distinct) and scope.period.key == distinct[-1].key
+        out["insights"] = ins.build(cands, scope, trends, latest=latest,
+                                    previous_label=prev.label if prev else None,
+                                    dismissed=dismissed, main_indicator=st.indicator,
+                                    has_full_periods=bool(distinct))
     maps = sorted({m for sec in out["sections"].values() for p in sec for m in p.get("maps", [])})
     shown = [c.fid for c in cands]
     out["meta"] = {"prepared": _prepared(db, survey_id),

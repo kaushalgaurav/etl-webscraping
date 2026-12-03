@@ -167,7 +167,8 @@ A district filter always names its state; never send a district without its stat
 
 Top level: `survey_id`, `filters`, `scope`, `period`, `previous_period`, `findings`, `cards`,
 `sections.act`, `sections.explore`, `notes`, `meta`. Only the parts asked for in `sections`
-are present.
+are present. `sections` may include `insights` (opt-in; used by reports) to return
+`insights` (`overall`, `focus`, `indicators`, `projections`, `notes`) alongside the rest.
 
 ### 6.1 Where and when
 

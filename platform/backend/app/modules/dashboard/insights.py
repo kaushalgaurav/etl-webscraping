@@ -722,3 +722,51 @@ def focus(cands: list[fd.Candidate], scope: Scope, previous_label: str | None) -
     places, district = _focus_places_and_district(usable, scope, previous_label)
     indicators = _focus_indicators(usable, scope, previous_label)
     return {"places": places, "indicators": indicators, "district": district}
+
+
+PROJECTIONS_MAX = 4
+
+
+def build(cands: list[fd.Candidate], scope: Scope,
+          trends: dict[str, list[tuple[str, str, float | None]]], *,
+          latest: bool, previous_label: str | None, dismissed: set[str],
+          main_indicator: str | None = None, has_full_periods: bool = True) -> dict:
+    """Build the opt-in `insights` section of `dashboard.service.view()`."""
+    readable_cands = [c for c in cands if readable(c.label)]
+    unnamed = len(cands) - len(readable_cands)
+
+    blocks: list[dict] = []
+    projs: list[dict] = []
+    for c in readable_cands:
+        t = trends.get(c.fid, [])
+        if len(blocks) < INDICATOR_BLOCKS:
+            b = indicator_block(c, scope, t, latest=latest, previous_label=previous_label)
+            if b is not None:
+                blocks.append(b)
+                if b["projection"] is not None:
+                    projs.append(b["projection"])
+        else:
+            res = _projection_data(c, t, latest=latest)
+            if res is not None:
+                projs.append(res[1])
+
+    projs.sort(key=lambda p: (
+        p["figure"] != main_indicator if main_indicator else False,
+        -(p["r2"] * p["n"]),
+        p["figure"],
+    ))
+
+    notes: list[str] = []
+    if unnamed > 0:
+        notes.append(f"{unnamed} {'figure has' if unnamed == 1 else 'figures have'} "
+                     "no readable name yet; rename them in Website tables.")
+    if not latest and has_full_periods:
+        notes.append("Projections are shown for the latest full period only.")
+
+    return {
+        "overall": overall(readable_cands, scope, previous_label, dismissed),
+        "focus": focus(readable_cands, scope, previous_label),
+        "indicators": blocks,
+        "projections": projs[:PROJECTIONS_MAX],
+        "notes": notes,
+    }

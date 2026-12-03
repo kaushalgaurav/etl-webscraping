@@ -32,15 +32,15 @@ STATES = [state for state, _ in PLACES]
 N_DISTRICTS = sum(len(d) for _, d in PLACES)
 
 
-def merged_frame() -> pd.DataFrame:
-    """Census once per district (repeated on each HMIS row), HMIS for 2 years x 2 periods."""
+def merged_frame(years: tuple[str, ...] = YEARS) -> pd.DataFrame:
+    """Census once per district (repeated on each HMIS row), HMIS for N years x 2 periods."""
     rows = []
     for s, (state, districts) in enumerate(PLACES):
         for d, (uid, name, pop, lit, young) in enumerate(districts):
-            for y, year in enumerate(YEARS):
+            for y, year in enumerate(years):
                 for period, scale in ((FY, 1.0), (Q1, 0.25)):
                     inst = 60.0 + 3 * s + 4 * d + 5 * y
-                    if uid == 1028 and year == YEARS[1] and period == FY:
+                    if uid == 1028 and year == years[-1] and period == FY:
                         inst = OVER_100
                     rows.append({
                         "unique_id": uid, "state_name_hmis": state, "district_name_hmis": name,
