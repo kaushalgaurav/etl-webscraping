@@ -61,7 +61,12 @@ def test_ranked_bars_horizontal_with_reference_and_highlight():
     assert opt["series"][0]["data"][1]["fillColor"] == palette.HIGHLIGHT
     assert opt["annotations"]["xaxis"][0]["x"] == 93.8
     assert opt["annotations"]["xaxis"][0]["label"]["text"] == "India"
-    assert opt["nimbli"] == {"tips": True, "labels": True, "label_colors": False, "axes": {"x": "%"}}
+    assert opt["nimbli"] == {"tips": True, "labels": True, "label_colors": True, "axes": {"x": "%"}}
+    # Labels sit just past the bar end (never clipped inside a short bar), in the theme's text colour:
+    # no label_color on the points, so the box falls back to the theme.
+    assert opt["dataLabels"]["textAnchor"] == "start" and opt["dataLabels"]["offsetX"] > 0
+    assert all("label_color" not in d for d in opt["series"][0]["data"])
+    assert opt["plotOptions"]["bar"]["dataLabels"]["position"] == "top"
 
 
 def test_diverging_bar_colours():

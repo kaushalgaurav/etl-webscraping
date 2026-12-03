@@ -211,3 +211,11 @@ def test_act_panels():
     assert [p.key for p in panels] == ["act.behind_on_many", "act.people_affected"]
     for p in panels:
         json.dumps(p.public(), allow_nan=False)
+
+
+def test_concentration_at_district_scope_names_the_state():
+    """At a district, places are the state's districts: the total is the state's, not the district's."""
+    places = {f"P{i:02d}": 10.0 for i in range(12)}
+    places.update({"P00": 200.0, "P01": 150.0, "P02": 100.0})
+    f = fd.concentration(cand("del", places, kind="count", unit="", direction="neutral", level="district"), PATNA)
+    assert f and f[0].sentence.endswith(" in Bihar.") and "Patna" not in f[0].sentence

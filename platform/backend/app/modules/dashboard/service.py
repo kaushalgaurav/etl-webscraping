@@ -294,7 +294,10 @@ def panel(db: Session, survey_id: int, key: str, flt: Filters, chart: str | None
     found = [p for p in data["sections"].get(sections[0], []) if p["key"] == key]
     if not found:
         raise PanelError(f"Panel {key!r} doesn't apply to these filters.")
-    return found[0]
+    out = found[0]
+    if key == "explore.map" and out["type"] == "ranking":
+        out["replaces"] = ["explore.ranking"]       # hide that box: the map now shows the ranking
+    return out
 
 
 def figures(db: Session, survey_id: int) -> list[dict]:

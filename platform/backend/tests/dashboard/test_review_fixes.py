@@ -247,3 +247,9 @@ def test_ranked_bar_labels_use_formatted_text():
                               "%", None)
     assert option["nimbli"]["labels"] is True
     assert option["series"][0]["data"][0]["text"] == "82.8%"
+
+
+def test_map_switched_to_ranking_says_which_box_it_replaces(db, ctx):
+    got = service.panel(db, 1, "explore.map", Filters(indicator=RATE), "ranking")
+    assert got["key"] == "explore.map" and got["replaces"] == ["explore.ranking"]
+    assert "replaces" not in service.panel(db, 1, "explore.map", Filters(indicator=RATE), None)

@@ -416,8 +416,9 @@ def concentration(c: Candidate, scope: Scope) -> list[Finding]:
         names = [p for p, _ in ordered[:k]]
         share = top20
         who = f"The top {t.count(k, 'places')} {_level(c.values)}"
+    area = scope.state if scope.district else scope.name   # at a district the places are its state's
     sentence = (f"{who} hold {t.num(f'{share * 100:.0f}%', share * 100, 'share')} of all "
-                f"{t.value(total, '', 'total')} {c.label.lower()} in {scope.name}.")
+                f"{t.value(total, '', 'total')} {c.label.lower()} in {area}.")
     key = _key("concentration", [c.fid], scope)
     nodes = [{"name": p, "value": round(v, 4), "filter": rules.filter_for_place(c.values, c.scope_state, p)}
              for p, v in ordered]

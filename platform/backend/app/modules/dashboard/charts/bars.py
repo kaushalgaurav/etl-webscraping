@@ -16,6 +16,10 @@ def _reference(reference: tuple[str, float] | None) -> dict:
                                                  "borderWidth": 0, "style": {"background": "transparent"}}}]}}
 
 
+# Value labels just past the bar end; colour = the portal theme's text colour (no label_color).
+OUTSIDE_LABELS = {"textAnchor": "start", "offsetX": 6}
+
+
 def _horizontal(n: int, **bar) -> dict:
     return {"bar": {"horizontal": True, "barHeight": bar_height(n), "borderRadius": 4,
                     "borderRadiusApplication": "end", **bar}}
@@ -28,9 +32,10 @@ def ranked_bars(items: list[dict], unit: str, reference: tuple[str, float] | Non
     data = [point(it["name"], it["value"], tip=it.get("tip"), text=it.get("text"), filter=it.get("filter"),
                   color=HIGHLIGHT if it["name"] == highlight else ACCENT_LIGHT if it.get("flagged") else ACCENT)
             for it in items]
-    return option("bar", [{"name": "value", "data": data}], labels=len(items) <= 20, value_axis="x",
+    shown = len(items) <= 20
+    return option("bar", [{"name": "value", "data": data}], labels=shown, label_colors=shown, value_axis="x",
                   unit=unit_suffix(unit), plotOptions=_horizontal(len(items), dataLabels={"position": "top"}),
-                  **_reference(reference))
+                  dataLabels={"enabled": shown, **OUTSIDE_LABELS}, **_reference(reference))
 
 
 def diverging_bars(items: list[dict], unit_text: str) -> dict:
@@ -65,8 +70,10 @@ def breakdown_bars(items: list[dict], unit: str, stacked: bool) -> dict:
     if not stacked:
         data = [point(it["name"], it["value"], tip=it.get("tip"), text=it.get("text"), filter=it.get("filter"),
                       color=ACCENT) for it in items]
-        return option("bar", [{"name": "value", "data": data}], labels=len(items) <= 20, value_axis="x",
-                      unit=unit_suffix(unit), plotOptions=_horizontal(len(items), dataLabels={"position": "top"}))
+        shown = len(items) <= 20
+        return option("bar", [{"name": "value", "data": data}], labels=shown, label_colors=shown, value_axis="x",
+                      unit=unit_suffix(unit), plotOptions=_horizontal(len(items), dataLabels={"position": "top"}),
+                      dataLabels={"enabled": shown, **OUTSIDE_LABELS})
     parts: list[str] = []
     for it in items:
         for p in it["parts"]:

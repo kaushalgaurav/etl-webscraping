@@ -429,7 +429,8 @@ POST /dashboards/{survey_id}/panel
 
 The answer is one panel with the **same `key`**, possibly another `renderer` (a map drawn as
 a ranking comes back as `apexcharts`). Destroy the old chart or map and draw the answer in
-the same box. `chart` omitted or equal to the panel's own type = the original chart. To keep
+the same box. If the answer has `replaces` (e.g. `["explore.ranking"]` for a map shown as a
+ranking), hide those boxes while it is shown, and show them again when the user switches back. `chart` omitted or equal to the panel's own type = the original chart. To keep
 the choice for everyone, save it in Configure (§10.3); otherwise it lasts until the next reload.
 
 ### 7.4 The table panel
