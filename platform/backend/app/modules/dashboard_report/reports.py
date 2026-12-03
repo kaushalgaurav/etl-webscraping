@@ -98,7 +98,8 @@ def run_job(db: Session, job: Job, payload: dict, update: Callable[..., None]) -
                      "layout": "themed" if chrome else "simple"}
             try:
                 if chrome is not None:
-                    view = dashboard.view(db, survey_id, _filters(payload, place))
+                    view = dashboard.view(db, survey_id, _filters(payload, place),
+                                          list(dashboard.SECTIONS) + ["insights"])
                     data = chrome.pdf(render.html(view, design=design, survey_name=survey_name,
                                                   maps=render.maps_for(view)))
                     period = view["period"]["label"]

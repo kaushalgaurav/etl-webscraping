@@ -14,9 +14,11 @@ from functools import lru_cache
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
+from app.modules.dashboard.charts import line
 from app.modules.dashboard_report import designs
 
 BASE = "https://report.invalid/"
+EVIDENCE_TYPES = ("map", "ranking", "table")
 
 
 def _css_string(value: object) -> Markup:
@@ -55,16 +57,47 @@ def maps_for(view: dict) -> dict[str, dict]:
     return {name: dashboard.map_geojson(name) for name in (view.get("meta") or {}).get("maps") or []}
 
 
+def _evidence(view: dict) -> list[dict]:
+    """Only the main indicator's map, ranking and full table are printed."""
+    return [p for p in (view.get("sections") or {}).get("explore") or []
+            if p.get("type") in EVIDENCE_TYPES]
+
+
 def _charts(view: dict) -> list[dict]:
-    """Each drawn panel with the id of its box: findings' own charts, then Where to act,
-    then Evidence (table panels are printed as tables, not drawn)."""
+    """Drawn boxes: small indicator trend lines (>=3 pts), one projection chart,
+    and the Evidence map/ranking panels (tables print as HTML)."""
     out = []
-    for i, f in enumerate(view.get("findings") or []):
-        out.append({"id": f"finding-{i}", "panel": f["panel"]})
-    for section in ("act", "explore"):
-        for i, p in enumerate((view.get("sections") or {}).get(section) or []):
-            if p.get("renderer") != "table":
-                out.append({"id": f"{section}-{i}", "panel": p})
+    ins = view.get("insights") or {}
+    for i, b in enumerate(ins.get("indicators") or []):
+        pts = b.get("trend") or []
+        if len(pts) >= 3:
+            opt = line.trend([pt["label"].split(" · ")[0] for pt in pts],
+                             [{"name": b.get("label") or "", "values": [pt["value"] for pt in pts]}],
+                             b.get("unit") or "", None)
+            opt["markers"] = {"size": 3}
+            opt["xaxis"] = {"labels": {"show": True, "rotate": 0, "hideOverlappingLabels": True,
+                                       "style": {"fontSize": "8.5px"}}, "axisTicks": {"show": False}}
+            opt["yaxis"] = {"tickAmount": 2, "labels": {"style": {"fontSize": "8.5px"}}}
+            opt["grid"] = {"padding": {"top": 2, "right": 8, "bottom": -2, "left": 4}}
+            out.append({"id": f"ind-{i}", "panel": {"key": f"ind.{i}", "type": "trend",
+                                                    "renderer": "apexcharts", "height": 120, "option": opt}})
+    projs = ins.get("projections") or []
+    if projs:
+        p = projs[0]
+        opt = line.projection(
+            [pt["label"] for pt in p.get("points") or []],
+            [pt["value"] for pt in p.get("points") or []],
+            [pt["label"] for pt in p.get("projected") or []],
+            [pt["value"] for pt in p.get("projected") or []],
+            [pt["low"] for pt in p.get("projected") or []],
+            [pt["high"] for pt in p.get("projected") or []],
+            p.get("unit") or "",
+        )
+        out.append({"id": "projection", "panel": {"key": "insight.projection", "type": "projection",
+                                                  "renderer": "apexcharts", "height": 230, "option": opt}})
+    for i, p in enumerate(_evidence(view)):
+        if p.get("renderer") != "table":
+            out.append({"id": f"explore-{i}", "panel": p})
     return out
 
 
@@ -86,10 +119,12 @@ def html(view: dict, *, design: str, survey_name: str, maps: dict[str, dict]) ->
     d = designs.DESIGNS[design]
     folder = designs.TEMPLATES_DIR / "designs" / design
     charts = _charts(view)
+    evidence = _evidence(view)
     by_panel = {c["panel"]["key"]: c["id"] for c in charts}
     payload = {"view": view, "charts": charts, "maps": maps, "palette": list(d.palette)}
     return _env().get_template("report.html").render(
-        view=view, design=d, survey_name=survey_name, indicator_label=_indicator_label(view), base=BASE, payload=payload,
+        view=view, design=d, survey_name=survey_name, indicator_label=_indicator_label(view),
+        evidence=evidence, base=BASE, payload=payload,
         chart_id=lambda panel: by_panel.get(panel["key"]),
         tokens=_read(folder / "tokens.css"), base_css=_read(designs.TEMPLATES_DIR / "base.css"),
         page_art="data:image/svg+xml;base64," + base64.b64encode((folder / "page.svg").read_bytes()).decode(),

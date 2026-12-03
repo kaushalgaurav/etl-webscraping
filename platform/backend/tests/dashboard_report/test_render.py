@@ -29,28 +29,32 @@ def _before_data(out: str) -> str:
 
 
 def test_cards_findings_notes_in_document(db, ctx):
-    v = service.view(db, 1, Filters(state="Bihar"))
+    v = service.view(db, 1, Filters(state="Bihar"), list(service.SECTIONS) + ["insights"])
     out = render.html(v, design="blocks", survey_name="Maternal health review", maps=render.maps_for(v))
     data = _payload(out)
     assert data["view"]["cards"] == v["cards"]
     for c in v["cards"]:
         assert html.escape(c["label"]) in out and html.escape(c["value_text"]) in out
-    for f in v["findings"]:
-        assert html.escape(f["sentence"]) in out
+    for i in v["insights"]["overall"]:
+        assert html.escape(i["sentence"]) in out
     for n in v["notes"]:
         assert html.escape(n["text"]) in out
     assert "Maternal health review" in out
-    for title in ("At a Glance", "Key Findings", "Evidence in Brief", "Notes &amp; Sources"):
+    for title in ("At a Glance", "The story in brief", "Overall insights", "Where to focus",
+                  "Indicator by indicator", "Evidence in Brief", "Notes &amp; Sources"):
         assert title in out
+    assert "Key Findings" not in out
     assert set(data["maps"]) == {"in-10-districts"}
 
 
 def test_every_chart_has_a_box(db, ctx):
-    v = service.view(db, 1, Filters(state="Bihar"))
+    v = service.view(db, 1, Filters(state="Bihar"), list(service.SECTIONS) + ["insights"])
     out = render.html(v, design="blocks", survey_name="S", maps=render.maps_for(v))
     charts = _payload(out)["charts"]
-    drawn = [p for p in v["sections"]["act"] + v["sections"]["explore"] if p["renderer"] != "table"]
-    assert len(charts) == len(v["findings"]) + len(drawn)
+    drawn = [p for p in v["sections"]["explore"] if p["type"] in ("map", "ranking")]
+    trends = [b for b in v["insights"]["indicators"] if len(b["trend"]) >= 3]
+    proj = 1 if v["insights"]["projections"] else 0
+    assert len(charts) == len(drawn) + len(trends) + proj
     for c in charts:
         assert f'data-chart="{c["id"]}"' in out
     table = next(p for p in v["sections"]["explore"] if p["renderer"] == "table")
@@ -91,10 +95,12 @@ def test_unknown_design_refused(db, ctx):
         render.html(v, design="neon", survey_name="S", maps={})
 
 
-def test_no_findings_no_key_findings_page(db, ctx):
-    v = service.view(db, 1, Filters())
-    v["findings"], v["sections"]["act"] = [], []
-    assert "Key Findings" not in render.html(v, design="blocks", survey_name="S", maps={})
+def test_no_overall_no_overall_page(db, ctx):
+    v = service.view(db, 1, Filters(), list(service.SECTIONS) + ["insights"])
+    v["insights"]["overall"] = []
+    v["insights"]["focus"] = {"places": [], "indicators": [], "district": None}
+    out = _before_data(render.html(v, design="blocks", survey_name="S", maps={}))
+    assert "Overall insights" not in out and "Where to focus" not in out and "The story in brief" not in out
 
 
 def test_logo_only_when_the_file_exists(db, ctx, monkeypatch):
@@ -119,3 +125,28 @@ def test_card_flag_not_repeating_the_period_text(db, ctx):
     card["flags"] = [{"type": "undated", "text": "total up to 01 Dec 2026", "places": []}]
     out = _before_data(render.html(v, design="blocks", survey_name="S", maps={}))
     assert out.count("total up to 01 Dec 2026") == 1
+
+
+def test_insight_pages_and_fewer_charts(db, ctx):
+    v = service.view(db, 1, Filters(state="Bihar"), list(service.SECTIONS) + ["insights"])
+    out = render.html(v, design="blocks", survey_name="S", maps=render.maps_for(v))
+    for title in ("The story in brief", "Overall insights", "Where to focus", "Indicator by indicator"):
+        assert title in out
+    kinds = {c["panel"]["type"] for c in _payload(out)["charts"]}
+    assert kinds <= {"map", "ranking", "trend", "projection"} and "place_indicator" not in kinds
+    for b in v["insights"]["indicators"]:
+        for i in b["insights"]:
+            assert html.escape(i["sentence"]) in out
+
+
+def test_insight_text_escaped_and_id_labels_left_out(db, ctx):
+    v = service.view(db, 1, Filters(state="Bihar"), list(service.SECTIONS) + ["insights"])
+    v["insights"]["overall"][0]["sentence"] = "A & B <c>"
+    out = _before_data(render.html(v, design="blocks", survey_name="S", maps={}))
+    assert "A &amp; B &lt;c&gt;" in out and "<c>" not in out
+
+
+def test_looking_ahead_only_with_projections(db, ctx):
+    v = service.view(db, 1, Filters(state="Bihar"), list(service.SECTIONS) + ["insights"])
+    v["insights"]["projections"] = []
+    assert "Looking ahead" not in render.html(v, design="blocks", survey_name="S", maps={})

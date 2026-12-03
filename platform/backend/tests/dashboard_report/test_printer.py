@@ -39,7 +39,8 @@ def test_outside_request_is_blocked(browser_ok):
 @pytest.mark.browser
 def test_broken_chart_still_prints(db, ctx, browser_ok):
     v = service.view(db, 1, Filters(state="Bihar"))
-    panel = next(p for p in v["sections"]["explore"] if p["renderer"] == "apexcharts")
+    panel = next(p for p in v["sections"]["explore"]
+                 if p["renderer"] == "apexcharts" and p["type"] in render.EVIDENCE_TYPES)
     panel["option"] = {"chart": {"type": "no-such-chart"}, "series": "broken"}
     t0 = time.monotonic()
     with printer.Printer() as p:

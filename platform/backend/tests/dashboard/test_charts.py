@@ -185,6 +185,15 @@ def test_trend_and_bump():
     assert _points(opt)[1]["tip"] == "Bihar: rank 1 in 2019"
 
 
+def test_projection_option_has_dashed_projection():
+    opt = _check(line.projection(["2016", "2017", "2018"], [70.0, 72.0, 74.0],
+                                 ["2019", "2020"], [76.0, 78.0], [75.0, 76.5], [77.0, 79.5], "%"),
+                 clickable=False, kind="line")
+    assert [s["name"] for s in opt["series"]] == ["Actual", "Projection", "Likely low", "Likely high"]
+    assert opt["stroke"]["dashArray"] == [0, 6, 2, 2]
+    assert opt["nimbli"]["axes"] == {"y": "%"}
+
+
 def test_heatmap_missing_cells_have_empty_text():
     opt = heatmap.place_indicator_heatmap(["A", "B"], [{"label": "x"}, {"label": "y"}],
                                           [{"x": 0, "y": 0, "score": 50, "text": "5", "tip": "A: 5"}])
