@@ -523,6 +523,41 @@ Style `.nimbli-legend` (background, small text, `i` = a 14×10 colour swatch) an
 
 ---
 
+## 8a. Reports (PDFs)
+
+The Report page uses the same filter bar (§5) plus places and a design. The backend prints
+each place's PDF from the same `/view` answer, so a report always matches the Dashboard.
+
+| Step | Call |
+|---|---|
+| Design picker | `GET /dashboard-report/designs` → `[{key, label, colours: [4 swatches]}]` |
+| Generate | `POST /dashboard-report/reports` (below) → 202 `{job_id, status, design}` |
+| Progress | poll `GET /dashboard-report/reports/{job_id}` every 2 s until `succeeded` / `failed` |
+| View list | `GET /dashboard-report/reports?survey_id=` → `{reports: [{job_id, status, created_at, design, filters, survey_name, files, zip_url}]}`, newest first |
+
+```json
+{ "survey_id": 102,
+  "filters": { "period": "2024-2025|MonthUpToMarch", "theme": "Health", "indicator": "KPI-10", "level": null },
+  "places": [{ "state": "All India" }, { "state": "Bihar" }, { "state": "Bihar", "district": "Patna" }],
+  "all_states": false,
+  "design": "blocks",
+  "survey_name": "Maternal health review 2025" }
+```
+
+- `filters` = the current filter bar without state/district; `design` omitted = the survey's
+  last design; `survey_name` is printed on the cover (we don't store survey names).
+- 422: no place, unknown design, or a filter the survey doesn't have. 404: nothing merged.
+- Each `files[]` entry: `place`, `slug`, `status`, `error` (show it when failed), `layout`
+  (`simple` = printed without the report browser: show a small "simple layout" tag), `pages`,
+  `url`, `presigned_url`, `expires_at`.
+- **Download:** open `url` in a new tab (`<a href=… target="_blank" rel="noopener">`). It is our
+  stable address and answers with a **302 to S3**: a proxy in between must pass the redirect to
+  the browser, not follow it. Or open `presigned_url` directly while `expires_at` is in the
+  future (refresh the list when older). `?download=true` on `url` = save instead of open.
+- **Share** is yours: share `url` (or your own link), never a `presigned_url` (it stops working
+  within minutes; S3 allows 7 days at most).
+- "Download all" = `zip_url`.
+
 ## 9. States to handle
 
 | State | Show |

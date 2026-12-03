@@ -1,23 +1,29 @@
-"""Dashboard overview and state reports.
+"""Dashboard overview and reports.
 
 GET  /dashboard-report/options        what a survey can report on (periods, places, figures)
 POST /dashboard-report/summary        cards, trend, per-place values, movers, insights (JSON)
-POST /dashboard-report/reports        one PDF per place, as a background job (202)
+GET  /dashboard-report/designs        the four report designs (for the picker)
+POST /dashboard-report/reports        one PDF per place from the Dashboard's filters, background job (202)
+GET  /dashboard-report/reports        a survey's reports, newest first (the View list)
 GET  /dashboard-report/reports/{id}   job status and one entry per place
-GET  /dashboard-report/reports/{id}/files/{slug}.pdf
+GET  /dashboard-report/reports/{id}/files/{slug}.pdf   opens the PDF (S3: 302 to a presigned link)
 GET  /dashboard-report/reports/{id}/all.zip
 """
+import io
+import zipfile
 from inspect import cleandoc
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.api_docs import errors, example
 from app.db.session import get_db
 from app.models import Job
-from app.modules.dashboard_report import service
+from app.modules.dashboard import service as dashboard
+from app.modules.dashboard.scope import FilterError, Filters
+from app.modules.dashboard_report import designs, reports, service, storage
 from app.modules.dashboard_report.summary import SummaryError
 from app.modules.jobs import service as jobs
 from app.modules.kpi.explorer import ExplorerError
@@ -60,14 +66,29 @@ class SummaryRequest(BaseModel):
     headline: str | None = Field(default=None, description="The figure behind trend, bars, movers and table.")
 
 
+class ReportPlace(BaseModel):
+    state: str = Field(description="A state, or 'All India'.")
+    district: str | None = Field(default=None, description="A district of that state.")
+
+
+class ReportFilters(BaseModel):
+    """The Dashboard's filters (GET /dashboards/{id}/filters) without the place."""
+    period: str | None = None
+    level: str | None = None
+    theme: str | None = None
+    indicator: str | None = None
+
+
 class ReportsRequest(BaseModel):
     survey_id: int
-    period: str | None = None
-    places: list[str] = Field(default_factory=list, max_length=60,
-                              description="States, and/or 'All India'. One PDF each.")
+    filters: ReportFilters = Field(default_factory=ReportFilters)
+    places: list[ReportPlace] = Field(default_factory=list, max_length=60,
+                                      description="One PDF each. `{\"state\": \"All India\"}` = the country.")
     all_states: bool = Field(default=False, description="Add every state of the survey.")
-    cards: list[str] | None = Field(default=None, max_length=8, description="Figure ids; default nimbli's six.")
-    headline: str | None = Field(default=None, description="The figure behind trend, bars, movers and table.")
+    design: str | None = Field(default=None, description=(
+        "radial_tiles | triangles | mosaic | blocks; default = this survey's last report's design, else blocks."))
+    survey_name: str | None = Field(default=None, max_length=120,
+                                    description="Printed on the cover; default 'Survey <id>'.")
 
 
 def _context(db: Session, survey_id: int):
@@ -122,17 +143,46 @@ def report_summary(body: SummaryRequest, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get("/designs", summary="The four report designs")
+def report_designs() -> list[dict]:
+    """`colours` = four swatches to show in the picker."""
+    return designs.public()
+
+
 @router.post("/reports", status_code=202, summary="Make one PDF per place (background job)",
-             responses={202: example({"job_id": "…", "status": "queued"}, "Job started."),
+             responses={202: example({"job_id": "…", "status": "queued", "design": "blocks"}, "Job started."),
                         **errors(e404="The survey has no merged data to report on.",
-                                 e422="Choose at least one place, or all states.")})
+                                 e422="No place, unknown design, or a filter the survey doesn't have.")})
 def create_reports(body: ReportsRequest, db: Session = Depends(get_db)) -> dict:
-    """Poll `GET /dashboard-report/reports/{job_id}` for each place's PDF."""
+    """Each place is printed from `POST /dashboards/{id}/view` with these filters, so the PDF
+    matches the Dashboard. Poll `GET /dashboard-report/reports/{job_id}`."""
     if not body.places and not body.all_states:
         raise HTTPException(status_code=422, detail="Choose at least one place, or all states.")
-    _context(db, body.survey_id)  # fail now, not in the background, when there's no data
-    job = jobs.enqueue(db, JOB_TYPE, payload=body.model_dump())
-    return {"job_id": job.id, "status": job.status}
+    if body.design is not None and body.design not in designs.DESIGNS:
+        raise HTTPException(status_code=422, detail=(
+            f"Unknown design {body.design!r}; choose radial_tiles, triangles, mosaic or blocks."))
+    first = body.places[0] if body.places else None
+    flt = Filters.from_dict({**body.filters.model_dump(),
+                                       "state": first.state if first else None,
+                                       "district": first.district if first else None})
+    try:   # fail now, not in the background: nothing merged, unknown period / place / theme / indicator
+        dashboard.validate(db, body.survey_id, flt)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (FilterError, ExplorerError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    payload = body.model_dump()
+    payload["design"] = body.design or reports.last_design(db, body.survey_id)
+    job = jobs.enqueue(db, JOB_TYPE, payload=payload)
+    return {"job_id": job.id, "status": job.status, "design": payload["design"]}
+
+
+@router.get("/reports", summary="A survey's reports, newest first")
+def list_reports(survey_id: int = Query(...), limit: int = Query(20, ge=1, le=50),
+                 db: Session = Depends(get_db)) -> dict:
+    """The View list: each report job with its files (Download = open `url`, or `presigned_url`
+    before `expires_at`)."""
+    return {"reports": reports.history(db, survey_id, limit)}
 
 
 def _job(db: Session, job_id: str) -> Job:
@@ -145,27 +195,40 @@ def _job(db: Session, job_id: str) -> Job:
 @router.get("/reports/{job_id}", summary="Report job status and files",
             responses={200: example({
                 "job_id": "…", "status": "succeeded", "progress": "…", "error": None, "request": {"…": "…"},
-                "files": [{"place": "Bihar", "slug": "bihar", "status": "succeeded", "error": None,
-                           "url": "/dashboard-report/reports/…/files/bihar.pdf"}],
+                "files": [{"place": "Patna, Bihar", "slug": "patna-bihar", "status": "succeeded", "error": None,
+                           "layout": "themed", "stored": "s3", "design": "blocks", "pages": 9,
+                           "url": "/dashboard-report/reports/…/files/patna-bihar.pdf",
+                           "presigned_url": "https://…", "expires_at": "2026-12-03T10:05:00+00:00"}],
                 "zip_url": "/dashboard-report/reports/…/all.zip"}), **errors(e404="Report job not found.")})
 def report_status(job_id: str, db: Session = Depends(get_db)) -> dict:
-    """One entry per place; `url` is set once that place's PDF is ready. `zip_url` once any is."""
+    """One entry per place; `url` is set once that place's PDF is ready. `zip_url` once any is.
+    `layout: simple` = printed without the report browser (old layout)."""
     job = _job(db, job_id)
-    files = [{**f, "url": f"/dashboard-report/reports/{job.id}/files/{f['slug']}.pdf"
-              if f["status"] == "succeeded" else None}
-             for f in (job.result or {}).get("files") or []]
+    files = reports.files_public(job)
     return {"job_id": job.id, "status": job.status, "progress": job.progress, "error": job.error,
             "request": (job.result or {}).get("request"), "files": files,
             "zip_url": f"/dashboard-report/reports/{job.id}/all.zip" if any(f["url"] for f in files) else None}
 
 
-@router.get("/reports/{job_id}/files/{name}.pdf", summary="One place's PDF",
+def _file(job: Job, name: str) -> dict | None:
+    return next((f for f in (job.result or {}).get("files") or []
+                 if f.get("slug") == name and f.get("status") == "succeeded"), None)
+
+
+@router.get("/reports/{job_id}/files/{name}.pdf", summary="Open one place's PDF",
             responses={200: {"description": "The PDF (`download=true` = as attachment).",
                              "content": {"application/pdf": {}}},
+                       302: {"description": "Stored on S3: redirect to a short-lived presigned link."},
                        **errors(e404="No such report file.")})
 def report_file(job_id: str, name: str, download: bool = False, db: Session = Depends(get_db)):
-    path = service.pdf_path(_job(db, job_id), name)
-    if path is None:
+    job = _job(db, job_id)
+    entry = _file(job, name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="No such report file.")
+    if entry.get("stored") == "s3":
+        return RedirectResponse(storage.link(job.id, name, download=download)[0], status_code=302)
+    path = storage.local_path(job.id, name)
+    if not path.exists():
         raise HTTPException(status_code=404, detail="No such report file.")
     disposition = "attachment" if download else "inline"
     return FileResponse(path, media_type="application/pdf", filename=f"{name}.pdf",
@@ -176,6 +239,14 @@ def report_file(job_id: str, name: str, download: bool = False, db: Session = De
             responses={200: {"description": "The zip.", "content": {"application/zip": {}}},
                        **errors(e404="Report job not found.")})
 def report_zip(job_id: str, db: Session = Depends(get_db)) -> Response:
-    data = service.zip_bytes(_job(db, job_id))
-    return Response(data, media_type="application/zip",
+    job = _job(db, job_id)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for f in (job.result or {}).get("files") or []:
+            if f.get("status") != "succeeded":
+                continue
+            data = storage.read(job.id, f["slug"], f.get("stored") or "local")
+            if data is not None:
+                archive.writestr(f"{f['slug']}.pdf", data)
+    return Response(buffer.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="reports_{job_id[:8]}.zip"'})

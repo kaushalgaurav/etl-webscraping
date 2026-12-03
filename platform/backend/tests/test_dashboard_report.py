@@ -315,7 +315,7 @@ def test_endpoints_options_summary_and_report_job(db):
     assert card(summary.json(), COL)["value"] == 8
     assert card(summary.json(), "web_clinics_home_deliveries")["value"] == 7
 
-    resp = client.post("/dashboard-report/reports", json={"survey_id": s, "places": ["All India"],
+    resp = client.post("/dashboard-report/reports", json={"survey_id": s, "places": [{"state": "All India"}],
                                                          "all_states": True})
     assert resp.status_code == 202, resp.text
     job_id = resp.json()["job_id"]
