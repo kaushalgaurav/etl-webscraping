@@ -43,8 +43,8 @@ options) that the PDFs should follow in style.
   Download link.
 - Recommendations, "Voices from the field", photos, quotes: template pages
   whose text a person writes. No model writes text here, so they are left out.
-- Logos and QR codes (template "Graphic Area" boxes): left out until logo files
-  are given (see "Open").
+- Client / partner logos and QR codes (template "Graphic Area" boxes): left
+  out until files are given (see "Open").
 - Deleting reports or S3 lifecycle rules.
 - Copying the templates exactly. They are a style guide (theme), not a layout
   to fill in word for word.
@@ -357,7 +357,19 @@ and a disabled Share.
 - One report browser at a time.
 - Key Findings uses each finding's own chart; "Where to act" panels follow.
 
+### Sambodhi logo (given by the user, 2026-12-03)
+
+The black-and-red Sambodhi wordmark goes top-left on the front cover and the
+back cover, where the templates put "Sambodhi logo". Three coloured covers are
+dark (Radial Tiles #26327D, Triangles #364E9E, Mosaic #2E6CB0), so they use a
+**reversed** copy (black letters → white, red ring kept); Blocks (#69BDD7)
+and the white back cover use the original. Files:
+`templates/assets/sambodhi-logo.<svg|png>` and `sambodhi-logo-reversed.<…>`
+(the reversed one made from the original unless an official white version is
+supplied). `Design.logo` = `"normal"` | `"reversed"` for the cover.
+
 ## Open
 
-- Logos for the cover / back cover (Sambodhi, client): none given yet; the
-  boxes are left out until files are provided.
+- Client / partner logos for the cover and back cover: none given yet.
+- An official white (reversed) Sambodhi logo, if one exists; otherwise ours is
+  derived from the colour file.
