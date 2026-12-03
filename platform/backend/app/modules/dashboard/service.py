@@ -86,7 +86,20 @@ def _visible(ctx: Context, config: dict) -> list[figs.Figure]:
     return [f for f in ctx.figures if f.id not in hidden]
 
 
-def _cards_and_headline(figures: list[figs.Figure], config: dict) -> tuple[list[str], str | None]:
+def _cards_and_headline(figures: list[figs.Figure], config: dict,
+                        meanings: dict[str, meaning.Meaning] | None = None,
+                        theme: str | None = None) -> tuple[list[str], str | None]:
+    """Configure's (or the default) cards and headline. With a theme, only that
+    theme's figures: the chosen cards inside it, else the default rule run on them."""
+    if theme is not None:
+        themed = [f for f in figures if meanings is not None and _theme_ok(meanings[f.id], theme)]
+        if not themed:
+            raise FilterError(f"No figures in the {theme} theme.")
+        ids = {f.id for f in themed}
+        chosen = [c for c in (config.get("cards") or figs.default_cards(figures)) if c in ids]
+        cards = (chosen or figs.default_cards(themed))[:figs.MAX_CARDS]
+        headline = config.get("headline") if config.get("headline") in ids else figs.default_headline(themed, cards)
+        return cards, headline
     ids = {f.id for f in figures}
     cards = [c for c in (config.get("cards") or figs.default_cards(figures)) if c in ids][:figs.MAX_CARDS]
     headline = config.get("headline") if config.get("headline") in ids else figs.default_headline(figures, cards)
@@ -159,10 +172,12 @@ class _State:
         self.figures = _visible(self.ctx, self.config)
         self.meanings = meaning.load(db, survey_id, self.ctx.figures)
         self.scope = resolve(self.ctx, flt)
-        self.cards, self.headline = _cards_and_headline(self.figures, self.config)
+        self.cards, self.headline = _cards_and_headline(self.figures, self.config, self.meanings, flt.theme)
         indicator = flt.indicator or self.headline
         if indicator not in {f.id for f in self.figures}:
             raise FilterError(f"Unknown indicator {indicator!r}.")
+        if not _theme_ok(self.meanings[indicator], flt.theme):
+            raise FilterError(f"{self.meanings[indicator].label} is not in the {flt.theme} theme.")
         self.indicator = indicator
         self.filters = Filters(period=self.scope.period.key, state=self.scope.state,
                                district=self.scope.district, level=self.scope.level,
@@ -192,6 +207,12 @@ def _candidates(st: _State, figures: list[figs.Figure], sv: ScopeValues,
             base_label=st.meanings[m.base].label if m.base in st.meanings else "",
             scope_state=st.scope.state))
     return out
+
+
+def validate(db: Session, survey_id: int, flt: Filters) -> None:
+    """Check the filters as view() would (period, place, theme, indicator) without
+    computing any value. Raises SummaryError (nothing merged) or FilterError."""
+    _State(db, survey_id, flt)
 
 
 def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None = None,

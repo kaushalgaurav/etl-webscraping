@@ -128,7 +128,7 @@ built (leave it out for the full page). No AI model runs during `/view`, `/panel
 | State | `states` | `name` | First option **All India** = send `state=All India` (or leave it out). `count` = districts with values; a state with only state-level figures (live feeds) shows `0`. Only states with values **in the chosen period** are listed. |
 | District | `districts` | `name` | Empty until a state is chosen. Disable the control when empty. |
 | Level | `levels` | `state` / `district` | Only at All India: "show states" or "show all districts". Hide the control when only one level is offered. |
-| Theme | `themes` | `name` | Narrows the figures used for findings and Explore. |
+| Theme | `themes` | `name` | Narrows everything to that theme: the cards, the findings, the `indicators` list and the default indicator. Every theme stays listed. An indicator from another theme is a 422, so **clear the indicator when the theme changes**. |
 | Indicator | `indicators` | `id` | The figure the Explore section is about. Show `label` (already the configured name). Leave empty = the survey's headline figure. Hidden figures are not listed. |
 
 Show each option's `count` in brackets: `Bihar (38)`.
@@ -141,6 +141,9 @@ Show each option's `count` in brackets: `Bihar (38)`.
   state although you sent no state.
 - After `/view`, `view.filters` is the resolved set (it includes the indicator chosen by
   default). Write it back to the query string.
+- With a theme chosen, `view.filters.indicator` is that theme's default figure and `cards`
+  hold only that theme's figures (Configure's cards inside the theme, else the default rule
+  run on the theme). A theme with no figures is a 422.
 
 ### 5.3 Merging a click into the filters
 

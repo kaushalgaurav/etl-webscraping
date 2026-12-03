@@ -83,7 +83,10 @@ def options(ctx: Context, filters: Filters, themes: dict[str, str],
     """What a viewer can pick. `themes` maps figure id -> theme name; `figures` are the
     ones the survey's config doesn't hide (default: all) and `labels` their names."""
     scope = resolve(ctx, filters)
-    shown = ctx.figures if figures is None else figures
+    visible = ctx.figures if figures is None else figures
+    shown = visible
+    if filters.theme is not None:   # a theme narrows the indicator list (and its default)
+        shown = [f for f in visible if themes.get(f.id) == filters.theme]
     labels = labels or {}
     by_state = _districts_with_values(ctx, scope.period)
     # A state with only state-level values (live feeds) is offered with 0 districts.
@@ -102,7 +105,7 @@ def options(ctx: Context, filters: Filters, themes: dict[str, str],
     district_level = ["district"] if has_district_level(ctx) else []
     levels = (district_level or ["state"]) if scope.state else ["state"] + district_level
     theme_counts: dict[str, int] = {}
-    for f in shown:
+    for f in visible:   # every theme stays listed, so the viewer can switch
         if f.id in themes:
             theme_counts[themes[f.id]] = theme_counts.get(themes[f.id], 0) + 1
     defaults = Filters(period=scope.period.key, state=scope.state, district=scope.district,
