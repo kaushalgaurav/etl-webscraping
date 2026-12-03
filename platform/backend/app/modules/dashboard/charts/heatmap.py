@@ -28,7 +28,7 @@ def _rows(rows: list[str], columns: list[str], cells: list[dict], colour) -> lis
         for x, col in enumerate(columns):
             c = by.get((y, x))
             if c is None:
-                data.append(point(col, None))
+                data.append(point(col, None, tip="no value", text=""))
                 continue
             fill = colour(c.get("score"))
             data.append(point(col, c.get("score"), tip=c.get("tip"), text=c.get("text") or "",

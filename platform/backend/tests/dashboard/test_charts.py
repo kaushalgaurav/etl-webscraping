@@ -185,6 +185,14 @@ def test_trend_and_bump():
     assert _points(opt)[1]["tip"] == "Bihar: rank 1 in 2019"
 
 
+def test_heatmap_missing_cells_have_empty_text():
+    opt = heatmap.place_indicator_heatmap(["A", "B"], [{"label": "x"}, {"label": "y"}],
+                                          [{"x": 0, "y": 0, "score": 50, "text": "5", "tip": "A: 5"}])
+    cells = [d for s in opt["series"] for d in s["data"]]
+    assert all(d.get("text") is not None for d in cells)
+    assert [d["text"] for d in cells if d["y"] is None] == ["", "", ""]
+
+
 def test_histogram():
     opt = _check(histogram.histogram([(70.0, 75.0, 3), (75.0, 80.0, 5)], "%", "districts"),
                  clickable=False, kind="bar")
