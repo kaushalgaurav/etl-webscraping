@@ -13,6 +13,7 @@ from app.modules.dashboard_report.storage import StorageError
 
 @pytest.fixture
 def s3(monkeypatch):
+    storage._client.cache_clear()   # a client made outside moto must not be reused inside it
     with mock_aws():
         client = boto3.client("s3", region_name="ap-south-1")
         client.create_bucket(Bucket="test-bucket",
@@ -51,5 +52,22 @@ def test_link_inline_or_attachment(s3):
 
 def test_put_failure_raises_storage_error(monkeypatch):
     monkeypatch.setattr(settings, "aws_bucket", "no-such-bucket-here")
+    storage._client.cache_clear()
     with mock_aws(), pytest.raises(StorageError, match="Could not store the PDF"):
         storage.put("j1", "bihar", b"%PDF-x")
+
+
+def test_client_reused_and_short_timeouts(s3, monkeypatch):
+    import boto3 as boto
+
+    made = []
+    real = boto.client
+    monkeypatch.setattr(boto, "client", lambda *a, **k: made.append(k) or real(*a, **k))
+    storage._client.cache_clear()
+    storage.put("j1", "a", b"%PDF")
+    storage.link("j1", "a")
+    storage.link("j1", "a")
+    assert len(made) == 1
+    cfg = made[0]["config"]
+    tries = cfg.retries.get("total_max_attempts", cfg.retries.get("max_attempts", 99) + 1)  # botocore renames it
+    assert cfg.connect_timeout <= 10 and cfg.read_timeout <= 30 and tries <= 3

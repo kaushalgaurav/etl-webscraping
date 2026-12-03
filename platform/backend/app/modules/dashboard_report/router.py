@@ -15,7 +15,7 @@ from inspect import cleandoc
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, RedirectResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.api_docs import errors, example
@@ -80,6 +80,9 @@ class ReportFilters(BaseModel):
 
 
 class ReportsRequest(BaseModel):
+    # Fields of the old body (period, cards, headline) are refused, not silently ignored.
+    model_config = ConfigDict(extra="forbid")
+
     survey_id: int
     filters: ReportFilters = Field(default_factory=ReportFilters)
     places: list[ReportPlace] = Field(default_factory=list, max_length=60,

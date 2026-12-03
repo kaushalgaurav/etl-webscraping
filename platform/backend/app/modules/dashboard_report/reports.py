@@ -128,13 +128,9 @@ def _request(job: Job) -> dict:
 
 def history(db: Session, survey_id: int, limit: int = 20) -> list[dict]:
     """The survey's report jobs, newest first (scans the newest HISTORY_SCAN report jobs)."""
-    jobs = (db.query(Job).filter(Job.job_type == JOB_TYPE)
-            .order_by(Job.created_at.desc()).limit(HISTORY_SCAN).all())
     out = []
-    for job in jobs:
+    for job in _survey_jobs(db, survey_id):
         req = _request(job)
-        if str(req.get("survey_id")) != str(survey_id):
-            continue
         created = job.created_at.replace(tzinfo=job.created_at.tzinfo or timezone.utc) if job.created_at else None
         files = files_public(job)
         out.append({"job_id": job.id, "status": job.status, "progress": job.progress, "error": job.error,
@@ -147,10 +143,17 @@ def history(db: Session, survey_id: int, limit: int = 20) -> list[dict]:
     return out
 
 
+def _survey_jobs(db: Session, survey_id: int):
+    jobs = (db.query(Job).filter(Job.job_type == JOB_TYPE)
+            .order_by(Job.created_at.desc()).limit(HISTORY_SCAN).all())
+    return [j for j in jobs if str(_request(j).get("survey_id")) == str(survey_id)]
+
+
 def last_design(db: Session, survey_id: int) -> str:
-    for item in history(db, survey_id, limit=50):
-        if item["design"] in designs.DESIGNS:
-            return item["design"]
+    """Read from the requests only: no file links are made for this."""
+    for job in _survey_jobs(db, survey_id):
+        if _request(job).get("design") in designs.DESIGNS:
+            return _request(job)["design"]
     return designs.DEFAULT
 
 

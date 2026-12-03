@@ -22,6 +22,10 @@ from app.models import Dataset, Job, Source
 # 2 workers: enough to overlap a slow fetch with a quick one, low enough to
 # stay polite to the source portals.
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
+# Report PDFs print one at a time (one headless Chrome) on their own worker, so a long
+# report run or a second one waiting never takes a worker from fetches, merges and Searches.
+_report_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report")
+_OWN_POOL = {"state_reports": _report_executor}
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
 
@@ -72,7 +76,7 @@ def enqueue(
     db.commit()
     db.refresh(job)
 
-    _executor.submit(_run, job.id, payload)
+    _OWN_POOL.get(job_type, _executor).submit(_run, job.id, payload)
     return job
 
 
@@ -424,6 +428,7 @@ def _run_scrape_import_job(db: Session, job: Job, payload: dict) -> None:
 
 def shutdown() -> None:
     _executor.shutdown(wait=False, cancel_futures=True)
+    _report_executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _run_state_reports_job(db: Session, job: Job, payload: dict) -> None:

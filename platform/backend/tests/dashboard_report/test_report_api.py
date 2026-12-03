@@ -122,3 +122,10 @@ def test_old_jobs_still_listed_and_downloadable(db):
 def test_designs_endpoint():
     body = client.get("/dashboard-report/designs").json()
     assert [d["key"] for d in body] == ["radial_tiles", "triangles", "mosaic", "blocks"]
+
+
+def test_old_fields_are_refused_not_ignored(db):
+    s = _survey(db)
+    r = client.post("/dashboard-report/reports", json={"survey_id": s, "all_states": True,
+                                                       "period": "2023-2024|MonthUpToMarch"})
+    assert r.status_code == 422 and "period" in r.text

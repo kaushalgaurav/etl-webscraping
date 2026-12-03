@@ -144,3 +144,15 @@ def test_history_newest_first_for_the_survey(db):
     got = reports.history(db, 7001)
     assert [r["job_id"] for r in got] == [rows[2].id, rows[0].id]
     assert reports.last_design(db, 7001) == "triangles" and reports.last_design(db, 7999) == "blocks"
+
+
+def test_last_design_makes_no_s3_links(db, monkeypatch):
+    req = {"survey_id": 7101, "design": "mosaic", "places": [{"state": "Bihar"}]}
+    db.add(Job(job_type="state_reports", status="succeeded",
+               result={"request": req, "files": [{"slug": "bihar", "status": "succeeded", "stored": "s3"}]}))
+    db.commit()
+
+    calls = []
+    monkeypatch.setattr(reports.storage, "link", lambda *a, **k: calls.append(a) or ("u", datetime.now(timezone.utc)))
+    assert reports.last_design(db, 7101) == "mosaic"
+    assert calls == []   # reading the design must not presign file links

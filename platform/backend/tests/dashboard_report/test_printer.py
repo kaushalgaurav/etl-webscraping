@@ -73,3 +73,47 @@ def test_pages_are_not_shrunk_to_fit_wide_charts(db, ctx, browser_ok):
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         cover = pdf.pages[0]
         assert any(r["width"] > cover.width - 2 and r["height"] > cover.height - 2 for r in cover.rects)
+
+
+@pytest.mark.browser
+def test_websocket_is_refused(browser_ok):
+    """route() doesn't see WebSockets: the browser itself must refuse them."""
+    import socket
+    import threading
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    server.settimeout(4)
+    port = server.getsockname()[1]
+    got = []
+
+    def accept():
+        try:
+            conn, _ = server.accept()
+            got.append(conn.recv(200))
+            conn.close()
+        except OSError:
+            pass
+
+    t = threading.Thread(target=accept)
+    t.start()
+    page = (f'<html><body><script>try {{ new WebSocket("ws://127.0.0.1:{port}/x") }} catch (e) {{}}'
+            'setTimeout(() => window.reportReady = true, 1500)</script></body></html>')
+    with printer.Printer() as p:
+        p.pdf(page)
+    t.join()
+    server.close()
+    assert got == []
+
+
+@pytest.mark.browser
+def test_a_hung_page_is_cut_off_and_the_next_place_still_prints(browser_ok):
+    hung = "<html><body><script>while (true) {}</script></body></html>"
+    ok = "<html><body><p>fine</p><script>window.reportReady = true</script></body></html>"
+    t0 = time.monotonic()
+    with printer.Printer() as p:
+        with pytest.raises(printer.PrintError):
+            p.pdf(hung, timeout_s=3)
+        assert time.monotonic() - t0 < 20
+        assert p.pdf(ok).startswith(b"%PDF")
