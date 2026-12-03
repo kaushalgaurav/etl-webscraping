@@ -1,0 +1,23 @@
+/* triangles: colours from Sambodhi_Summary_Report_HTML (see scripts/build_report_designs.py). */
+:root {
+  --ink: #1B2A2E;
+  --muted: #55676B;
+  --rule: #C9D6D2;
+  --navy: #26327D;
+  --th-bg: #26327D;
+  --heading: #364E9E;
+  --accent: #C95885;
+  --soft: #FCF5F8;
+  --cover-bg: #364E9E;
+  --cover-year: #F6C6D8;
+  --cover-text: #FFFFFF;
+  --cover-sub: #DCE2F4;
+  --card-1-bg: #26327D;
+  --card-1-fg: #FFFFFF;
+  --card-2-bg: #364E9E;
+  --card-2-fg: #FFFFFF;
+  --card-3-bg: #E7A8C2;
+  --card-3-fg: #26327D;
+  --card-4-bg: #F6D9E5;
+  --card-4-fg: #26327D;
+}

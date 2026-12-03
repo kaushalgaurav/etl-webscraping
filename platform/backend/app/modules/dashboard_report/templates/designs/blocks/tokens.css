@@ -1,0 +1,23 @@
+/* blocks: colours from Sambodhi_Summary_Report_HTML (see scripts/build_report_designs.py). */
+:root {
+  --ink: #1B2A2E;
+  --muted: #55676B;
+  --rule: #C9D6D2;
+  --navy: #26327D;
+  --th-bg: #26327D;
+  --heading: #A53334;
+  --accent: #A53334;
+  --soft: #FBEFF4;
+  --cover-bg: #69BDD7;
+  --cover-year: #26327D;
+  --cover-text: #26327D;
+  --cover-sub: #26327D;
+  --card-1-bg: #26327D;
+  --card-1-fg: #FFFFFF;
+  --card-2-bg: #A53334;
+  --card-2-fg: #FFFFFF;
+  --card-3-bg: #69BDD7;
+  --card-3-fg: #26327D;
+  --card-4-bg: #F2C9D9;
+  --card-4-fg: #26327D;
+}
