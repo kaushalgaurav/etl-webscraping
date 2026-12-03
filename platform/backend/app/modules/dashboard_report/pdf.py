@@ -520,7 +520,8 @@ def _about(summary: dict, s: dict) -> list:
     return [_p("ABOUT THIS REPORT", s["h2"])] + [_p(t, s["small"]) for t in lines]
 
 
-def render(summary: dict) -> bytes:
+def render(summary: dict, notice: str | None = None) -> bytes:
+    """`notice`: one line printed first on page 1 (e.g. why the simple layout is used)."""
     s = _styles()
     buffer = io.BytesIO()
     title = f"{summary['scope']['name']} · {summary['period']['label']}"
@@ -535,7 +536,8 @@ def render(summary: dict) -> bytes:
 
     doc = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=MARGIN, rightMargin=MARGIN,
                             topMargin=MARGIN, bottomMargin=0.6 * inch, title=title, author="Nimbli")
-    story = [_header(summary, s), Spacer(1, 8)]
+    story = [Paragraph(escape(notice), s["small"]), Spacer(1, 4)] if notice else []
+    story += [_header(summary, s), Spacer(1, 8)]
     cards = _cards(summary, s)
     if cards is not None:
         story.append(cards)

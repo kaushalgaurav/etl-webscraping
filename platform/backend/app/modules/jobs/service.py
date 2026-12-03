@@ -428,7 +428,7 @@ def shutdown() -> None:
 
 def _run_state_reports_job(db: Session, job: Job, payload: dict) -> None:
     """One PDF per chosen place (Report page)."""
-    from app.modules.dashboard_report.service import run_job
+    from app.modules.dashboard_report.reports import run_job
 
     def update(**fields) -> None:
         if fields.get("status") in ("succeeded", "failed"):
