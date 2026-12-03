@@ -169,11 +169,11 @@ git commit -m "feat(reports): store report PDFs on S3, or the local folder witho
 **Files:**
 - Create: `app/modules/dashboard_report/designs.py`
 - Create: `app/modules/dashboard_report/templates/designs/<key>/tokens.css`, `cover.svg`, `back.svg` for the four keys
-- Create: `app/modules/dashboard_report/templates/assets/` → `apexcharts.min.js` (3.54.1), `leaflet.js` + `leaflet.css` (1.9.4), `WorkSans-300.woff2`, `-400`, `-500`, `-600`, `-700`, `OFL.txt`
+- Create: `app/modules/dashboard_report/templates/assets/` → `apexcharts.min.js` (3.54.1), `leaflet.js` + `leaflet.css` (1.9.4), `WorkSans-300.woff2`, `-400`, `-500`, `-600`, `-700`, `OFL.txt`, `sambodhi-logo.<svg|png>` (user's file), `sambodhi-logo-reversed.<svg|png>` (derived: SVG = swap the black fills to `#FFFFFF`; PNG = Pillow, every dark pixel to white keeping alpha, red untouched)
 - Test: `tests/dashboard_report/test_designs.py`
 
 **Interfaces:**
-- Produces: `@dataclass(frozen=True) class Design: key: str; label: str; swatches: tuple[str, str, str, str]; palette: tuple[str, ...]` (series colours for `Apex.colors`); `DESIGNS: dict[str, Design]`; `DEFAULT = "blocks"`; `public() -> list[dict]` → `[{"key", "label", "colours": [4 swatches]}]` in the order radial_tiles, triangles, mosaic, blocks; `TEMPLATES_DIR`, `ASSETS_DIR: Path`; `asset_names() -> set[str]`.
+- Produces: `@dataclass(frozen=True) class Design: key: str; label: str; swatches: tuple[str, str, str, str]; palette: tuple[str, ...]; logo: str` (series colours for `Apex.colors`; `logo` = `"reversed"` for radial_tiles / triangles / mosaic, `"normal"` for blocks); `DESIGNS: dict[str, Design]`; `DEFAULT = "blocks"`; `public() -> list[dict]` → `[{"key", "label", "colours": [4 swatches]}]` in the order radial_tiles, triangles, mosaic, blocks; `TEMPLATES_DIR`, `ASSETS_DIR: Path`; `asset_names() -> set[str]`.
 
 Source material: `Sambodhi_Summary_Report_HTML/Option1_RadialTiles` (radial_tiles), `Option2_Triangles`, `Option3_Mosaic`, `Option4_Blocks`. From each, `pages/02_FrontCover_Colour.html` → `cover.svg` (the `<svg>` art and the background colour; drop logo boxes), `pages/07_BackCover_White.html` → `back.svg`, and the colour tokens (`--ink` #1B2A2E, `--muted` #55676B, `--rule` #C9D6D2, primary/accent/card colours, top-bar colours) into `tokens.css` as CSS custom properties only. Swatches = the four most-used brand colours of each option (e.g. blocks: `#26327D #A53334 #69BDD7 #F2C9D9`).
 
@@ -192,6 +192,13 @@ def test_each_design_has_tokens_and_art():
         assert (folder / "tokens.css").read_text().count("--") >= 6
         for art in ("cover.svg", "back.svg"):
             assert (folder / art).read_text().lstrip().startswith("<svg")
+
+def test_logo_variant_per_cover():
+    assert {k: d.logo for k, d in designs.DESIGNS.items()} == {
+        "radial_tiles": "reversed", "triangles": "reversed", "mosaic": "reversed", "blocks": "normal"}
+    names = designs.asset_names()
+    assert any(n.startswith("sambodhi-logo.") for n in names)
+    assert any(n.startswith("sambodhi-logo-reversed.") for n in names)
 
 def test_assets_vendored_and_no_remote_fonts():
     assert {"apexcharts.min.js", "leaflet.js", "leaflet.css", "WorkSans-400.woff2"} <= designs.asset_names()
