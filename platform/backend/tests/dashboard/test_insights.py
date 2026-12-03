@@ -1,4 +1,6 @@
 """Indicator, overall and focus insights from fixed rules."""
+import re
+
 import pytest
 
 from app.llm.guard import unsupported_numbers
@@ -16,7 +18,7 @@ def ctx(monkeypatch):
     return box
 
 
-def _cands_scope(db, flt: Filters):
+def _state_cands(db, flt: Filters):
     st = service._State(db, 1, flt)
     ctx, scope = st.ctx, st.scope
     cand_figs = service._candidate_figures(st.figures, st.meanings, st.cards + [st.indicator], flt.theme)
@@ -27,8 +29,13 @@ def _cands_scope(db, flt: Filters):
     return st, cands, scope, trends
 
 
+def _cands_scope(db, flt: Filters):
+    _, cands, scope, _ = _state_cands(db, flt)
+    return cands, scope
+
+
 def _blocks(db, flt: Filters):
-    st, cands, scope, trends = _cands_scope(db, flt)
+    st, cands, scope, trends = _state_cands(db, flt)
     prev = fr.previous_slice(st.ctx.slices, scope.period)
     prev_label = prev.label if prev else None
     latest = bool(st.ctx.slices) and scope.period.key == rules.distinct_slices(st.ctx, st.ctx.slices[-1])[-1].key
@@ -72,3 +79,39 @@ def test_change_mentions_previous_period(db, ctx):
 def test_unreadable_labels():
     assert not insights.readable("6abcd621571f4e0b9a") and not insights.readable("field_12")
     assert insights.readable("Maternal deaths per 1,000 deliveries")
+
+
+def test_momentum_counts(db, ctx):
+    o = insights.overall(*_cands_scope(db, Filters(state="Bihar")), "2018-2019", set())
+    m = next(i for i in o if i["type"] == "momentum")
+    assert "since 2018-2019" in m["sentence"] and re.search(r"Of \d+ indicators", m["sentence"])
+
+
+def test_against_parent_only_below_india(db, ctx):
+    assert not [i for i in insights.overall(*_cands_scope(db, Filters()), "2018-2019", set())
+                if i["type"] == "against_parent"]
+    o = insights.overall(*_cands_scope(db, Filters(state="Bihar")), "2018-2019", set())
+    assert any(i["type"] == "against_parent" and "India" in i["sentence"] for i in o)
+
+
+def test_focus_places_ordered_with_reasons(db, ctx):
+    f = insights.focus(*_cands_scope(db, Filters()), "2018-2019")
+    scores = [p["score"] for p in f["places"]]
+    assert scores == sorted(scores, reverse=True) and len(scores) <= 5
+    for p in f["places"]:
+        assert p["place"] in p["sentence"] and (p["behind"] >= 2 or p["worse"] >= 2)
+
+
+def test_district_scope_focus_is_about_the_district(db, ctx):
+    f = insights.focus(*_cands_scope(db, Filters(state="Bihar", district="Gaya")), "2018-2019")
+    assert f["places"] == [] and "Gaya" in f["district"]["sentence"]
+
+
+def test_overall_at_most_six_and_numbers_listed(db, ctx):
+    o = insights.overall(*_cands_scope(db, Filters()), "2018-2019", set())
+    assert len(o) <= 6
+    for i in o:
+        for n in i["numbers"]:
+            assert n["text"] in i["sentence"]
+        assert unsupported_numbers(i["sentence"], [n["value"] for n in i["numbers"]]) == [], i["sentence"]
+
