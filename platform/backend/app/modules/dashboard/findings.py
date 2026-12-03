@@ -181,7 +181,7 @@ def _ranking_proof(c: Candidate, highlight: str, key: str) -> Panel:
         names = {p for p, _ in ordered[:5] + ordered[-5:]} | {highlight}
         ordered = [(p, v) for p, v in ordered if p in names]
     items = [{"name": p, "value": round(v, 4), "text": fmt.value(v, c.figure.unit),
-              "tip": f"{p}: {fmt.value(v, c.figure.unit)}", "filter": rules.filter_for_place(c.values, c.scope_state, p)} for p, v in reversed(ordered)]
+              "tip": f"{p}: {fmt.value(v, c.figure.unit)}", "filter": rules.filter_for_place(c.values, c.scope_state, p)} for p, v in ordered]
     overall = c.values.overall.get(c.fid)
     ref = ("Overall", round(overall, 4)) if stats.is_number(overall) else None
     return _panel(key, "ranking", c.label, "The place against the others", [c.fid],
@@ -275,7 +275,7 @@ def gap_to_parent(c: Candidate, scope: Scope) -> list[Finding]:
              {"name": place, "value": round(v, 4), "text": fmt.value(v, c.figure.unit),
               "tip": f"{place}: {fmt.value(v, c.figure.unit)}"}]
     proof = _panel(key, "gap", c.label, "The place against its parent",
-                   [c.fid], bars.dot_plot(items, c.figure.unit, None), height=160)
+                   [c.fid], bars.ranked_bars(items, c.figure.unit, None, highlight=place), height=160)
     return [Finding(key, "gap", sentence, t.numbers, size * 1.0 * rel,
                     {"size": size, "reach": 1.0, "reliability": rel}, [c.fid], _filter_for(c, scope), proof)]
 
@@ -328,7 +328,7 @@ def change(c: Candidate, scope: Scope) -> list[Finding]:
         size = min(1.0, biggest / spread) if spread > 0 else 0.5
         places = [x[0] for x in (a, b) if x]
         reach, rel = _reach(c, places), _reliability(c, len(deltas))
-        chosen = sorted(([a] if a else []) + ([b] if b else []), key=lambda kv: kv[1])
+        chosen = sorted(([a] if a else []) + ([b] if b else []), key=lambda kv: -kv[1])
         items = [{"name": p, "value": round(d, 4), "text": fmt.change(d, c.figure.unit, c.figure.change_kind),
                   "tip": f"{p}: {fmt.change(d, c.figure.unit, c.figure.change_kind)}",
                   "verdict": "better" if (d > 0) == up else "worse"} for p, d in chosen]
@@ -543,7 +543,7 @@ def _shortfall_bars(c: Candidate, short: dict[str, float]) -> dict:
     top = sorted(short.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
     items = [{"name": p, "value": round(v), "text": fmt.value(round(v), ""),
               "tip": f"{p}: {fmt.value(round(v), '')}",
-              "filter": rules.filter_for_place(c.values, c.scope_state, p)} for p, v in reversed(top)]
+              "filter": rules.filter_for_place(c.values, c.scope_state, p)} for p, v in top]
     return bars.breakdown_bars(items, "", stacked=False)
 
 

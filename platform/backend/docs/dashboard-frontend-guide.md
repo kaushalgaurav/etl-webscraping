@@ -15,8 +15,9 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
    tables, live feeds. Two surveys can look completely different; that is intended.
 2. **The backend computes, Laravel draws.** Never compute, sum, average, round, re-rank or
    re-derive a number. Show the `*_text` fields as they come.
-3. **Every chart is an ECharts 5.6 `option`.** Pass it to `chart.setOption(option)` unchanged,
-   in **one generic chart box**. No chart-type-specific code, no custom charts.
+3. **Every chart is an ApexCharts 3.54.1 `option`, every map a Leaflet 1.9.4 payload.** Draw
+   them unchanged in **one generic ApexCharts box** and **one Leaflet map component**. No
+   chart-type-specific code, no custom charts.
 4. **Only send what passes.** The backend leaves out panels and findings that don't fit the
    data. Never draw a "No data" box; leave the section out.
 5. **Flags and notes are never hidden.** A card or panel with `flags` shows them.
@@ -66,13 +67,13 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 
 1. **Load:** read the filters from the page's query string → `GET /dashboards/{id}/filters`
    with them → draw the filter bar → `POST /dashboards/{id}/view` with them.
-2. **Draw:** `await ensureMaps(view.meta.maps)` (§8), then findings, cards, `sections.act`,
-   `sections.explore`, notes.
+2. **Draw:** findings, cards, `sections.act`, `sections.explore`, notes. Each panel by its
+   `renderer` (§7): ApexCharts box, Leaflet map (outlines fetched once per name, §8) or table.
 3. **Filter change or chart click:** merge the new filter (§5.3), put the result in the query
-   string, dispose the old chart boxes, call `/filters` and `/view` again. Keep the old
+   string, destroy the old charts and maps, call `/filters` and `/view` again. Keep the old
    content on screen, dimmed, until the answer arrives.
 4. **Chart-type switch on one panel:** `POST /dashboards/{id}/panel` and redraw only that box (§7.4).
-5. **Light/dark switch:** dispose and re-init every box with the other ECharts theme; same JSON.
+5. **Light/dark switch:** destroy and redraw every box with the other theme; same JSON.
 
 ---
 
@@ -83,7 +84,7 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 | `GET /dashboards/{survey_id}/filters?period=&state=&district=&level=&theme=&indicator=` | Filter bar options with counts, and `defaults` (§5) |
 | `POST /dashboards/{survey_id}/view` | The whole page for one set of filters (§6) |
 | `POST /dashboards/{survey_id}/panel` | One panel again, optionally as another chart type (§7.4) |
-| `GET /dashboards/maps/{name}.geojson` | Map outlines named in `meta.maps`; register once (§8) |
+| `GET /dashboards/maps/{name}.geojson` | Map outlines (longitude/latitude) named in a map panel; fetch once (§8) |
 | `GET /dashboards/{survey_id}/export.csv?<same filters>` | The Explore table as CSV (UTF-8 with BOM) |
 | `GET /dashboards/{survey_id}/figures` | Configure: every figure with its meaning (§10) |
 | `GET /dashboards/{survey_id}/config` | Configure: the survey's settings + `version` |
@@ -243,16 +244,16 @@ Each is a list of panels, already in display order. Every panel:
 
 ```json
 {
-  "key": "explore.ranking", "type": "ranking", "section": "explore",
+  "key": "explore.ranking", "type": "ranking", "section": "explore", "renderer": "apexcharts",
   "title": "Institutional Delivery Rate: states ranked",
   "why": "36 states with values → sorted bars; top and bottom 10 shown",
   "figures": ["KPI-10"],
   "size": "tall", "height": 580,
-  "alternatives": ["dot_plot"],
+  "alternatives": [],
   "interactions": { "click": "filter" },
   "flags": [],
   "maps": [],
-  "option": { … }            // or "rows": [ … ] for the table panel
+  "option": { … }            // "map" for renderer leaflet, "rows" for renderer table
 }
 ```
 
@@ -262,12 +263,14 @@ Each is a list of panels, already in display order. Every panel:
 | `why` | Small grey text under the title (why this chart was chosen) |
 | `size` | Grid width: `full` = whole row; `half` = half row; `tall` = half row, taller. Stack to one column on phones. |
 | `height` | Chart height in px |
-| `option` | ECharts option → generic box (§7) |
-| `rows` | Only the `table` panel (§7.3) |
-| `alternatives` | Chart types this panel can switch to (§7.4). Empty = no switcher. |
+| `renderer` | `apexcharts` → `option` (§7.1) · `leaflet` → `map` (§8) · `table` → `rows` (§7.4) |
+| `option` | ApexCharts option → the generic box; `chart.height` already set |
+| `map` | Leaflet payload → the map component |
+| `rows` | Only the `table` panel (§7.4) |
+| `alternatives` | Chart types this panel can switch to (§7.3). Empty = no switcher. |
 | `interactions.click = "filter"` | Items are clickable; show a pointer cursor |
 | `flags` | Warning lines under the box |
-| `maps` | Map names the option needs (also collected in `meta.maps`) |
+| `maps` | Outline names a map panel needs (also collected in `meta.maps`) |
 
 `sections.act` ("Where to act") holds 0–2 panels (`act.behind_on_many`, `act.people_affected`);
 leave the section out when empty. `sections.explore` is about `filters.indicator`; title the
@@ -295,67 +298,143 @@ not empty. Types: `over_100`, `negative`, `low_coverage`, `reported_only`, `unma
 
 ```json
 { "prepared": false, "meaning_pending": [], "merged_at": "26 Nov 2026", "config_version": 0,
-  "generated_at": "03 Dec 2026, 12:22 PM IST", "echarts": "5.6.0",
+  "generated_at": "03 Dec 2026, 12:22 PM IST", "charts": { "apexcharts": "3.54.1", "leaflet": "1.9.4" },
   "maps": ["in-states"], "sources": ["Census", "HMIS"] }
 ```
 
-- `maps`: register these before drawing (§8).
+- `maps`: every outline name the page's maps use; you may prefetch them (§8).
 - `prepared = false`: small note "Preparing figure details… some figures are shown as neutral
   for now." (`meaning_pending` lists them.)
 - `sources`, `merged_at`, `generated_at`: footer text ("Census, HMIS · merged 26 Nov 2026").
-- `echarts`: the version the options are written for.
+- `charts`: the library versions the options and payloads are written for.
 
 ---
 
 ## 7. Drawing charts
 
-### 7.1 The one generic chart box
+Every panel says what draws it in `renderer`:
+
+| `renderer` | Body | Drawn by |
+|---|---|---|
+| `apexcharts` | `option` | the one generic ApexCharts box (§7.1) |
+| `leaflet` | `map` | the one Leaflet map component (§8) |
+| `table` | `rows` | the table (§7.4) |
+
+Libraries (exact versions):
 
 ```html
-<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
-<script>
-const API = '/etl';   // or the portal's proxy
+<script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1/dist/apexcharts.min.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+```
 
-// Once per page: register the map outlines the response needs (§8).
-async function ensureMaps(names) {
-  for (const n of names || []) {
-    if (!echarts.getMap(n)) {
-      const res = await fetch(`${API}/dashboards/maps/${n}.geojson`);
-      echarts.registerMap(n, await res.json());
-    }
+### 7.1 The one generic ApexCharts box
+
+The backend sends plain JSON, but ApexCharts formats tooltips, data labels and axis numbers
+through JavaScript functions. So every data point carries its own texts, and the option has
+a `nimbli` block saying which of three generic helpers to switch on:
+
+| Data point field | Meaning |
+|---|---|
+| `x`, `y` | ApexCharts' own values |
+| `fillColor` | the mark's colour (ApexCharts' own field) |
+| `tip` | the tooltip text, ready to show |
+| `text` | the data-label text, ready to show (e.g. "82.8%") |
+| `label_color` | colour of the data label on a filled cell (white or near-black) |
+| `filter` | merge into the filters on click |
+
+| `nimbli` field | Box does |
+|---|---|
+| `tips: true` | tooltip shows the point's `tip` |
+| `labels: true` | data labels show the point's `text` |
+| `label_colors: true` | data labels use the point's `label_color` |
+| `axes: {"x": "%"}` | numbers on those axes formatted with Indian grouping + the suffix (`""`, `"%"`, `" pts"`) |
+
+Copy this once; it serves every chart type:
+
+```js
+const API = '/etl';   // or the portal's proxy
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const fmtNum = v => (v === null || v === undefined || isNaN(v)) ? '' :
+  Number(v).toLocaleString('en-IN', {maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 1});
+
+function apexOptions(panel, onFilter) {
+  const o = JSON.parse(JSON.stringify(panel.option));       // never change the original
+  const n = o.nimbli || {};
+  delete o.nimbli;
+  const pt = (w, s, i) => ((w.config.series[s] || {}).data || [])[i] || {};
+  if (n.tips) {
+    o.tooltip = {...o.tooltip, custom: ({seriesIndex, dataPointIndex, w}) => {
+      const p = pt(w, seriesIndex, dataPointIndex);
+      return p.tip ? `<div class="nimbli-tip">${esc(p.tip)}</div>` : '';
+    }};
   }
+  if (n.labels) {
+    o.dataLabels = {...o.dataLabels, formatter: (val, {seriesIndex, dataPointIndex, w}) => {
+      const p = pt(w, seriesIndex, dataPointIndex);
+      return p.text !== undefined ? p.text : val;
+    }};
+  }
+  if (n.label_colors) {
+    o.dataLabels = {...o.dataLabels, style: {...(o.dataLabels.style || {}),
+      colors: [({seriesIndex, dataPointIndex, w}) => pt(w, seriesIndex, dataPointIndex).label_color || '#191919']}};
+  }
+  for (const [ax, unit] of Object.entries(n.axes || {})) {
+    const key = ax + 'axis';
+    const axis = o[key] || {};
+    o[key] = {...axis, labels: {...(axis.labels || {}), formatter: v => fmtNum(v) + unit}};
+  }
+  const click = (e, ctx, {seriesIndex, dataPointIndex, w}) => {
+    const p = pt(w, seriesIndex, dataPointIndex);
+    if (p.filter) onFilter(p.filter);
+  };
+  o.chart = {...o.chart, events: {dataPointSelection: click, markerClick: click}};
+  o.theme = {mode: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'};
+  return o;
 }
 
 // One box = one panel. It knows nothing about the chart type.
-function drawBox(el, panel, theme, onFilter) {
-  el.style.height = `${panel.height}px`;
-  const chart = echarts.init(el, theme);              // theme: your registered light/dark theme
+function drawApex(el, panel, onFilter) {
   try {
-    chart.setOption(panel.option);
+    const chart = new ApexCharts(el, apexOptions(panel, onFilter));
+    chart.render();
+    return chart;                     // keep it; chart.destroy() before redrawing
   } catch (e) {
-    chart.dispose();
     el.textContent = 'This chart could not be drawn.';
     return null;
   }
-  chart.on('click', p => { if (p.data && p.data.filter) onFilter(p.data.filter); });
-  new ResizeObserver(() => chart.resize()).observe(el);
-  return chart;                                        // keep it; call chart.dispose() before redrawing
 }
-</script>
 ```
 
-`onFilter(f)` = `mergeFilter(currentFilters, f)` → update the query string → reload (§3).
+- `option.chart.height` is already set to the panel's `height`.
+- `onFilter(f)` = `mergeFilter(currentFilters, f)` → update the query string → reload (§3).
+- Escape `tip` (it holds place names) as above; never insert it as raw HTML.
 
 ### 7.2 Theme: the only place style lives
 
-Register one ECharts theme for light and one for dark (`echarts.registerTheme`): text
-colours, axis lines and labels, grid lines, tooltip background, background, font family.
-The options leave text and axis colours to your theme; **mark colours** (bars, map shading,
-good/bad green/red, the highlighted place) come inside the option and must not be changed.
+Text colours, fonts, axis lines, grid lines and the tooltip look are yours: set them once with
+ApexCharts' global defaults (`window.Apex = {chart: {foreColor: …, fontFamily: …}, grid: {…}}`)
+for light and dark, and style `.nimbli-tip`. The options never set text or axis colours.
+**Mark colours** (bars, heatmap cells, map shading, good/bad green/red, the highlighted
+place) come inside the option or the map payload and must not be changed.
 
-### 7.3 The table panel
+### 7.3 Switching a panel's chart type
 
-`type: "table"` has `rows` instead of `option`:
+When `alternatives` is not empty, show a small switcher in the box header (e.g. "Map | Ranking").
+
+```http
+POST /dashboards/{survey_id}/panel
+{ "key": "explore.map", "filters": { …current filters… }, "chart": "ranking" }
+```
+
+The answer is one panel with the **same `key`**, possibly another `renderer` (a map drawn as
+a ranking comes back as `apexcharts`). Destroy the old chart or map and draw the answer in
+the same box. `chart` omitted or equal to the panel's own type = the original chart. To keep
+the choice for everyone, save it in Configure (§10.3); otherwise it lasts until the next reload.
+
+### 7.4 The table panel
+
+`renderer: "table"` has `rows`:
 
 ```json
 { "place": "Daman & Diu", "value": 100.0, "value_text": "100.0%",
@@ -368,32 +447,75 @@ Columns: Place · Value (`value_text`) · Change (`change_text`, "—" when null
 user re-sort by a column, but never recompute. Clicking a row = `onFilter(row.filter)`.
 "Export CSV" = link to `/dashboards/{id}/export.csv` with the current filters as query string.
 
-### 7.4 Switching a panel's chart type
-
-When `alternatives` is not empty, show a small switcher in the box header (e.g. "Map | Ranking").
-
-```http
-POST /dashboards/{survey_id}/panel
-{ "key": "explore.map", "filters": { …current filters… }, "chart": "ranking" }
-```
-
-The answer is one panel with the **same `key`**; replace that box with it (dispose the old
-chart first). `chart` omitted or equal to the panel's own type = the original chart. To keep
-the choice for everyone, save it in Configure (§10.3); otherwise it lasts until the next reload.
-
 ---
 
-## 8. Maps
+## 8. Maps (Leaflet)
 
-- A panel with `maps: ["in-states"]` (India's states) or `["in-10-districts"]` (one state's
-  districts) needs those outlines registered under exactly that name.
-- `GET /dashboards/maps/{name}.geojson` returns a GeoJSON FeatureCollection; feature names
-  are place names that match the option's data. Cached a day (`Cache-Control` + `ETag`):
-  fetch each name once per page and keep it.
-- Choosing a state switches the map to that state's districts automatically (a new name in
-  `meta.maps`).
-- Outlines are Census 2011 boundaries (DataMeet, CC BY 2.5 India). Show "Boundaries: Census
-  2011 (DataMeet)" in small text under any map panel.
+A map panel has `renderer: "leaflet"` and a `map` payload instead of an option:
+
+```json
+"maps": ["in-states"],
+"map": {
+  "name": "in-states",
+  "areas": [{ "name": "Bihar", "value": 85.97, "color": "#6aabf1",
+              "tip": "Bihar: 86.0% · rank 30 of 36", "filter": { "state": "Bihar" } }, …],
+  "legend": [{ "color": "#cce3fd", "label": "50.8% – 85.9%" }, …],
+  "empty_color": "#efefef",
+  "borders": "none"
+}
+```
+
+- **Outlines:** `GET /dashboards/maps/{name}.geojson`, GeoJSON in longitude/latitude.
+  `in-states` = India's states, `in-<state_id>-districts` = one state's districts (e.g.
+  `in-10-districts` for Bihar). Feature `properties.name` matches `areas[].name`. Cached a
+  day (`Cache-Control` + `ETag`): fetch each name once per page and keep it.
+- **No background tiles.** Draw the outlines only, on the panel background. Street-map tiles
+  (OpenStreetMap and similar) show some of India's borders differently from the official map.
+- **Colours:** each area's `color` as given; areas not in `areas` get `empty_color`. Colour
+  steps hold about the same number of places each; show `legend` as given.
+- **Borders:** `"areas"` = white lines between areas (a state's districts). `"none"` = each
+  area's lines in its own colour: India's states are drawn from their districts' outlines, so
+  this hides the district lines inside a state.
+- Choosing a state switches the map to that state's districts automatically (a new `name`).
+- Show "Boundaries: Census 2011 (DataMeet)" (CC BY 2.5 India) on every map.
+
+```js
+const geoCache = {};
+async function getGeo(name) {
+  return geoCache[name] || (geoCache[name] = await (await fetch(`${API}/dashboards/maps/${name}.geojson`)).json());
+}
+
+async function drawLeaflet(el, panel, onFilter) {
+  el.style.height = `${panel.height}px`;
+  const m = panel.map;
+  const by = Object.fromEntries(m.areas.map(a => [a.name, a]));
+  const colour = f => (by[f.properties.name] || {}).color || m.empty_color;
+  const map = L.map(el, {scrollWheelZoom: false, zoomSnap: 0.25});
+  map.attributionControl.setPrefix(false).addAttribution('Boundaries: Census 2011 (DataMeet)');
+  const layer = L.geoJSON(await getGeo(m.name), {
+    style: f => ({fillColor: colour(f), fillOpacity: 1,
+                  color: m.borders === 'areas' ? '#ffffff' : colour(f),
+                  weight: m.borders === 'areas' ? 0.8 : 1.2}),
+    onEachFeature: (f, l) => {
+      const a = by[f.properties.name];
+      l.bindTooltip(esc(a ? a.tip : f.properties.name), {sticky: true});
+      if (a && a.filter) l.on('click', () => onFilter(a.filter));
+    },
+  }).addTo(map);
+  map.fitBounds(layer.getBounds());
+  const legend = L.control({position: 'bottomleft'});
+  legend.onAdd = () => {
+    const d = L.DomUtil.create('div', 'nimbli-legend');
+    d.innerHTML = m.legend.map(s => `<div><i style="background:${s.color}"></i>${esc(s.label)}</div>`).join('');
+    return d;
+  };
+  legend.addTo(map);
+  return map;                         // keep it; map.remove() before redrawing
+}
+```
+
+Style `.nimbli-legend` (background, small text, `i` = a 14×10 colour swatch) and
+`.leaflet-container` (background) in your theme.
 
 ---
 
@@ -444,7 +566,7 @@ Name ≤ 255 characters, theme ≤ 120.
   "panels": {}, "dismissed": [], "updated_by": null }
 ```
 
-`cards: null` = the backend's default choice. `panels` = `{ "<panel key>": {"hidden": true, "pinned": true, "chart": "dot_plot"} }`.
+`cards: null` = the backend's default choice. `panels` = `{ "<panel key>": {"hidden": true, "pinned": true, "chart": "ranking"} }`.
 
 ### 10.3 Saving: `PATCH /dashboards/{id}/config`
 
@@ -491,7 +613,7 @@ it never changes numbers and never overrides a person's or the dictionary's valu
   all of India). Ask with the full set of filters once per change; don't call per keystroke.
 - `/filters` and `/view` can be called in parallel on load.
 - Map outlines: fetch each name once per page (they are cached a day).
-- Dispose charts you replace (`chart.dispose()`); 15+ live charts otherwise leak memory.
+- Destroy what you replace (`chart.destroy()`, `map.remove()`); 15+ live charts otherwise leak memory.
 
 ---
 
@@ -509,14 +631,14 @@ it never changes numbers and never overrides a person's or the dictionary's valu
 
 **Build checklist**
 
-- [ ] ECharts 5.6.0 loaded; light and dark themes registered
+- [ ] ApexCharts 3.54.1 and Leaflet 1.9.4 loaded; light and dark defaults set (§7.2)
 - [ ] Filter bar from `/filters`, counts shown, `defaults` applied, filters in the query string
 - [ ] Findings tiles: sentence, proof chart, "Explore this", "Hide" (dismiss_key)
 - [ ] Cards: value, change with verdict colour, fixed reference, flags, definition tooltip
-- [ ] Where to act + Explore grids by `size` / `height`; one generic box for every panel
+- [ ] Where to act + Explore grids by `size` / `height`; each panel drawn by its `renderer`
 - [ ] Click on any chart item / table row / finding merges `filter` and reloads
 - [ ] Chart-type switcher via `/panel`, same `key` replaced
-- [ ] Maps registered from `meta.maps` before drawing
+- [ ] Leaflet map component: outlines per `map.name`, colours, legend, borders, no tiles, attribution
 - [ ] Data notes; footer with sources and merge date; "Preparing…" note
 - [ ] Export CSV link with current filters
 - [ ] Configure: figures with badges, settings, PATCH with version, 409 handling, Re-check

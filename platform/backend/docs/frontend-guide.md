@@ -475,18 +475,20 @@ checklist). The summary below is a quick reference.
 |---|---|
 | `GET /dashboards/{survey_id}/filters?period=&state=&district=&level=&theme=&indicator=` | Filter bar options with counts, and `defaults`. Keep filters in the page's query string. |
 | `POST /dashboards/{survey_id}/view` `{"filters": {...}, "sections": [...]}` | The whole page: `findings`, `cards`, `sections.act`, `sections.explore`, `notes`, `meta`. |
-| `POST /dashboards/{survey_id}/panel` `{"key", "filters", "chart"}` | One panel again, e.g. `explore.ranking` as `dot_plot` (from `alternatives`). The answer keeps the same `key` (a map drawn as a ranking stays `explore.map`), so replace that box. |
-| `GET /dashboards/maps/{name}.geojson` | Outlines named in `meta.maps`; `echarts.registerMap(name, json)` once. |
+| `POST /dashboards/{survey_id}/panel` `{"key", "filters", "chart"}` | One panel again, e.g. `explore.map` as `ranking` (from `alternatives`). The answer keeps the same `key` (a map drawn as a ranking stays `explore.map`), so replace that box. |
+| `GET /dashboards/maps/{name}.geojson` | Map outlines in longitude/latitude for Leaflet; fetch each name once. |
 | `GET /dashboards/{survey_id}/figures`, `GET|PATCH /dashboards/{survey_id}/config` | Configure screen. PATCH sends `based_on_version`; 409 = reload. |
 | `POST /dashboards/{survey_id}/prepare` | Re-run preparation (202, poll `GET /jobs/{id}`); it also runs by itself after each merge. |
 | `GET /dashboards/{survey_id}/export.csv` | The Explore table for the current filters. |
 
-**Drawing:** every panel's `option` goes to `chart.setOption(option)` unchanged, in one
-generic box (ECharts 5.6.0 from cdnjs). Do not build chart-specific code. The theme
-(text, axis, tooltip colours, fonts) is yours; mark colours come in the option. On click,
-if `params.data.filter` exists, merge it into the filters and call `/view` again. The
-`table` panel has `rows` instead of `option`. Show each panel's `title`, its `why` in small
-text, and `flags`. Cards carry `flags` too (e.g. "Includes 3 values above 100%").
+**Drawing:** each panel says its `renderer`: `apexcharts` → its `option` goes unchanged into
+one generic ApexCharts 3.54.1 box (with three generic helpers for tooltip text, label text
+and axis units); `leaflet` → its `map` payload goes into one Leaflet 1.9.4 map component
+(outlines only, no background tiles); `table` → `rows`. Do not build chart-specific code;
+the code for both pieces is in the full guide. The theme (text, axis, tooltip colours,
+fonts) is yours; mark colours come in the option or payload. On click, a point's or area's
+`filter` is merged into the filters and `/view` called again. Show each panel's `title`,
+its `why` in small text, and `flags`. Cards carry `flags` too (e.g. "Includes 3 values above 100%").
 
 **Hiding a finding:** send its `dismiss_key` (not `key`) in the config PATCH:
 `{"based_on_version": n, "findings": {"<dismiss_key>": {"dismissed": true}}}`.

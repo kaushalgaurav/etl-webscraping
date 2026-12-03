@@ -31,11 +31,15 @@ def test_view_shape_and_json_safe(db, ctx):
     assert out["scope"]["type"] == "india" and out["filters"]["indicator"] == "KPI-10"
     assert set(out["sections"]) == {"act", "explore"}
     assert out["sections"]["explore"][-1]["type"] == "table"
-    assert all("option" in p for p in out["sections"]["explore"] if p["type"] != "table")
+    for p in out["sections"]["explore"]:
+        body = {"apexcharts": "option", "leaflet": "map", "table": "rows"}[p["renderer"]]
+        assert body in p
+        if body == "option":
+            assert p["option"]["chart"]["height"] == p["height"]
     assert len(out["findings"]) <= 5
     for f in out["findings"]:
         assert f["panel"]["section"] == "finding"
-    assert out["meta"]["echarts"] == "5.6.0" and out["meta"]["prepared"] is False
+    assert out["meta"]["charts"] == {"apexcharts": "3.54.1", "leaflet": "1.9.4"} and out["meta"]["prepared"] is False
 
 
 def test_flagged_card_value_unchanged_but_flagged(db, ctx):

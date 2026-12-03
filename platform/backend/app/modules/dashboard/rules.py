@@ -45,7 +45,7 @@ SUM_TOLERANCE = 0.01
 ORDER = ("trend", "ytd_trend", "current_vs_previous", "map", "ranking", "share", "movers",
          "distribution", "spread", "place_period", "rank_over_time", "place_indicator",
          "relationship", "cross_section", "breakdown", "funnel", "table")
-ALTERNATIVES = {"trend": ["bars"], "ytd_trend": ["bars"], "map": ["ranking"], "ranking": ["dot_plot"],
+ALTERNATIVES = {"trend": ["bars"], "ytd_trend": ["bars"], "map": ["ranking"],
                 "share": ["bars"], "distribution": ["boxplot"], "funnel": ["bars"]}
 
 
@@ -65,14 +65,24 @@ class Panel:
     interactions: dict = field(default_factory=dict)
     flags: list[dict] = field(default_factory=list)
     maps: list[str] = field(default_factory=list)
+    map: dict | None = None            # Leaflet payload (charts/map.py) instead of an option
+
+    @property
+    def renderer(self) -> str:
+        """What draws it: "apexcharts" (`option`), "leaflet" (`map`) or "table" (`rows`)."""
+        if self.map is not None:
+            return "leaflet"
+        return "apexcharts" if self.option is not None else "table"
 
     def public(self) -> dict:
-        out = {"key": self.key, "type": self.type, "section": self.section, "title": self.title,
-               "why": self.why, "figures": self.figures, "size": self.size, "height": self.height,
-               "alternatives": self.alternatives, "interactions": self.interactions,
+        out = {"key": self.key, "type": self.type, "section": self.section, "renderer": self.renderer,
+               "title": self.title, "why": self.why, "figures": self.figures, "size": self.size,
+               "height": self.height, "alternatives": self.alternatives, "interactions": self.interactions,
                "flags": self.flags, "maps": self.maps}
         if self.option is not None:
-            out["option"] = self.option
+            out["option"] = {**self.option, "chart": {**self.option.get("chart", {}), "height": self.height}}
+        if self.map is not None:
+            out["map"] = self.map
         if self.rows is not None:
             out["rows"] = self.rows
         return out
@@ -297,7 +307,7 @@ def _current_vs_previous(inp: Inputs) -> Panel | None:
 
 
 def _ranking_option(inp: Inputs, items: list[tuple[str, float]], choice: str | None, n_total: int) -> dict:
-    ordered = list(reversed(items))           # ECharts draws the first category at the bottom
+    ordered = list(items)                     # best first: ApexCharts draws the first bar at the top
     rows = []
     for name, v in ordered:
         rank = 1 + [p for p, _ in items].index(name)
@@ -310,8 +320,6 @@ def _ranking_option(inp: Inputs, items: list[tuple[str, float]], choice: str | N
         parent = inp.values.overall.get(inp.fid)
         reference = (inp.scope.state, round(parent, 4)) if parent is not None else None
     highlight = inp.scope.district
-    if choice == "dot_plot":
-        return bars.dot_plot(rows, inp.figure.unit, reference)
     return bars.ranked_bars(rows, inp.figure.unit, reference, highlight=highlight)
 
 
@@ -362,11 +370,11 @@ def _map(inp: Inputs, choice: str | None) -> Panel | None:
             tip += " · " + ", ".join(f.replace("_", " ") for f in inp.place_flags[p])
         items.append({"name": p, "value": round(v, 4), "tip": tip, "filter": place_filter(inp, p)})
     scale = list(rankable.values()) or list(on_map.values())
-    low, high = min(scale), max(scale)
-    option = cmap.choropleth(name, items, round(low, 4), round(high, 4), _fmt(inp, low), _fmt(inp, high))
+    shaded = cmap.choropleth(name, items, [round(v, 4) for v in scale], lambda v: _fmt(inp, v))
     why = (f"Rate, {len(on_map)} {level_word(inp.values)} with values, outlines available → shaded map")
-    return _panel(inp, "map", f"{inp.meaning.label} by {level_word(inp.values)[:-1]}", why, option,
-                  height=420, interactions=CLICK, maps=[name])
+    panel = _panel(inp, "map", f"{inp.meaning.label} by {level_word(inp.values)[:-1]}", why, None,
+                   height=420, interactions=CLICK, maps=[name])
+    return dataclasses.replace(panel, map=shaded)
 
 
 def _share(inp: Inputs, choice: str | None) -> Panel | None:
@@ -380,7 +388,7 @@ def _share(inp: Inputs, choice: str | None) -> Panel | None:
     if choice == "bars":
         items = [{"name": p, "value": round(v, 4), "text": _fmt(inp, v),
                   "tip": f"{p}: {_fmt(inp, v)} ({v / total * 100:.1f}% of total)", "filter": place_filter(inp, p)}
-                 for p, v in sorted(values.items(), key=lambda kv: kv[1])]
+                 for p, v in sorted(values.items(), key=lambda kv: (-kv[1], kv[0]))]
         option = bars.breakdown_bars(items, unit, stacked=False)
     else:
         children: dict[str, list[dict]] = {}
@@ -417,7 +425,7 @@ def _movers(inp: Inputs) -> Panel | None:
         return None
     ups = sorted((kv for kv in deltas.items() if kv[1] > 0), key=lambda kv: (-kv[1], kv[0]))[:MOVERS_EACH]
     downs = sorted((kv for kv in deltas.items() if kv[1] < 0), key=lambda kv: (kv[1], kv[0]))[:MOVERS_EACH]
-    chosen = sorted(ups + downs, key=lambda kv: kv[1])
+    chosen = sorted(ups + downs, key=lambda kv: -kv[1])      # biggest rise at the top
     if not chosen:
         return None
     unit_text = "pts" if inp.figure.change_kind == "pp" else "%"
@@ -665,7 +673,7 @@ def _breakdown(inp: Inputs) -> Panel | None:
     items = sorted(({"name": o.meaning.label, "value": round(o.overall, 4),
                      "text": fmt.value(o.overall, o.figure.unit),
                      "tip": f"{o.meaning.label}: {fmt.value(o.overall, o.figure.unit)}"} for o in group),
-                   key=lambda it: it["value"])
+                   key=lambda it: -it["value"])
     return _panel(inp, "breakdown", f"{inp.meaning.theme or 'Related figures'} in {inp.scope.name}",
                   f"{len(group)} figures sharing theme and unit → bars",
                   bars.breakdown_bars(items, inp.figure.unit, stacked=False),
@@ -686,7 +694,7 @@ def _funnel(inp: Inputs, choice: str | None) -> Panel | None:
     if growing or choice == "bars":
         items = [{"name": by_id[s].meaning.label, "value": round(v, 4), "text": fmt.value(v, "", short=True),
                   "tip": f"{by_id[s].meaning.label}: {fmt.value(v, '', short=True)}"} for s, v in zip(steps, vals)]
-        option = bars.breakdown_bars(list(reversed(items)), "", stacked=False)
+        option = bars.breakdown_bars(items, "", stacked=False)
         why = ("A step is larger than the one before it here → bars instead of a funnel" if growing
                else f"{len(steps)} steps of one path → bars")
     else:

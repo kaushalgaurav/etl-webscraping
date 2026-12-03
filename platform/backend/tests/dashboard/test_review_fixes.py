@@ -80,7 +80,7 @@ def test_funnel_switch_to_bars(db, ctx, monkeypatch):
     keys = [p["key"] for p in service.view(db, 1, flt, ["explore"])["sections"]["explore"]]
     assert "explore.funnel" in keys
     got = service.panel(db, 1, "explore.funnel", flt, "bars")
-    assert got["key"] == "explore.funnel" and got["option"]["series"][0]["type"] == "bar"
+    assert got["key"] == "explore.funnel" and not got["option"]["plotOptions"]["bar"].get("isFunnel")
 
 
 # --- Important 3: click filters at All India, district level carry the state ----------
@@ -245,6 +245,5 @@ def test_infinite_source_value_becomes_null_not_500(db, ctx):
 def test_ranked_bar_labels_use_formatted_text():
     option = bars.ranked_bars([{"name": "Patna", "value": 82.8333, "text": "82.8%", "tip": "Patna: 82.8%"}],
                               "%", None)
-    series = option["series"][0]
-    assert series["label"]["formatter"] == "{@text}"
-    assert "82.8%" in series["data"][0]["value"]
+    assert option["nimbli"]["labels"] is True
+    assert option["series"][0]["data"][0]["text"] == "82.8%"

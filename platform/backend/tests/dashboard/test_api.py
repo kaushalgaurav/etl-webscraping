@@ -39,10 +39,10 @@ def test_view_422_bad_state(db):
 
 def test_panel_chart_switch(db):
     s = _survey(db)
-    resp = client.post(f"/dashboards/{s}/panel", json={"key": "explore.ranking", "chart": "dot_plot"})
+    resp = client.post(f"/dashboards/{s}/panel", json={"key": "explore.share", "chart": "bars"})
     assert resp.status_code == 200, resp.text
-    assert resp.json()["option"]["series"][0]["type"] == "scatter"
-    assert client.post(f"/dashboards/{s}/panel", json={"key": "explore.ranking", "chart": "pie"}).status_code == 422
+    assert resp.json()["key"] == "explore.share" and resp.json()["option"]["chart"]["type"] == "bar"
+    assert client.post(f"/dashboards/{s}/panel", json={"key": "explore.ranking", "chart": "dot_plot"}).status_code == 422
     assert client.post(f"/dashboards/{s}/panel", json={"key": "explore.nothing"}).status_code == 422
 
 
@@ -60,6 +60,13 @@ def test_map_geojson_in_states_has_features_and_cache_header():
     body = resp.json()
     assert body["type"] == "FeatureCollection" and len(body["features"]) == 36
     assert "Bihar" in {f["properties"]["name"] for f in body["features"]}
+    # Leaflet needs longitude/latitude (WGS84), rings closed.
+    rings = [r for f in body["features"] for poly in f["geometry"]["coordinates"] for r in poly]
+    assert all(67 < lon < 98 and 6 < lat < 38 for r in rings for lon, lat in r)
+    assert all(r[0] == r[-1] for r in rings)
+    assert len(resp.content) < 1_500_000
+    bihar = client.get("/dashboards/maps/in-10-districts.geojson").json()
+    assert {"Patna", "Gaya"} <= {f["properties"]["name"] for f in bihar["features"]}
     assert "max-age=86400" in resp.headers["cache-control"]
     again = client.get("/dashboards/maps/in-states.geojson", headers={"If-None-Match": resp.headers["etag"]})
     assert again.status_code == 304

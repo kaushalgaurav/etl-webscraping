@@ -1,7 +1,7 @@
 """The dynamic dashboard (one per survey). The portal draws; the backend decides
-figures, panels, chart types (ECharts 5.6 options), findings and every number.
+figures, panels, chart types (ApexCharts options, Leaflet maps), findings and every number.
 
-GET  /dashboards/maps/{name}.geojson   map outlines for echarts.registerMap
+GET  /dashboards/maps/{name}.geojson   map outlines (lon/lat GeoJSON) for Leaflet
 GET  /dashboards/{survey_id}/filters   filter options with counts, and the defaults
 POST /dashboards/{survey_id}/view      the whole dashboard for one set of filters
 POST /dashboards/{survey_id}/panel     one panel (lazy load, or another chart type)
@@ -48,7 +48,7 @@ def _call(fn, *args):
 @router.get("/maps/{name}.geojson", summary="Map outlines (GeoJSON) for a dashboard map")
 def get_map(name: str, request: Request):
     """`in-states` (India's states) or `in-<state_id>-districts` (one state's districts),
-    as named in a panel's `maps`. Register with `echarts.registerMap(name, geojson)`.
+    as named in a panel's `maps`, in longitude/latitude for Leaflet's `L.geoJSON`.
     Census 2011 boundaries (DataMeet, CC BY 2.5 India). Cached for a day."""
     try:
         etag = service.map_etag(name)
@@ -73,8 +73,8 @@ def get_filters(survey_id: int, flt: Filters = Depends(query_filters), db: Sessi
 def post_view(survey_id: int, body: ViewRequest, db: Session = Depends(get_db)):
     """Findings (top 5, one sentence + a small proof chart each), cards, "where to act"
     panels, Explore panels for `filters.indicator` (default: the headline figure),
-    data notes and meta. Every chart is an ECharts 5.6 `option` to pass to
-    `setOption` as is; clicking an item with a `filter` merges it into the filters
+    data notes and meta. Each panel says its `renderer`: `apexcharts` (an `option`
+    for `new ApexCharts(el, option)`), `leaflet` (a `map` payload) or `table` (`rows`); clicking an item with a `filter` merges it into the filters
     and asks again. `sections` limits what is built (findings, cards, act, explore, notes).
     No model is called; the same filters give the same answer."""
     return _call(service.view, db, survey_id, Filters.from_dict(body.filters), body.sections)
@@ -83,7 +83,7 @@ def post_view(survey_id: int, body: ViewRequest, db: Session = Depends(get_db)):
 @router.post("/{survey_id}/panel", summary="One panel, optionally as another chart type")
 def post_panel(survey_id: int, body: PanelRequest, db: Session = Depends(get_db)):
     """`key` from a panel (e.g. `explore.ranking`); `chart` one of that panel's
-    `alternatives` (e.g. `dot_plot`). 422 for an unknown panel or chart type."""
+    `alternatives` (e.g. a map as `ranking`). 422 for an unknown panel or chart type."""
     return _call(service.panel, db, survey_id, body.key, Filters.from_dict(body.filters), body.chart)
 
 

@@ -65,12 +65,12 @@ def test_chart_override_and_dismissed_finding(db, survey):
     out = service.view(db, sid, Filters(indicator="pct_anc4_hmis"))
     assert out["findings"], "fixture should produce at least one finding"
     first = out["findings"][0]
-    patch = {"panels": {"explore.ranking": {"chart": "dot_plot"}},
+    patch = {"panels": {"explore.map": {"chart": "ranking"}},
              "findings": {f"{first['type']}:{'+'.join(first['figures'])}": {"dismissed": True}}}
     config.save(db, sid, patch, 0, "u", ctx.figures)
     out = service.view(db, sid, Filters(indicator="pct_anc4_hmis"))
-    ranking = next(p for p in out["sections"]["explore"] if p["type"] == "ranking")
-    assert ranking["option"]["series"][0]["type"] == "scatter"
+    shown = next(p for p in out["sections"]["explore"] if p["key"] == "explore.map")
+    assert shown["type"] == "ranking" and shown["renderer"] == "apexcharts"
     assert first["key"] not in {f["key"] for f in out["findings"]}
 
 

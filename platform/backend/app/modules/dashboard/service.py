@@ -19,7 +19,8 @@ from app.modules.dashboard import filters as filter_options
 from app.modules.dashboard import findings as fd
 from app.modules.dashboard import meaning, rules, stats, trust
 from app.modules.dashboard.cards import build_cards
-from app.modules.dashboard.charts.palette import ECHARTS_VERSION
+from app.modules.dashboard.charts import APEXCHARTS_VERSION
+from app.modules.dashboard.charts.map import LEAFLET_VERSION
 from app.modules.dashboard.context import get_context, latest_merge
 from app.modules.dashboard.scope import FilterError, Filters, Scope, resolve
 from app.modules.dashboard_report import figures as figs
@@ -241,7 +242,7 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
                    "meaning_pending": [f for f in shown if st.meanings[f].how.get("direction") == "default"],
                    "merged_at": ctx.merged_at, "config_version": st.config.get("version", 0),
                    "generated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
-                   "echarts": ECHARTS_VERSION, "maps": maps,
+                   "charts": {"apexcharts": APEXCHARTS_VERSION, "leaflet": LEAFLET_VERSION}, "maps": maps,
                    "sources": sorted({f.group for f in cand_figs if f.group != "Other"})}
     out = finite(out)                  # missing = null: never NaN or infinity
     json.dumps(out, allow_nan=False)
@@ -334,25 +335,39 @@ def _state_of_map(name: str) -> str | None | bool:
     return False
 
 
+MAP_TOLERANCE = {"in-states": 0.02}     # degrees (~2 km); one state's districts keep 0.003
+MAP_DEFAULT_TOLERANCE = 0.003
+
+
 def map_geojson(name: str) -> dict:
-    """Outlines as GeoJSON for echarts.registerMap; feature names are place names."""
+    """Outlines as GeoJSON in longitude/latitude (WGS84) for Leaflet's `L.geoJSON`;
+    feature names are the place names in a map panel's `areas`. Census 2011 shapes."""
     state = _state_of_map(name)
     if state is False:
         raise PanelError(f"Unknown map {name!r}.")
-    o = geo.outline(state)
-    if o is None:
-        raise PanelError(f"No outlines for map {name!r}.")
-    features = []
-    for area in o["areas"]:
-        polys = []
-        for ring in area["rings"]:
-            pts = [[ring[i], -ring[i + 1]] for i in range(0, len(ring), 2)]
+    shapes = geo._shapes()
+    entries = [e for _, e in district_crosswalk._all_entries()]
+    if state is not None:
+        sid = next(e["state_id"] for e in entries if e["state"] == state)
+        entries = [e for e in entries if e["state_id"] == sid]
+    tol = MAP_TOLERANCE.get(name, MAP_DEFAULT_TOLERANCE)
+    areas: dict[str, list] = {}
+    for e in entries:
+        rings = shapes["districts"].get(f"{e['state_id']}-{e['district_id']}")
+        for ring in rings or []:
+            pts = geo._simplify([tuple(p) for p in ring], tol)
+            if len(pts) < 4:
+                continue
+            pts = [[round(x, 3), round(y, 3)] for x, y in pts]
             if pts[0] != pts[-1]:
                 pts.append(pts[0])
-            polys.append([pts])
-        features.append({"type": "Feature", "properties": {"name": area["name"]},
-                         "geometry": {"type": "MultiPolygon", "coordinates": polys}})
-    return {"type": "FeatureCollection", "features": features, "source": o.get("source", "")}
+            areas.setdefault(e["district"] if state else e["state"], []).append([pts])
+    if len(areas) < 2:
+        raise PanelError(f"No outlines for map {name!r}.")
+    features = [{"type": "Feature", "properties": {"name": n},
+                 "geometry": {"type": "MultiPolygon", "coordinates": polys}}
+                for n, polys in sorted(areas.items())]
+    return {"type": "FeatureCollection", "features": features, "source": shapes.get("source", "")}
 
 
 def map_etag(name: str) -> str:

@@ -1,7 +1,7 @@
 """How places spread over a figure's range."""
 from __future__ import annotations
 
-from app.modules.dashboard.charts import category_axis
+from app.modules.dashboard.charts import option, point
 from app.modules.dashboard.charts.palette import ACCENT
 
 
@@ -12,11 +12,11 @@ def _num(v: float) -> str:
 def histogram(bins: list[tuple[float, float, int]], unit: str, level_word: str) -> dict:
     """bins: (low, high, count); level_word: "districts" | "states"."""
     suffix = "%" if unit == "%" else ""
-    names = [f"{_num(lo)}–{_num(hi)}{suffix}" for lo, hi, _ in bins]
-    return {"grid": {"left": 48, "right": 16, "top": 24, "bottom": 48},
-            "tooltip": {"trigger": "item", "formatter": "{b}: {c} " + level_word},
-            "xAxis": category_axis(names, axisLabel={"interval": 0, "rotate": 30, "fontSize": 11}),
-            "yAxis": {"type": "value", "name": level_word, "minInterval": 1},
-            "series": [{"type": "bar", "data": [n for _, _, n in bins], "barCategoryGap": "6%",
-                        "itemStyle": {"color": ACCENT, "borderRadius": [4, 4, 0, 0]},
-                        "label": {"show": True, "position": "top", "fontSize": 11}}]}
+    data = []
+    for lo, hi, n in bins:
+        name = f"{_num(lo)}–{_num(hi)}{suffix}"
+        data.append(point(name, n, tip=f"{name}: {n} {level_word}", text=str(n)))
+    return option("bar", [{"name": level_word, "data": data}], labels=True, colors=[ACCENT],
+                  plotOptions={"bar": {"horizontal": False, "columnWidth": "94%", "borderRadius": 4,
+                                       "borderRadiusApplication": "end", "dataLabels": {"position": "top"}}},
+                  xaxis={"labels": {"rotate": -30}}, yaxis={"title": {"text": level_word}, "decimalsInFloat": 0})

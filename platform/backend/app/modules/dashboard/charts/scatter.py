@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from app.modules.dashboard.charts import TIP
+from app.modules.dashboard.charts import option, point
 from app.modules.dashboard.charts.palette import ACCENT, NEUTRAL
 
 MIN_SIZE, MAX_SIZE = 8, 40
@@ -22,23 +22,30 @@ def scatter(points: list[dict], x_name: str, y_name: str, medians: tuple[float, 
     sizes = _sizes(points)
     data = []
     for p in points:
-        item = {"name": p["name"], "value": [p["x"], p["y"], p.get("tip") or p["name"]],
-                "symbolSize": round(sizes.get(p["name"], 10), 1),
-                "label": {"show": bool(p.get("label")), "formatter": "{b}", "position": "top",
-                          "fontSize": 11}}
-        if p.get("filter"):
-            item["filter"] = p["filter"]
-        data.append(item)
-    series = {"type": "scatter", "dimensions": ["x", "y", "tip"], "encode": {"x": 0, "y": 1, "tooltip": 2},
-              "itemStyle": {"color": ACCENT, "opacity": 0.75, "borderColor": "#ffffff", "borderWidth": 1},
-              "data": data}
+        extra = {"z": round(sizes[p["name"]], 1)} if sizes else {}
+        data.append(point(p["x"], p["y"], tip=p.get("tip") or p["name"], filter=p.get("filter"), **extra))
+    annotations = {"points": [{"x": p["x"], "y": p["y"], "marker": {"size": 0},
+                               "label": {"text": p["name"], "borderWidth": 0,
+                                         "style": {"background": "transparent"}}}
+                              for p in points if p.get("label")]}
     if medians:
-        series["markLine"] = {"silent": True, "symbol": "none",
-                              "lineStyle": {"type": "dashed", "color": NEUTRAL},
-                              "label": {"show": False},
-                              "data": [{"xAxis": medians[0]}, {"yAxis": medians[1]}]}
-    return {"grid": {"left": 64, "right": 24, "top": 30, "bottom": 50},
-            "tooltip": {"trigger": "item", "formatter": TIP},
-            "xAxis": {"type": "value", "name": x_name, "nameLocation": "middle", "nameGap": 30, "scale": True},
-            "yAxis": {"type": "value", "name": y_name, "nameLocation": "middle", "nameGap": 40, "scale": True},
-            "series": [series]}
+        line = {"borderColor": NEUTRAL, "strokeDashArray": 4}
+        annotations["xaxis"] = [{"x": medians[0], **line}]
+        annotations["yaxis"] = [{"y": medians[1], **line}]
+    xs, ys = [p["x"] for p in points], [p["y"] for p in points]
+
+    def padded(vals, share=0.08):
+        lo, hi = min(vals), max(vals)
+        pad = (hi - lo) * share or abs(hi) * share or 1
+        low = lo - pad if lo < 0 else max(0.0, lo - pad)
+        return round(low, 4), round(hi + pad, 4)
+    kind = "bubble" if sizes else "scatter"
+    extra = {"plotOptions": {"bubble": {"minBubbleRadius": MIN_SIZE / 2, "maxBubbleRadius": MAX_SIZE / 2}}} \
+        if sizes else {"markers": {"size": 6}}
+    return option(kind, [{"name": y_name, "data": data}], axes={"x": "", "y": ""}, colors=[ACCENT],
+                  fill={"opacity": 0.75},
+                  annotations=annotations,
+                  xaxis={"type": "numeric", "title": {"text": x_name}, "tickAmount": 6,
+                         "min": padded(xs)[0], "max": padded(xs)[1]},
+                  yaxis={"title": {"text": y_name}, "tickAmount": 5, "min": padded(ys)[0], "max": padded(ys)[1]},
+                  **extra)

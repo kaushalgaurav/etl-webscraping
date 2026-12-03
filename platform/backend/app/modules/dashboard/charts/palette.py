@@ -1,9 +1,10 @@
 """Colours for marks (text colours belong to the portal's theme)."""
-ECHARTS_VERSION = "5.6.0"
 SEQUENTIAL = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
 DIVERGING = ["#c42a2b", "#f19b9b", "#efefef", "#84b9f3", "#1757ac"]
 GOOD, BAD, NEUTRAL, ACCENT, ACCENT_LIGHT = "#0aac23", "#dc3c3d", "#9c9c9c", "#257de0", "#84b9f3"
 HIGHLIGHT = "#f2a600"
+PALETTE = [ACCENT, "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+EMPTY = "#efefef"
 DARK_TEXT, LIGHT_TEXT = "#191919", "#ffffff"
 
 
