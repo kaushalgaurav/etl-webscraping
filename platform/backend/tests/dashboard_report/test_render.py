@@ -1,0 +1,104 @@
+"""Report HTML built from one dashboard view, per design."""
+import html
+import json
+import re
+
+import pytest
+
+from app.modules.dashboard import service
+from app.modules.dashboard.scope import Filters
+from app.modules.dashboard_report import designs, render
+from tests.dashboard import helpers as h
+
+
+@pytest.fixture
+def ctx(monkeypatch):
+    box = {"ctx": h.context()}
+    monkeypatch.setattr(service, "get_context", lambda db, sid: box["ctx"])
+    return box
+
+
+def _payload(out: str) -> dict:
+    m = re.search(r'<script id="report-data" type="application/json">(.*?)</script>', out, re.S)
+    return json.loads(m.group(1))
+
+
+def _before_data(out: str) -> str:
+    return out.split('<script id="report-data"')[0]
+
+
+def test_cards_findings_notes_in_document(db, ctx):
+    v = service.view(db, 1, Filters(state="Bihar"))
+    out = render.html(v, design="blocks", survey_name="Maternal health review", maps=render.maps_for(v))
+    data = _payload(out)
+    assert data["view"]["cards"] == v["cards"]
+    for c in v["cards"]:
+        assert html.escape(c["label"]) in out and html.escape(c["value_text"]) in out
+    for f in v["findings"]:
+        assert html.escape(f["sentence"]) in out
+    for n in v["notes"]:
+        assert html.escape(n["text"]) in out
+    assert "Maternal health review" in out
+    for title in ("At a Glance", "Key Findings", "Evidence in Brief", "Notes &amp; Sources"):
+        assert title in out
+    assert set(data["maps"]) == {"in-10-districts"}
+
+
+def test_every_chart_has_a_box(db, ctx):
+    v = service.view(db, 1, Filters(state="Bihar"))
+    out = render.html(v, design="blocks", survey_name="S", maps=render.maps_for(v))
+    charts = _payload(out)["charts"]
+    drawn = [p for p in v["sections"]["act"] + v["sections"]["explore"] if p["renderer"] != "table"]
+    assert len(charts) == len(v["findings"]) + len(drawn)
+    for c in charts:
+        assert f'data-chart="{c["id"]}"' in out
+    table = next(p for p in v["sections"]["explore"] if p["renderer"] == "table")
+    for row in table["rows"]:
+        assert html.escape(row["place"]) in _before_data(out)
+
+
+def test_place_names_escaped(db, ctx):
+    v = service.view(db, 1, Filters(state="Bihar"))
+    v["scope"]["name"] = "Daman & Diu <x>"
+    out = render.html(v, design="triangles", survey_name="A & B", maps={})
+    head = _before_data(out)
+    assert "Daman &amp; Diu &lt;x&gt;" in head and "<x>" not in head and "A &amp; B" in head
+    assert "</style" not in head.split("<style>", 1)[1].split("</style>", 1)[0]
+
+
+def test_no_outside_addresses(db, ctx):
+    v = service.view(db, 1, Filters())
+    out = render.html(v, design="mosaic", survey_name="S", maps=render.maps_for(v))
+    found = re.findall(r"https?://[^\s\"')<]+", out)
+    assert not [u for u in found if not u.startswith(render.BASE) and "www.w3.org" not in u]
+
+
+def test_each_design_uses_its_tokens_and_art(db, ctx):
+    v = service.view(db, 1, Filters())
+    for key in designs.DESIGNS:
+        out = render.html(v, design=key, survey_name="S", maps={})
+        tokens = (designs.TEMPLATES_DIR / "designs" / key / "tokens.css").read_text()
+        heading = re.search(r"--heading: (#[0-9A-Fa-f]{6})", tokens).group(1)
+        assert heading in out and f"designs/{key}/page.svg" in out
+        assert _payload(out)["palette"] == list(designs.DESIGNS[key].palette)
+
+
+def test_unknown_design_refused(db, ctx):
+    v = service.view(db, 1, Filters())
+    with pytest.raises(ValueError, match="Unknown design"):
+        render.html(v, design="neon", survey_name="S", maps={})
+
+
+def test_no_findings_no_key_findings_page(db, ctx):
+    v = service.view(db, 1, Filters())
+    v["findings"], v["sections"]["act"] = [], []
+    assert "Key Findings" not in render.html(v, design="blocks", survey_name="S", maps={})
+
+
+def test_logo_only_when_the_file_exists(db, ctx, monkeypatch):
+    v = service.view(db, 1, Filters())
+    monkeypatch.setattr(designs, "logo_file", lambda variant: None)
+    assert "sambodhi-logo" not in render.html(v, design="mosaic", survey_name="S", maps={})
+    monkeypatch.setattr(designs, "logo_file", lambda variant: f"sambodhi-logo{'-reversed' if variant == 'reversed' else ''}.png")
+    out = render.html(v, design="mosaic", survey_name="S", maps={})
+    assert 'src="assets/sambodhi-logo-reversed.png"' in out and 'src="assets/sambodhi-logo.png"' in out

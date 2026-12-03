@@ -24,5 +24,6 @@ xlrd==2.0.1
 lxml_html_clean==0.3.1
 playwright>=1.49,<2
 boto3>=1.35,<2  # report PDFs on S3 (dashboard_report/storage.py)
+jinja2>=3.1,<4  # report HTML templates (dashboard_report/render.py)
 openai==3.57.0  # assistant model client (Bedrock Mantle is OpenAI-compatible)
 langgraph==1.2.24  # assistant chat turn as a graph (agent/graph.py)
