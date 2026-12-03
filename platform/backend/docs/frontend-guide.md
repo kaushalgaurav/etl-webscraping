@@ -467,8 +467,9 @@ runs no longer write messages. To tell people how the last refresh went, read th
 ## 5a. Dynamic dashboard (Public Sector Dashboard)
 
 The dashboard is now built by the backend, one per survey, from whatever data it has.
-The full frontend guide (page frame, theme, generic chart box, Configure screen) is
-§15 of `docs/superpowers/specs/2026-12-02-dynamic-dashboard-design.html`.
+**The full implementation guide is `docs/dashboard-frontend-guide.md`** (page layout, every
+response field, the generic chart box, maps, clicks, chart switching, Configure, states,
+checklist). The summary below is a quick reference.
 
 | Call | Use |
 |---|---|
