@@ -116,7 +116,7 @@
     <thead><tr><th>Place</th><th>Behind on</th><th>Worse on</th><th>Why</th></tr></thead>
     <tbody>
     {% for p in focus.places %}
-      <tr><td>{{ p.place }}</td><td>{{ p.behind }} of {{ p.of }}</td><td>{{ p.worse }}</td><td>{{ p.sentence }}</td></tr>
+      <tr><td>{{ p.place }}</td><td>{{ p.behind }} of {{ p.of }}</td><td>{{ p.worse if p.worse is not none else '—' }}</td><td>{{ p.sentence }}</td></tr>
     {% endfor %}
     </tbody>
   </table>

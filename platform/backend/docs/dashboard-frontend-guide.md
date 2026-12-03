@@ -381,10 +381,10 @@ and every number in it is listed in its `numbers`.
 | Part | What it is | Show |
 |---|---|---|
 | `overall` (0–6) | Statements across indicators: how many improved/slipped, places behind or ahead on many, indicators that move together, the place against its parent (state vs India, district vs state), how complete the data is | A numbered list of `sentence`s, in the order given |
-| `focus.places` (0–5) | Places needing attention most: behind on many indicators and/or getting worse; worst first | "Where to focus" list or small table (Place · `behind` of `of` · `worse` · `sentence`). Clicking = `mergeFilter(current, filter)` (opens that place) |
+| `focus.places` (0–5) | Places needing attention most: behind on many indicators and/or getting worse; worst first | "Where to focus" list or small table (Place · `behind` of `of` · `worse` · `sentence`). `worse` is `null` when there is no earlier period to compare with: show "—", not 0. Clicking = `mergeFilter(current, filter)` (opens that place) |
 | `focus.district` | Only when the scope is one district: `{sentence, numbers}` describing it among its state's districts (then `places` is empty); else `null` | One highlighted line |
 | `focus.indicators` (0–3) | Indicators needing attention: furthest behind the parent and/or got worse | Bullets. Clicking = `mergeFilter(current, {indicator: figure})` |
-| `indicators` (0–12) | One block per indicator, the cards' figures first, then the selected indicator and other figures: big `value_text` + 2–3 `insights[].sentence` (the first is usually its level) | A grid of small blocks. `trend` (values in period order) may be drawn as a tiny line like a card's `spark`, only with 3+ points; no calculation |
+| `indicators` (0–12) | One block per indicator, the cards' figures first, then the selected indicator and other figures: big `value_text` + 2–3 `insights[].sentence` (the first is its level; when the place's own value is flagged, e.g. a percentage above 100%, the first is a `data_warning` line instead and nothing compares or projects that value). A card's figure and the source column it is built on count as one indicator | A grid of small blocks. `trend` (values in period order) may be drawn as a tiny line like a card's `spark`, only with 3+ points; no calculation |
 | `projections` (0–4) | Straight-line projection 1 and 2 periods ahead with a likely range (90%), only when the past fits a line well (`r2` ≥ 0.5, `n` ≥ 3 periods) and only for the latest full period | "Looking ahead": each `sentence`, labelled **Projection**, with this footnote, word for word: *"Straight-line trend of the last N periods; not a forecast model; real values depend on what changes."* (N = `n`) |
 | `notes` | Why something is missing (an older period has no projections; figures without a readable name were left out) | Small grey lines under the section |
 
@@ -393,8 +393,8 @@ Rules:
 - Any part may be empty: leave that part out (never "No insights").
 - Bold the `numbers[].text` substrings if you like; never change or recompute them.
 - `type` is for an icon only. Overall: `momentum`, `behind_on_many`, `best_on_many`,
-  `moves_together`, `against_parent`, `coverage`. Per indicator: `level`, `change`, `spread`,
-  `projection`, and the finding types of §6.2. New types may appear without notice.
+  `moves_together`, `against_parent`, `coverage`. Per indicator: `level`, `data_warning`, `change`,
+  `spread`, `projection`, and the finding types of §6.2. New types may appear without notice.
 - Don't show `score`, `slope`, `r2`, `n` except through the sentence and the footnote.
 - Figures whose name is still a raw id (a UUID or `field_…` from a website feed) are left out
   of insights and counted in `notes`; renaming them in Website tables brings them in.

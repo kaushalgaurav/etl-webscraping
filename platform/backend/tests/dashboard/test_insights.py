@@ -115,3 +115,29 @@ def test_overall_at_most_six_and_numbers_listed(db, ctx):
             assert n["text"] in i["sentence"]
         assert unsupported_numbers(i["sentence"], [n["value"] for n in i["numbers"]]) == [], i["sentence"]
 
+
+
+def test_flagged_own_value_is_a_warning_not_a_fact(db, ctx):   # Patna's 112% on KPI-10 / pct_inst_del_hmis
+    blocks = _blocks(db, Filters(state="Bihar", district="Patna"))
+    b = next(b for b in blocks if b["figure"] == "KPI-10")
+    first = b["insights"][0]
+    assert first["type"] == "data_warning"
+    assert "above 100%" in first["sentence"] and "not compared or ranked" in first["sentence"]
+    assert all(i["type"] not in ("level", "projection") for i in b["insights"])
+
+
+def test_same_column_twice_gives_one_indicator(db, ctx):        # KPI-10 is built on pct_inst_del_hmis
+    ins = service.view(db, 1, Filters(state="Bihar"), ["insights"])["insights"]
+    figs = [b["figure"] for b in ins["indicators"]]
+    assert "KPI-10" in figs and "pct_inst_del_hmis" not in figs
+    together = [o["sentence"] for o in ins["overall"] if o["type"] == "moves_together"]
+    assert len(together) == len(set(together))
+
+
+def test_focus_worse_is_none_without_an_earlier_period(db, ctx):
+    import dataclasses
+    cands, scope = _cands_scope(db, Filters())
+    sv = dataclasses.replace(cands[0].values, prev_mode={})
+    cands = [dataclasses.replace(c, values=sv) for c in cands]
+    places = insights.focus(cands, scope, None)["places"]
+    assert places and all(p["worse"] is None for p in places)
