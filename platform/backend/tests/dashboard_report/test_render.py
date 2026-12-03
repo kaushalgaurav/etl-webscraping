@@ -110,3 +110,12 @@ def test_table_flags_in_words(db, ctx):
     v = service.view(db, 1, Filters(state="Bihar"))
     out = _before_data(render.html(v, design="blocks", survey_name="S", maps={}))
     assert "over_100" not in out and "above 100%" in out
+
+
+def test_card_flag_not_repeating_the_period_text(db, ctx):
+    v = service.view(db, 1, Filters(state="Bihar"))
+    card = v["cards"][0]
+    card.update(period_text="total up to 01 Dec 2026", fixed_reference=False, change_text=None)
+    card["flags"] = [{"type": "undated", "text": "total up to 01 Dec 2026", "places": []}]
+    out = _before_data(render.html(v, design="blocks", survey_name="S", maps={}))
+    assert out.count("total up to 01 Dec 2026") == 1

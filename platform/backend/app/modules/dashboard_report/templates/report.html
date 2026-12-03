@@ -61,7 +61,8 @@
       {% elif c.period_text %}
       <p class="card-change">{{ c.period_text }}</p>
       {% endif %}
-      {% if c.flags %}<p class="card-flag">⚑ {{ c.flags[0].text }}</p>{% endif %}
+      {% set flag = c.flags | rejectattr("text", "equalto", c.period_text) | first %}
+      {% if flag %}<p class="card-flag">Note: {{ flag.text }}</p>{% endif %}
     </div>
     {% endfor %}
   </div>
