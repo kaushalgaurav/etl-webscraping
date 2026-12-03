@@ -653,6 +653,10 @@ Disable both buttons while the call runs. Errors:
 - Live feeds: save form needs no pickers; figure names/kinds can be edited (section 1.6) and renamed later (2.3).
 - Merge accepts `web_tables` and a website-only merge.
 
+**Reports (PDFs)** from the same filters (one PDF per place, background job, S3, Download +
+Share): Part B of `docs/dashboard-frontend-guide.md` (§14–§21). The optional `insights` section
+of `/view` (overall insights, where to focus, per-indicator insights, projections) is §6.7 there.
+
 **Not available yet** (don't build): login/JWT, white-label partners, survey creation and
 monitoring in the assistant (planned as later flows of the same chat).
 
