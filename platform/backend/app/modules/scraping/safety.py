@@ -152,9 +152,23 @@ class _GuardedAdapter(HTTPAdapter):
         # whose own certificate store is thin or old loses nothing.
         context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_verify_locations(certifi.where())
+        # A chain must end at a root, never at a middle certificate: cert_chain
+        # adds downloaded middle certificates to this store (Linux only).
+        context.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
+        from app.modules.scraping import cert_chain  # it imports this module
+        learned = cert_chain.learned_pem()
+        if learned:
+            context.load_verify_locations(cadata=learned)
         kwargs["ssl_context"] = context
         super().init_poolmanager(*args, **kwargs)
         self.poolmanager.pool_classes_by_scheme = _pool_classes(self._policy)
+
+
+def trust_middle_certificates(session: requests.Session, pems: list[str]) -> None:
+    """Add middle certificates (cert_chain.fill_missing) to this session's
+    certificate check; open pools share the same check, so they see them too."""
+    context = session.get_adapter("https://").poolmanager.connection_pool_kw["ssl_context"]
+    context.load_verify_locations(cadata="".join(pems))
 
 
 def make_session(policy: AddressPolicy = is_public_address) -> requests.Session:

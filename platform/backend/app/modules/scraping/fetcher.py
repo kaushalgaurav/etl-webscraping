@@ -11,6 +11,7 @@ the address guard (safety.make_session) it adds, per spec §4.1, §4.8, §9:
   - a byte cap, checked against Content-Length and again while streaming.
 Non-2xx answers are returned, not raised, so blocked.py can classify them.
 """
+import logging
 import re
 import threading
 import time
@@ -22,6 +23,7 @@ from urllib.robotparser import RobotFileParser
 import requests
 
 from app.core.config import settings
+from app.modules.scraping import cert_chain
 from app.modules.scraping.safety import (
     AddressPolicy,
     ScrapeBlocked,
@@ -29,7 +31,10 @@ from app.modules.scraping.safety import (
     is_public_address,
     make_session,
     message,
+    trust_middle_certificates,
 )
+
+log = logging.getLogger(__name__)
 
 ROBOTS_AGENT = "NimbliDataBot"
 MAX_REDIRECTS = 5
@@ -137,6 +142,7 @@ class Fetcher:
         self._throttle = throttle
         self._robots: dict[str, RobotFileParser | None] = {}
         self._refusals: dict[str, int] = {}  # host -> 429/503 retries spent
+        self._chain_checked: set[str] = set()  # hosts whose missing middle cert was looked for
 
     # robots.txt -------------------------------------------------------------
     def allowed_by_robots(self, url: str) -> bool:
@@ -229,6 +235,47 @@ class Fetcher:
 
     def _send(self, url: str, referer: str | None = None, *, method: str = "GET",
               body: str | None = None, headers: dict[str, str] | None = None) -> requests.Response:
+        try:
+            return self._attempt(url, referer, method, body, headers)
+        except requests.exceptions.SSLError as exc:
+            if not self._fill_chain(url, exc):
+                raise ScrapeBlocked("certificate_error", message("certificate_error"), url) from exc
+        try:  # once more, now that the missing middle certificate is known
+            return self._attempt(url, referer, method, body, headers)
+        except requests.exceptions.SSLError as exc:
+            raise ScrapeBlocked("certificate_error", message("certificate_error"), url) from exc
+
+    def _fill_chain(self, url: str, exc: Exception) -> bool:
+        """The site didn't send the middle certificate its own one needs:
+        download it from the address in the site's certificate, as browsers do
+        (cert_chain). Once per host per Search; True when one was found."""
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if (not cert_chain.NEEDED or parts.scheme != "https" or host in self._chain_checked
+                or not cert_chain.missing_issuer(exc)):
+            return False
+        self._chain_checked.add(host)
+        timeout = min(settings.request_timeout_seconds, self.deadline.remaining())
+        if timeout <= 0:
+            return False
+        try:
+            cert = cert_chain.server_certificate(host, parts.port or 443, self.policy, timeout)
+            pems = cert_chain.fill_missing(cert, self._download_certificate)
+        except Exception as err:  # unreachable, private address, unreadable certificate
+            log.info("No missing middle certificate found for %s: %s", host, err)
+            return False
+        if not pems:
+            return False
+        trust_middle_certificates(self._session, pems)
+        log.info("Filled in %d missing middle certificate(s) for %s", len(pems), host)
+        return True
+
+    def _download_certificate(self, link: str) -> bytes:
+        return self.get(link, max_bytes=cert_chain.MAX_CERT_BYTES, check_robots=False).content
+
+    def _attempt(self, url: str, referer: str | None, method: str, body: str | None,
+                 headers: dict[str, str] | None) -> requests.Response:
+        """One request; a certificate error is left to `_send`."""
         if self.deadline.expired():
             raise ScrapeBlocked(
                 "timeout", message("timeout", n=settings.scrape_scan_seconds), url)
@@ -249,8 +296,8 @@ class Fetcher:
                                          headers=sent or None)
         except requests.Timeout as exc:
             raise self._timed_out(url) from exc
-        except requests.exceptions.SSLError as exc:
-            raise ScrapeBlocked("certificate_error", message("certificate_error"), url) from exc
+        except requests.exceptions.SSLError:
+            raise
         except requests.RequestException as exc:
             raise ScrapeBlocked("fetch_failed", message("fetch_failed"), url) from exc
 
