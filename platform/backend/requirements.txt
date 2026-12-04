@@ -7,6 +7,7 @@ beautifulsoup4==4.12.3
 lxml==5.3.0
 requests==2.32.3
 truststore==0.10.5
+cryptography>=42  # reads a site's certificate to fetch a missing middle one (scraping/cert_chain.py)
 python-multipart==0.0.9
 anthropic==1.14.0
 reportlab==4.2.2
