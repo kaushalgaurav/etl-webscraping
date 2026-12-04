@@ -1,4 +1,4 @@
-"""The Nimbli assistant: a chat that answers from stored data and proposes changes.
+"""Nima, the Nimbli assistant: a chat that answers from stored data and proposes changes.
 
 Capability-agnostic core. Each capability (the ETL refresh now; survey
 creation and monitoring later) brings its own tools and action handlers and

@@ -1,5 +1,6 @@
 from app.models.agent import (AgentAction, AgentConversation, AgentDocument, AgentMessage,
                               LlmCall)
+from app.models.dashboard import DashConfig, DashFigureMeta, DashPrepareRun, DashColumnKeys
 from app.models.common import dataset_table_name, new_id, utcnow
 from app.models.dataset import Dataset, Profile
 from app.models.job import Job
@@ -7,8 +8,7 @@ from app.models.kpi import KpiRequest
 from app.models.scrape import ScrapeFinding, ScrapeScan
 from app.models.source import Source
 from app.models.web_warehouse import WebClean, WebMaster, WebRaw, WebTable
-from app.models.workflow import (MetricSnapshot, Notification, Workflow, WorkflowRun,
-                                 WorkflowStep)
+from app.models.workflow import MetricSnapshot, Workflow, WorkflowRun, WorkflowStep
 
 __all__ = [
     "AgentAction",
@@ -16,12 +16,15 @@ __all__ = [
     "AgentDocument",
     "AgentMessage",
     "LlmCall",
+    "DashConfig",
+    "DashFigureMeta",
+    "DashPrepareRun",
+    "DashColumnKeys",
     "Dataset",
     "Profile",
     "Job",
     "KpiRequest",
     "MetricSnapshot",
-    "Notification",
     "ScrapeFinding",
     "ScrapeScan",
     "Source",

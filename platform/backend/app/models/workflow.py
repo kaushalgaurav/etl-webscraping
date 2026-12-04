@@ -125,18 +125,3 @@ class MetricSnapshot(Base):
         Index("ix_metric_snapshots_lookup", "workflow_id", "metric_key", "group_level", "period"),
     )
 
-
-class Notification(Base):
-    __tablename__ = "notifications"
-
-    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=new_id)
-    partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
-                                            default=default_partner_id)
-    # None = everyone in the partner.
-    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    kind: Mapped[str] = mapped_column(String(32))
-    title: Mapped[str] = mapped_column(Text)
-    body: Mapped[str] = mapped_column(Text)
-    link: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

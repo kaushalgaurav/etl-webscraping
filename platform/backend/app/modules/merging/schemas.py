@@ -30,13 +30,19 @@ class MergeRequest(BaseModel):
     web_tables: list[str] | None = Field(
         default=None,
         description="Website tables to merge (their web_table_id from GET /warehouse/web/tables). "
-                    "Needs survey_id. They join HMIS on district and year, Census on district.",
+                    "Needs survey_id. They join HMIS on district and year, Census on district. "
+                    "Tick only tables with `mergeable: true`, plus live feeds (`kind: \"feed\"`) "
+                    "whose reason is `not cleaned` (call `POST /warehouse/web/master?survey_id=…` "
+                    "once first). A merge with only website tables is allowed (`connectors: []`). "
+                    "Their columns are named `web_<table name>_<indicator>`.",
+        examples=[["c3d4…", "e5f6…"]],
     )
     join_key: str | None = Field(
         default=None,
         description="Column or canonical field name (e.g. 'district'); resolved per dataset.",
     )
-    name: str | None = None
+    name: str | None = Field(default=None, description="Name of the merged data (the Merge screen's "
+                                                       "\"Merged data name\").", examples=["HMIS + NFHS-5"])
 
     @model_validator(mode="after")
     def _one_way_or_the_other(self):
@@ -49,6 +55,9 @@ class MergeRequest(BaseModel):
     model_config = {
         "json_schema_extra": {
             "examples": [
+                {"survey_id": 7, "connectors": ["census", "hmis"], "web_tables": ["c3d4…", "e5f6…"],
+                 "name": "HMIS + NFHS-5"},
+                {"survey_id": 7, "connectors": [], "web_tables": ["c3d4…"]},
                 {"survey_id": 1, "connectors": ["census", "hmis"]},
                 {"survey_id": 1},
                 {"dataset_ids": ["<id a>", "<id b>"], "join_key": "district"},

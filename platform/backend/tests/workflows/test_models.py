@@ -6,7 +6,7 @@ its own survey ids.
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.models import MetricSnapshot, Notification, Workflow, WorkflowRun, WorkflowStep
+from app.models import MetricSnapshot, Workflow, WorkflowRun, WorkflowStep
 
 MANUAL = {"kind": "manual", "time": None, "weekday": None}
 
@@ -21,7 +21,6 @@ def test_workflow_rows_round_trip(db):
     db.add(MetricSnapshot(run_id=run.id, workflow_id=wf.id, metric_key="KPI-01",
                           metric_name="Total Population", group_level="india",
                           period="all", period_order=0, value=None, source="dashboard"))
-    db.add(Notification(partner_id=None, kind="run_finished", title="t", body="b"))
     db.commit()
     fresh = db.get(Workflow, wf.id)
     assert fresh.source_state == {}

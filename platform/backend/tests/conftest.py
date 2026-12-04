@@ -21,6 +21,10 @@ os.environ["PLATFORM_REPORTS_DIR"] = str(_TMP / "reports")
 # every real client call fail fast as "unavailable". Tests use FakeLlm.
 os.environ["PLATFORM_LLM_API_KEY"] = ""
 os.environ["AWS_BEARER_TOKEN_BEDROCK"] = ""
+# No test may reach real S3 (.env may hold the portal's bucket and keys).
+os.environ["AWS_BUCKET"] = ""
+os.environ["AWS_ACCESS_KEY_ID"] = "testing"
+os.environ["AWS_SECRET_ACCESS_KEY"] = "testing"
 
 import pytest  # noqa: E402
 

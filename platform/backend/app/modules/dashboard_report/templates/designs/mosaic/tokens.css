@@ -1,0 +1,27 @@
+/* mosaic: colours from Sambodhi_Summary_Report_HTML (see scripts/build_report_designs.py). */
+:root {
+  --ink: #1B2A2E;
+  --muted: #55676B;
+  --rule: #C9D6D2;
+  --navy: #26327D;
+  --th-bg: #26327D;
+  --heading: #2E6CB0;
+  --accent: #2E6CB0;
+  --soft: #F1F7FC;
+  --cover-bg: #2E6CB0;
+  --cover-year: #BFE3EF;
+  --cover-text: #FFFFFF;
+  --cover-sub: #E3EEF9;
+  --card-1-bg: #26327D;
+  --card-1-fg: #FFFFFF;
+  --card-2-bg: #2E6CB0;
+  --card-2-fg: #FFFFFF;
+  --card-3-bg: #69BDD7;
+  --card-3-fg: #26327D;
+  --card-4-bg: #BFE3EF;
+  --card-4-fg: #26327D;
+  --cover-text-left: 472px;
+  --cover-text-top: 600px;
+  --cover-text-width: 262px;
+  --cover-logo-left: 130px;
+}

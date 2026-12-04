@@ -167,11 +167,23 @@ def test_rename_a_feed_table_and_its_figures_everywhere(db):
     assert r.status_code == 200, r.text
     db.expire_all()
     assert db.get(WebTable, t.id).name == "ABHA accounts"
+    # same kind as stored: a rename only, the dictionary may still decide the kind
     assert db.get(WebTable, t.id).indicator_meta == {"value": {"name": "ABHA accounts", "kind": "count"}}
     assert {x.column_name for x in db.query(WebRaw).filter_by(web_table_id=t.id)} == {"ABHA accounts"}
     assert {x.indicator for x in db.query(WebClean).filter_by(web_table_id=t.id)} == {"ABHA accounts"}
     assert {x.indicator for x in db.query(WebMaster).filter_by(web_table_id=t.id)} == {"ABHA accounts"}
     assert "merge again" in r.json()["note"].lower()
+
+
+def test_rename_marks_only_a_changed_kind_as_a_persons_choice(db):
+    t = feed_table(db, next(_surveys))
+    r = client.patch(f"/warehouse/web/tables/{t.key}", json={"indicators": {"value": {"name": "ABHA %", "kind": "rate"}}})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert db.get(WebTable, t.id).indicator_meta["value"] == {"name": "ABHA %", "kind": "rate", "set_by": "admin"}
+    r = client.patch(f"/warehouse/web/tables/{t.key}", json={"indicators": {"value": {"name": "ABHA share", "kind": "rate"}}})
+    db.expire_all()
+    assert db.get(WebTable, t.id).indicator_meta["value"]["set_by"] == "admin"  # kept by a later rename
 
 
 def test_rename_refuses_an_empty_name_or_a_name_already_used(db):

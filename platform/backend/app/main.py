@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.core.api_docs import APP_DESCRIPTION, OPENAPI_TAGS
 from app.db.init_db import init_db
 from app.modules.jobs.service import shutdown as shutdown_jobs
 from app.modules.workflows import lifecycle as workflows
@@ -23,7 +24,8 @@ async def lifespan(app: FastAPI):
     shutdown_jobs()
 
 
-app = FastAPI(title="Data Ingestion & Analytics Platform", version="0.2.0", lifespan=lifespan,root_path="/etl",)
+app = FastAPI(title="Data Ingestion & Analytics Platform", version="0.2.0", lifespan=lifespan,
+              root_path="/etl", description=APP_DESCRIPTION, openapi_tags=OPENAPI_TAGS)
 
 app.add_middleware(
     CORSMiddleware,

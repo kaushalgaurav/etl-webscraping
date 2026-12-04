@@ -80,6 +80,7 @@ def test_answer_uses_tool_result(db):
     assert reply.pending_action is None and reply.needs_input is None
     system = fake.calls[0][0]["content"]
     assert system.startswith(BASE_RULES) and "Survey 7 context." in system
+    assert "Your name is Nima" in system
     assert {t["function"]["name"] for t in fake.tools_seen[0]} >= {"get_kpi", "ask_user"}
     stored = db.query(AgentMessage).filter_by(conversation_id=reply.conversation_id).all()
     assert [m.role for m in stored] == ["user", "assistant", "tool", "assistant"]
@@ -339,3 +340,12 @@ def test_ask_user_with_a_single_field_object_is_accepted(db):
                                                               '{"fields": {}}')])])
     reply = handle_message(db, SCOPE, "two years ago?", client=fake)
     assert reply.needs_input == [field]
+
+
+def test_fallback_leaves_out_column_lists_when_there_is_a_result():
+    from app.modules.agent import answers
+    listing = {"summary": "27 data column(s)", "by_source": {"web": 27}, "columns": [{"column": "web_x", "name": "X"}]}
+    result = {"summary": "sum of X", "groups": [{"name": "Ribhoi", "value": 5}]}
+    text = answers.tables([listing, result])
+    assert "Ribhoi" in text and "web_x" not in text
+    assert "web_x" in answers.tables([listing])   # a listing alone is still shown

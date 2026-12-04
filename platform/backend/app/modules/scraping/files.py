@@ -54,12 +54,24 @@ def file_kind(filename: str, content_type: str | None, head: bytes) -> str | Non
     return None
 
 
+def unwrap_rows(records: list[dict]) -> list[dict]:
+    """Rows each wrapped in the same single key (`[{"data": {...}}, ...]`, as
+    ViewZen Analytics dashboards send them) as plain rows; other lists unchanged."""
+    keys = {next(iter(r)) for r in records if len(r) == 1}
+    if (records and len(keys) == 1 and all(len(r) == 1 for r in records)
+            and all(isinstance(r[next(iter(keys))], dict) for r in records)):
+        key = keys.pop()
+        return [r[key] for r in records]
+    return records
+
+
 def record_arrays(obj, path: str = "$", max_depth: int = 6) -> Iterator[tuple[str, list[dict]]]:
-    """Every list of at least 2 records with at least 2 fields, with its path."""
+    """Every list of at least 2 records with at least 2 fields, with its path
+    (rows wrapped in one key are read through, see `unwrap_rows`)."""
     if max_depth < 0:
         return
     if isinstance(obj, list):
-        records = [x for x in obj if isinstance(x, dict)]
+        records = unwrap_rows([x for x in obj if isinstance(x, dict)])
         fields = {k for r in records for k in r}
         if len(records) >= 2 and len(fields) >= 2:
             yield path, records

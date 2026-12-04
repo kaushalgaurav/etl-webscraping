@@ -26,6 +26,7 @@ from app.models.web_base import bulk_insert, parse_key
 from app.modules.cleaning import service as cleaning
 from app.modules.scraping.scoring import parse_number
 from app.modules.web_warehouse import schema as S
+from app.modules.web_warehouse import unmatched
 from app.modules.web_warehouse.years import normalise_year
 
 LIST_LIMIT = 20
@@ -188,7 +189,8 @@ def _clean_feed_table(db: Session, table: WebTable) -> int:
     table.match_summary = {
         "matched": sum(places.values()), "total": len(places),
         "unmatched": [name for name, ok in places.items() if not ok][:LIST_LIMIT],
-        "year_unrecognised": [], "duplicate_places": []}
+        "year_unrecognised": [], "duplicate_places": [],
+        **unmatched.carried(table)}
     db.commit()
     return len(out)
 
@@ -252,6 +254,7 @@ def _clean_table(db: Session, table: WebTable, operations: list[str]) -> int:
         "unmatched": [name for name, ok in places.items() if not ok][:LIST_LIMIT],
         "year_unrecognised": unrecognised[:LIST_LIMIT],
         "duplicate_places": duplicates[:LIST_LIMIT],
+        **unmatched.carried(table),
     }
     db.commit()
     return len(out)
@@ -482,6 +485,11 @@ def rename_table(db: Session, key: str, *, name: str | None = None,
             if change.get("kind") is not None:
                 if change["kind"] not in KINDS:
                     raise ValueError(f"Kind must be one of {', '.join(KINDS)}.")
+                if change["kind"] != meta[field].get("kind"):
+                    # A person changed the kind: their choice beats the indicator dictionary.
+                    # (Screens send every figure's kind on each Save, so an unchanged kind
+                    # is no choice at all.)
+                    meta[field]["set_by"] = "admin"
                 meta[field]["kind"] = change["kind"]
         names = [m["name"].lower() for m in meta.values()]
         if len(names) != len(set(names)):

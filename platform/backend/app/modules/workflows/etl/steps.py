@@ -1,12 +1,12 @@
 """The steps of an ETL refresh run, in order.
 
-fetch_sources → rebuild_layers → merge → compute_metrics → check → report → notify
+fetch_sources → rebuild_layers → merge → compute_metrics → check → report
 
 Safety rules (spec §6): a source that failed this run is not rebuilt, so its
 last good master layer stays; the merge runs only when every rebuild
 succeeded, and `run_merge` commits the survey's delete only together with the
-new rows, so a failed merge leaves dashboard_master as it was; report
-and notify run even after a failure, so a broken night is never silent.
+new rows, so a failed merge leaves dashboard_master as it was; the report
+runs even after a failure, so a broken night is recorded.
 """
 from dataclasses import asdict
 
@@ -19,7 +19,7 @@ from app.modules.census_warehouse import service as census_service
 from app.modules.hmis_warehouse import service as hmis_service
 from app.modules.merging import run as merge_run, survey
 from app.modules.web_warehouse import service as web_service
-from app.modules.workflows import notifications, snapshots
+from app.modules.workflows import snapshots
 from app.modules.workflows.checks import compare_runs, count_drops
 from app.modules.workflows.context import RunContext, StepResult
 from app.modules.workflows.etl import fetch, sources as etl_sources
@@ -27,7 +27,7 @@ from app.modules.workflows.etl.config import EtlConfig
 from app.modules.workflows.etl.diff import build_diff
 from app.modules.workflows.etl.metrics import compute_metric_rows
 from app.modules.workflows.etl.narrative import model_summary
-from app.modules.workflows.etl.report import build_sections, headline_facts, summary_text
+from app.modules.workflows.etl.report import build_sections, headline_facts
 from app.modules.workflows.registry import Step
 from app.modules.workflows.report_pdf import build_pdf
 
@@ -150,6 +150,8 @@ def merge(ctx: RunContext) -> StepResult:
     except merge_run.MergeRequestError as exc:
         ctx.db.rollback()
         return StepResult("failed", error=str(exc))
+    from app.modules.dashboard.prepare import enqueue_after_merge
+    enqueue_after_merge(ctx.db, survey_id)
     if dataset is None:  # state-level sources only: dashboard_state was written
         return StepResult("succeeded", result={"dataset_id": None, "rows": 0,
                                                "state_rows": summary.get("state_rows", 0)},
@@ -220,20 +222,6 @@ def report(ctx: RunContext) -> StepResult:
                                            "model_summary": model_text is not None})
 
 
-def notify(ctx: RunContext) -> StepResult:
-    status = ctx.status_so_far()
-    diff = ctx.state.get("diff") or {}
-    body = summary_text(diff)
-    failures = [f"{s.name}: {r.error}" for s, r in ctx.steps_so_far if r.status == "failed"]
-    if status == "failed" and failures:
-        body = f"The refresh failed — {'; '.join(failures)}. " + body
-    note = notifications.notify(
-        ctx.db, ctx.workflow.partner_id, kind=f"refresh_{status}",
-        title=f"Dashboard refresh {status}: {ctx.workflow.name}", body=body,
-        link={"workflow_id": ctx.workflow.id, "run_id": ctx.run.id})
-    return StepResult("succeeded", result={"notification_id": note.id})
-
-
 STEPS = (
     Step("fetch_sources", fetch_sources, on_failure="continue"),
     Step("rebuild_layers", rebuild_layers, on_failure="continue"),
@@ -241,5 +229,4 @@ STEPS = (
     Step("compute_metrics", compute_metrics, on_failure="stop"),
     Step("check", check, on_failure="continue"),
     Step("report", report, on_failure="continue", always=True),
-    Step("notify", notify, on_failure="continue", always=True),
 )

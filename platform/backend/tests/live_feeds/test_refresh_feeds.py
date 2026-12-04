@@ -114,3 +114,25 @@ def test_state_only_setup_merge_step_succeeds(db):
     result = steps.merge(ctx)
     assert result.status == "succeeded", result.error
     assert result.result["state_rows"] == 1
+
+
+def test_one_state_feed_refreshes_as_that_states_districts(db, monkeypatch):
+    from tests.live_feeds.test_detect import MEGHEALTH
+    s = next(_surveys)
+    template = {"url": "https://analytics.example.in/api/x/data", "method": "POST", "body": "{}",
+                "headers": {"content-type": "application/json"}, "path": "$.result[0].data.children",
+                "token": None, "replay": "http", "state_param": None, "state_id": 17}
+    t = WebTable(survey_id=s, name="Teen mothers", page_url="https://meghealth.example.in/mother",
+                 source_locator={"source": "feed", "n": "meg"}, kind="feed", level="district",
+                 template=template, place_column="MOTHER_DISTRICT",
+                 indicator_meta={"TEEN_MOTHERS": {"name": "Teen mothers", "kind": "count"}})
+    db.add(t); db.commit()
+    monkeypatch.setattr(web_refresh, "feed_fetcher",
+                        lambda: FakeFetcher(lambda *a: (200, json.dumps(MEGHEALTH))))
+    src = WebSource(key="web-meg", label="meghealth", page_url=t.page_url, refresh="every_run",
+                    tables=[WebTableMapping(locator=t.source_locator, name="Teen mothers")])
+    out = web_refresh.refresh_web_source(db, s, src, lambda m: None)
+    assert out.status == "fetched", out
+    raws = db.query(WebRaw).filter_by(web_table_id=t.id).all()
+    assert {r.level for r in raws} == {"district"} and {r.state_text for r in raws} == {"Meghalaya"}
+    assert len(raws) == 11 and {r.column_name for r in raws} == {"Teen mothers"}  # all but "NA"

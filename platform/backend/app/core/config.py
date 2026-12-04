@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     scrape_browser_sandbox: bool = True
     scrape_browser_seconds: int = 120
     scrape_browser_mb: int = 100
-    scrape_feed_max: int = 30
+    scrape_feed_max: int = 100  # JSON replies kept per browser Search (tabs add theirs)
     scrape_feed_mb: int = 10
     scrape_feed_pages: int = 50
     # Ask the assistant (PLATFORM_LLM_*) to match live feed figures to the page's chart titles.
@@ -94,6 +94,15 @@ class Settings(BaseSettings):
     workflow_tick_seconds: int = 60
     workflow_timezone: str = "Asia/Kolkata"
     reports_dir: Path = EXPORTS_DIR / "reports"
+    # Report PDFs on S3 (dashboard_report/storage.py). Same names as the Laravel
+    # portal; an empty bucket keeps PDFs in reports_dir. Keys only in .env / the
+    # server environment (boto3 doesn't read .env, so they are passed through).
+    aws_bucket: str = Field(default="", validation_alias="AWS_BUCKET")
+    aws_region: str = Field(default="ap-south-1", validation_alias="AWS_DEFAULT_REGION")
+    aws_access_key_id: str | None = Field(default=None, validation_alias="AWS_ACCESS_KEY_ID")
+    aws_secret_access_key: str | None = Field(default=None, validation_alias="AWS_SECRET_ACCESS_KEY")
+    reports_s3_prefix: str = "nimbli-reports/"
+    reports_link_seconds: int = 300
 
     # The agent's model: gpt-oss-120b on AWS Bedrock Mantle (Mumbai). The key
     # is a standard Bedrock API key (starts "ABSK"); never log it.

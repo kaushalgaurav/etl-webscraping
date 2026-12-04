@@ -22,7 +22,10 @@ def data_line(db: Session, scope: AgentScope) -> str:
     return (f"Merged data: {len(columns)} column(s) ({parts}); list_columns names them all. "
             "Website (web_...) figures are per district per year. For an analysis of a state, "
             "call list_columns, then aggregate the relevant figures with state=<that state> "
-            "(group_by district to compare its districts).")
+            "(group_by district to compare its districts). For 'worst / where to focus / compare' "
+            "questions use a rate figure (kind rate, or a rate_... column) when one exists and say "
+            "what it is based on; a raw count mostly shows which place is biggest. Say the period "
+            "exactly as the tool gives it.")
 
 
 def context(db: Session, scope: AgentScope) -> str:

@@ -1,4 +1,4 @@
-"""Workflow and notification endpoints (Task 14)."""
+"""Workflow endpoints (Task 14)."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -122,18 +122,12 @@ def test_put_config_bumps_version_and_schedule_sets_next_run(db):
     assert bad.status_code == 422
 
 
-def test_snapshots_and_notifications_endpoints(db):
+def test_snapshots_endpoint_and_no_notifications(db):
     wf = client.post("/workflows", json=body(1509)).json()
     assert client.get(f"/workflows/{wf['id']}/snapshots").json() == []
-    from app.modules.workflows import notifications
-    note = notifications.notify(db, None, "refresh_succeeded", "Done", "ok")
-    foreign = notifications.notify(db, NIMBLI + 1000, "refresh_succeeded", "Other", "x")
-    listed = [n["id"] for n in client.get("/notifications").json()]
-    assert note.id in listed and foreign.id not in listed
-    assert client.post(f"/notifications/{note.id}/read").status_code == 204
-    unread = client.get("/notifications", params={"unread_only": True}).json()
-    assert note.id not in [n["id"] for n in unread]
-    assert client.post(f"/notifications/{foreign.id}/read").status_code == 404
+    # Notifications were removed (2026-12-02): the portal reads the runs instead.
+    assert client.get("/notifications").status_code == 404
+    assert client.post("/notifications/x/read").status_code == 404
 
 
 def test_survey_id_taken_from_config_and_mismatch_refused(db):

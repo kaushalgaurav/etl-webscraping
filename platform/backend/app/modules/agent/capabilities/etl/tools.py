@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models import MetricSnapshot, WorkflowRun, WorkflowStep
 from app.modules.agent import actions
+from app.modules.agent.capabilities.etl import figures as etl_figures
 from app.modules.agent.capabilities.etl import sample
 from app.modules.agent.capabilities.etl.indexing import column_list, ensure_columns
 from app.modules.agent.capabilities.etl.common import based_on, find_workflow, require_workflow
@@ -112,6 +113,14 @@ def list_columns(db: Session, scope: AgentScope, args: dict) -> dict:
     columns = column_list(db, scope.partner_id, scope.survey_id)
     if not columns:
         raise ToolError("This survey has no merged data yet; merge its sources first.")
+    figures = etl_figures.survey_figures(db, scope.survey_id)
+    columns = [dict(c) for c in columns] + [
+        {"column": f.id, "name": f.label, "source": "web"} for f in figures.values() if f.derived]
+    for c in columns:
+        f = figures.get(c["column"])
+        if f is not None:
+            c.update(name=f.label if f.group == "Website" else c["name"], kind=f.kind,
+                     direction=f.direction, period=f.period_text)
     by_source: dict[str, int] = {}
     for c in columns:
         by_source[c["source"] or "other"] = by_source.get(c["source"] or "other", 0) + 1
@@ -128,7 +137,8 @@ def list_columns(db: Session, scope: AgentScope, args: dict) -> dict:
               if (not source or (c["source"] or "") == source)
               and (not text or matches(c))
               and (text or not c["column"].endswith("_prev_hmis"))]  # previous-year copies only on request
-    shown = [{"column": c["column"], "name": c["name"], "source": c["source"]} for c in picked[:LIST_LIMIT]]
+    shown = [{k: c[k] for k in ("column", "name", "source", "kind", "direction", "period") if c.get(k) is not None}
+             for c in picked[:LIST_LIMIT]]
     out = {"summary": f"{len(columns)} data column(s) in this survey; {len(picked)} match",
            "by_source": by_source, "columns": shown}
     if len(picked) > LIST_LIMIT:
@@ -169,25 +179,91 @@ def find_indicator(db: Session, scope: AgentScope, args: dict) -> dict:
 
 
 def aggregate(db: Session, scope: AgentScope, args: dict) -> dict:
+    """Totals and averages from the merged data. A known figure decides how it adds
+    up (a count is summed, a rate averaged, a derived rate is a ratio of sums), not
+    the model; its readable name, direction and honest period go with the result."""
+    column = str(args.get("column") or "")
+    figures = etl_figures.survey_figures(db, scope.survey_id)
+    figure = figures.get(column)
+    args = dict(args)
+    if figure is not None and not figure.derived and not args.get("denominator"):
+        args["agg"] = "sum" if figure.kind == "count" else "mean"
+    out = _aggregate(db, scope, args, figure.spec if figure is not None and figure.derived else None)
+    out["groups"] = [_group_row(g, column) for g in out.get("groups") or []]
+    if figure is not None:
+        out.update(name=figure.label, kind=figure.kind, direction=figure.direction)
+        if figure.derived:
+            out["based_on"] = figure.note
+        if figure.period_text:
+            out["period"] = figure.period_text
+            out["summary"] = out["summary"].rsplit(", ", 1)[0] + f", {figure.period_text}"
+        for fid in sorted(figures, key=len, reverse=True):  # readable names, never column ids
+            if fid in out["summary"]:
+                out["summary"] = out["summary"].replace(fid, figures[fid].label)
+        if figure.kind == "rate" and args.get("state") and out["groups"]:
+            # Each place against the state's own value, so the answer can quote it, not compute it.
+            state_value = ((out.get("overall") or {}).get(column) or {}).get("value")
+            if state_value is not None:
+                for row in out["groups"]:
+                    if row.get("value") is not None:
+                        row["difference_from_state"] = round(row["value"] - state_value, 2)
+        rate = _rate_for(figure, figures)
+        if rate is not None and (args.get("group_by") or "none") != "none" and out["groups"]:
+            # Comparing places on a count mostly shows which place is biggest: put the
+            # matching rate beside it so the comparison can be fair.
+            rated = _aggregate(db, scope, {**args, "column": rate.id, "agg": None}, rate.spec)
+            by_name = {r["name"]: r["value"] for r in (_group_row(g, rate.id) for g in rated.get("groups") or [])}
+            for row in out["groups"]:
+                row[rate.label] = by_name.get(row.get("name"))
+            out["compare_with"] = {"column": rate.id, "name": rate.label, "based_on": rate.note,
+                                   "why": f"{rate.label} is the fairer way to compare places than the raw "
+                                          f"{figure.label.lower()}, which mostly reflects each place's size."}
+    return out
+
+
+def _rate_for(figure, figures: dict):
+    """The derived rate that has this count as its numerator, if any."""
+    if figure.kind != "count" or figure.derived:
+        return None
+    return next((f for f in figures.values() if f.derived and f.columns and f.columns[0] == figure.id), None)
+
+
+def _group_row(g: dict, column: str) -> dict:
+    """One place's value, named; never the place's code."""
+    if "kpis" not in g:  # a source's own state figure: {"state", "value"}
+        return {"name": g["state"], **g} if "state" in g and "name" not in g else g
+    labels, key = g.get("labels") or {}, g.get("key") or {}
+    name = labels.get("name") or next(iter(key.values()), None)
+    k = (g.get("kpis") or {}).get(column) or {}
+    row = {"name": name, "value": k.get("value")}
+    if k.get("denominator") is not None:
+        row.update(numerator=k.get("numerator"), denominator=k.get("denominator"))
+    return row
+
+
+def _aggregate(db: Session, scope: AgentScope, args: dict, derived: dict | None) -> dict:
     column = str(args.get("column") or "")
     agg = args.get("agg") or "sum"
     group = args.get("group_by") or "none"
     denominator = str(args.get("denominator") or "") or None
     scale = float(args.get("scale") or (100 if denominator else 1))
+    if derived is not None:  # a rate built from two figures: its own numerator and base
+        denominator, scale = derived["denominator"], float(derived["scale"])
     if agg not in ("sum", "mean") or group not in ("none", "state", "district"):
         raise ToolError("agg must be sum or mean; group_by none, state or district.")
     try:
         df = survey.load_dashboard(db, scope.survey_id)
     except survey.SurveyMergeError as exc:
         raise ToolError(str(exc))
-    for name in (column, denominator):
+    data_column = derived["numerator"] if derived is not None else column
+    for name in (data_column, denominator):
         if name and name not in df.columns:
             raise ToolError(f"Column '{name}' is not in this survey's data; use find_indicator.")
     year_col = next((c for c in YEAR_COLUMNS if c in df.columns), None)
     period_col = next((c for c in PERIOD_COLUMNS if c in df.columns), None)
-    if column.startswith("web_") and "year" in df.columns:
+    if data_column.startswith("web_") and "year" in df.columns:
         # Website figures are kept per district per year: one year at a time.
-        years = sorted(df.loc[df[column].notna(), "year"].dropna().astype(str).unique(),
+        years = sorted(df.loc[df[data_column].notna(), "year"].dropna().astype(str).unique(),
                        key=lambda y: (year_start(y), y))
         if not years:
             raise ToolError(f"Column '{column}' has no values in this survey.")
@@ -229,7 +305,7 @@ def aggregate(db: Session, scope: AgentScope, args: dict) -> dict:
             raise ToolError(f"Unknown district '{args['district']}' in this survey's data.")
         place = str(df.loc[hit, district_names].bfill(axis=1).iloc[0, 0])
         filters["district"] = ids
-    kpi = {"id": column, "aggregation": "ratio_of_sums" if denominator else agg, "numerator": column}
+    kpi = {"id": column, "aggregation": "ratio_of_sums" if denominator else agg, "numerator": data_column}
     if denominator:
         kpi.update(denominator=denominator, scale=scale)
     body = KpiAggregateRequest(

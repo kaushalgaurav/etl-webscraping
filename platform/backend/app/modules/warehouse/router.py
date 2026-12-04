@@ -8,11 +8,12 @@ from enum import Enum
 from types import ModuleType
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.crud import warehouse_rows
 from app.crud import warehouse_survey as survey
+from app.core.api_docs import errors, example
 from app.db.session import get_db
 from app.modules.census_warehouse import schema as census_schema
 from app.modules.census_warehouse import service as census_service
@@ -60,37 +61,82 @@ def _table_kwargs(connector: Connector, table: str | None) -> dict:
 
 
 # Static web routes first, so "/web/tables" never reaches "/{connector}/...".
-@router.get("/web/tables")
+_WEB_TABLE_EXAMPLE = [{
+    "web_table_id": "c3d4…", "name": "Bihar district deliveries", "page_url": "https://…",
+    "kind": "table", "state_name": "Bihar", "state_column": None, "year": "2020-2021",
+    "year_column": None, "indicator_column": None, "status": "saved", "rows": 38, "values": 37,
+    "match_summary": {"matched": 37, "total": 38}, "mergeable": False, "reason": "not cleaned",
+    "levels": [], "indicators": None, "latest_as_of": None,
+    "created_at": "2026-11-30T10:20:00+05:30", "updated_at": "2026-11-30T10:20:00+05:30"}]
+
+
+@router.get("/web/tables", summary="List a survey's saved Website tables",
+            responses={200: example(_WEB_TABLE_EXAMPLE)})
 def web_tables(survey_id: int = Query(..., description="The survey whose Website tables to list."),
                db: Session = Depends(get_db)) -> list[dict]:
-    """A survey's saved Website tables: status, match summary, and whether Merge can use them."""
+    """A survey's saved Website tables: status, match summary, and whether Merge can use them.
+    Used by Fetched Data → Website tables and by the Merge screen's tick boxes.
+
+    Columns to show: Name, Page (`page_url`), Year (for `kind: "feed"`: "latest copy" +
+    `latest_as_of`), State (for feeds: `levels`, e.g. `state + district`), Values, Status,
+    Places matched (`match_summary.matched` of `total`), Ready to merge (`mergeable` → "yes",
+    else show `reason`).
+
+    - `kind`: `table` or `feed` (live feed; `indicators` = `{field: {name, kind}}`).
+    - `status`: `saved` (just saved) or `cleaned` (ready).
+    - `reason`: `not cleaned`, `no district column`, `no district matched`,
+      `no year recognised`, `no place matched`.
+
+    To make a table ready: `POST /warehouse/web/clean?survey_id=…&table=<web_table_id>`, then
+    `POST /warehouse/web/master?survey_id=…&table=<web_table_id>`, then reload this list.
+    """
     return web_service.list_tables(db, survey_id)
 
 
-@router.get("/web/state-values")
+@router.get("/web/state-values", summary="Live feeds' state figures",
+            responses={200: example({"survey_id": 7, "values": [{
+                "table": "ABHA numbers created", "web_table_id": "e5f6…",
+                "indicator": "ABHA numbers created", "kind": "count", "state_id": "10",
+                "state_name": "Bihar", "year": "2026-2027", "value": 81234567,
+                "as_of": "2026-12-02T02:30:00+05:30"}]})})
 def web_state_values(survey_id: int = Query(..., description="The survey whose live state values to read."),
-                     indicator: str | None = None, history: bool = False,
+                     indicator: str | None = Query(default=None, description="Only this figure name."),
+                     history: bool = Query(default=False, description="Every snapshot instead of the latest."),
                      db: Session = Depends(get_db)) -> dict:
-    """State-level live values (the sources' own state figures): the latest per state,
-    financial year and indicator, or every snapshot with `history=true`."""
+    """State-level live values (the sources' own state figures, never summed from districts):
+    the latest per state, financial year and indicator, or every snapshot with `history=true`.
+    Live feeds only."""
     return {"survey_id": survey_id,
             "values": web_service.state_values(db, survey_id, indicator=indicator, history=history)}
 
 
 class FigureRename(BaseModel):
-    name: str | None = None
-    kind: str | None = None
+    name: str | None = Field(default=None, description="New figure name.")
+    kind: str | None = Field(default=None, description="`count`, `rate` or `unknown`.")
 
 
 class TableRename(BaseModel):
-    name: str | None = None
-    indicators: dict[str, FigureRename] | None = None
+    name: str | None = Field(default=None, description="New table name (unique within the survey).")
+    indicators: dict[str, FigureRename] | None = Field(default=None, description=(
+        "Live feeds only (`kind: \"feed\"`): per figure field, its new name and/or kind. Current "
+        "values are in the list's `indicators`."))
+
+    model_config = {"json_schema_extra": {"examples": [
+        {"name": "New table name",
+         "indicators": {"abhaCount": {"name": "ABHA numbers", "kind": "count"}}}]}}
 
 
-@router.patch("/web/tables/{web_table_id}")
+@router.patch("/web/tables/{web_table_id}", summary="Rename a Website table (and a feed's figures)",
+              responses={200: example({
+                  "web_table_id": "c3d4…", "name": "New table name",
+                  "indicators": {"abhaCount": {"name": "ABHA numbers", "kind": "count"}},
+                  "note": "Renamed. Merge again so the dashboard columns use the new names "
+                          "(and update any KPI that used the old column)."}),
+                         **errors(e404="No such Website table.",
+                                  e409="Name already used in this survey.", e422="")})
 def web_table_rename(web_table_id: str, body: TableRename, db: Session = Depends(get_db)) -> dict:
     """Rename a Website table and, for a live feed, its figures (name and kind).
-    Merge again afterwards so the dashboard columns pick up the new names."""
+    Show the reply's `note`: merge again afterwards so the dashboard columns pick up the new names."""
     try:
         return web_service.rename_table(
             db, web_table_id, name=body.name,
@@ -103,7 +149,8 @@ def web_table_rename(web_table_id: str, body: TableRename, db: Session = Depends
         raise HTTPException(status_code=422, detail=str(exc))
 
 
-@router.get("/web/years")
+@router.get("/web/years", summary="Years a Website table can be saved under",
+            responses={200: example(["2005-2006", "…", "2025-2026"])})
 def web_years() -> list[str]:
     """The financial years a Website table can be saved under, in HMIS's form."""
     return financial_years()
@@ -149,6 +196,11 @@ def warehouse_clean(
     """Rebuild the clean layer from raw. `operations` defaults to the standard set.
 
     With `survey_id`, only that survey's rows are rebuilt.
+
+    **Website tables** (`connector = web`): call `clean`, then `master`, per table
+    (`table=<web_table_id>`) or for all of the survey's tables (omit `table`). Both return a
+    summary (`{"rows": …, …}`); then reload `GET /warehouse/web/tables`, where the table should
+    be `cleaned` / `mergeable: true`.
     """
     try:
         extra = _table_kwargs(connector, table)
@@ -164,7 +216,8 @@ def warehouse_master(connector: Connector = ConnectorParam,
                      db: Session = Depends(get_db)) -> dict:
     """Rebuild the master layer from clean — one row per entity per survey, newest wins.
 
-    With `survey_id`, only that survey's rows are rebuilt.
+    With `survey_id`, only that survey's rows are rebuilt. For Website tables, call it after
+    `clean`; for live feeds, call it once before merging.
     """
     try:
         extra = _table_kwargs(connector, table)
@@ -244,6 +297,10 @@ def read_warehouse_rows(
     filter on any real column by adding it as a query parameter, e.g.
     `?level=district` or `?area=Bihar`. An unknown column name is rejected
     rather than passed through to SQL.
+
+    Website data preview: `connector = web`, `layer` = `web_raw`, `web_clean` or `web_master`,
+    e.g. `?survey_id=7&layer=web_clean&limit=50&offset=0&state_name=Bihar` →
+    `{total, columns, rows: [{…}]}`.
     """
     schema = _schema(connector)
     reserved = {"layer", "limit", "offset", "job_id", "count", "order_by", "survey_id"}

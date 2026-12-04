@@ -1,6 +1,6 @@
 """What a refresh run changed: sources, new periods, the biggest KPI moves.
 
-This is `run.summary`. The report, the notification and the agent's "what's
+This is `run.summary`. The report and the agent's "what's
 new" answer are all written from it, so every number in them traces back to
 a snapshot row.
 """

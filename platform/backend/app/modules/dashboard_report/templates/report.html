@@ -1,0 +1,255 @@
+<!doctype html>
+{% set scope = view.scope %}
+{% set period = view.period or {} %}
+{% set prev = view.previous_period %}
+{% set flt = view.filters or {} %}
+{% set ins = view.insights or {} %}
+{% set overall = ins.overall or [] %}
+{% set focus = ins.focus or {} %}
+{% set indicators = ins.indicators or [] %}
+{% set projections = ins.projections or [] %}
+{% set ins_notes = ins.notes or [] %}
+{% set notes = view.notes or [] %}
+{% set meta = view.meta or {} %}
+{% set footer = scope.name ~ " · " ~ (period.label or "") ~ " | Summary Report" %}
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<base href="{{ base }}">
+<title>{{ survey_name }} · {{ scope.name }}</title>
+<link rel="stylesheet" href="assets/leaflet.css">
+<style>
+{{ tokens }}
+{{ base_css }}
+@page {
+  size: A4;
+  margin: 20mm 16mm 18mm 16mm;
+  background: url("{{ page_art }}") no-repeat -16mm -20mm / 210mm 297mm;
+  @bottom-left { content: "{{ footer | css_string }}"; }
+  @bottom-right { content: "page " counter(page) " of " counter(pages); }
+}
+</style>
+</head>
+<body class="design-{{ design.key }}">
+
+{# ---------------------------------------------------------------- cover #}
+<section class="cover-sheet">
+  <div class="art">{{ cover_art }}</div>
+  {% if cover_logo %}<img class="logo" src="assets/{{ cover_logo }}" alt="Sambodhi">{% endif %}
+  <div class="cover-text">
+    <p class="year">{{ period.year or meta.generated_at[7:11] }}</p>
+    <p class="title-light">{{ survey_name }}</p>
+    <p class="title-bold">Summary Report</p>
+    <div class="cover-rule"></div>
+    <p class="cover-place">{{ scope.name }}</p>
+    <p class="cover-sub">{{ period.label }}{% if flt.theme %} · {{ flt.theme }}{% endif %}{% if indicator_label %} · {{ indicator_label }}{% endif %}</p>
+    <p class="cover-sub">Generated {{ meta.generated_at }}</p>
+  </div>
+</section>
+
+{# ---------------------------------------------------------------- at a glance #}
+<section class="part">
+  <h1>At a Glance</h1>
+  <p class="lede">What {{ scope.name }} shows for {{ period.label }}{% if prev %}, compared with {{ prev.label }}{% endif %}{% if meta.sources %}, from {{ meta.sources | join(", ") }} data{% endif %}.</p>
+  {% if view.cards %}
+  <div class="cards">
+    {% for c in view.cards %}
+    <div class="card card-{{ loop.index0 % 4 + 1 }}">
+      <p class="card-value">{{ c.value_text or "—" }}</p>
+      <p class="card-label">{{ c.label }}</p>
+      {% if c.change_text %}
+      <p class="card-change verdict-{{ c.verdict or 'none' }}">{{ c.change_text }}{% if prev %} vs {{ prev.year or prev.label }}{% endif %}</p>
+      {% elif c.fixed_reference %}
+      <p class="card-change">Fixed reference</p>
+      {% elif c.period_text %}
+      <p class="card-change">{{ c.period_text }}</p>
+      {% endif %}
+      {% set flag = c.flags | rejectattr("text", "equalto", c.period_text) | first %}
+      {% if flag %}<p class="card-flag">Note: {{ flag.text }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div class="rail-grid">
+    <h2 class="rail">What this covers</h2>
+    <dl class="facts">
+      <div><dt>Place</dt><dd>{{ scope.name }}</dd></div>
+      <div><dt>Period</dt><dd>{{ period.label }}</dd></div>
+      {% if prev %}<div><dt>Compared with</dt><dd>{{ prev.label }}</dd></div>{% endif %}
+      {% if meta.sources %}<div><dt>Sources</dt><dd>{{ meta.sources | join(", ") }}</dd></div>{% endif %}
+      {% if flt.theme %}<div><dt>Theme</dt><dd>{{ flt.theme }}</dd></div>{% endif %}
+      {% if indicator_label %}<div><dt>Main indicator</dt><dd>{{ indicator_label }}</dd></div>{% endif %}
+      {% if meta.merged_at %}<div><dt>Data merged</dt><dd>{{ meta.merged_at }}</dd></div>{% endif %}
+    </dl>
+  </div>
+  {% if overall %}
+  <div class="brief">
+    <h2 class="sub">The story in brief</h2>
+    <ol class="brief-list">
+      {% for item in overall[:3] %}
+      <li>{{ item.sentence }}</li>
+      {% endfor %}
+    </ol>
+  </div>
+  {% endif %}
+</section>
+
+{# ---------------------------------------------------------------- overall + focus #}
+{% set has_focus = focus.district or focus.places or focus.indicators %}
+{% if overall or has_focus %}
+<section class="part">
+  <h1>Overall insights</h1>
+  {% if overall %}
+  <ul class="overall-list">
+    {% for item in overall %}
+    <li>{{ item.sentence }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if has_focus %}
+  <h2 class="sub">Where to focus</h2>
+  {% if focus.district %}
+  <p class="focus-district">{{ focus.district.sentence }}</p>
+  {% endif %}
+  {% if focus.places %}
+  <table class="focus-table">
+    <thead><tr><th>Place</th><th>Behind on</th><th>Worse on</th><th>Why</th></tr></thead>
+    <tbody>
+    {% for p in focus.places %}
+      <tr><td>{{ p.place }}</td><td>{{ p.behind }} of {{ p.of }}</td><td>{{ p.worse }}</td><td>{{ p.sentence }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if focus.indicators %}
+  <h3 class="focus-sub">Indicators needing attention</h3>
+  <ul class="focus-list">
+    {% for ind in focus.indicators %}
+    <li>{{ ind.sentence }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% endif %}
+</section>
+{% endif %}
+
+{# ---------------------------------------------------------------- indicator by indicator #}
+{% if indicators %}
+<section class="part">
+  <h1>Indicator by indicator</h1>
+  <div class="ind-grid">
+    {% for b in indicators %}
+    {% set has_trend = (b.trend | length) >= 3 %}
+    <article class="ind-block{% if has_trend %} has-trend{% endif %}">
+      <div class="ind-head">
+        <h3 class="ind-name">{{ b.label }}</h3>
+        <p class="ind-value">{{ b.value_text or "—" }}</p>
+      </div>
+      <div class="ind-body">
+        <ul class="ind-insights">
+          {% for i in b.insights %}
+          <li>{{ i.sentence }}</li>
+          {% endfor %}
+        </ul>
+        {% if has_trend %}
+        <div class="ind-chart">
+          <div class="chart" data-chart="ind-{{ loop.index0 }}" style="height: 120px"></div>
+        </div>
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{# ---------------------------------------------------------------- looking ahead #}
+{% if projections %}
+<section class="part">
+  <h1>Looking ahead</h1>
+  <ul class="proj-list">
+    {% for p in projections %}
+    <li><span class="proj-tag">Projection</span> {{ p.sentence }}</li>
+    {% endfor %}
+  </ul>
+  <figure class="panel">
+    <p class="cap"><b>{{ projections[0].label }}</b></p>
+    <div class="chart" data-chart="projection" style="height: 230px"></div>
+  </figure>
+  <p class="proj-footnote">Straight-line trend of the last {{ projections[0].n }} periods; not a forecast model; real values depend on what changes.</p>
+</section>
+{% endif %}
+
+{# ---------------------------------------------------------------- evidence #}
+{% if evidence %}
+<section class="part">
+  <h1>Evidence in Brief</h1>
+  {% for p in evidence %}
+  <figure class="panel{% if p.renderer == 'table' %} panel-table{% endif %}">
+    <p class="cap"><b>Figure {{ loop.index }}</b>&nbsp; {{ p.title }}</p>
+    {% if p.why %}<p class="why">{{ p.why }}</p>{% endif %}
+    {% if p.renderer == "table" %}
+    <table>
+      <thead><tr><th>Place</th><th>Value</th><th>Change</th><th>Rank</th><th>Flags</th></tr></thead>
+      <tbody>
+      {% for r in p.rows or [] %}
+        <tr><td>{{ r.place }}</td><td>{{ r.value_text or "—" }}</td><td>{{ r.change_text or "—" }}</td>
+            <td>{{ r.rank or "" }}</td><td>{{ r.flags | flag_words }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="chart" data-chart="{{ chart_id(p) }}" style="height: {{ p.height }}px"></div>
+    {% endif %}
+  </figure>
+  {% endfor %}
+</section>
+{% endif %}
+
+{# ---------------------------------------------------------------- notes #}
+<section class="part">
+  <h1>Notes &amp; Sources</h1>
+  {% if notes or ins_notes %}
+  <h2 class="sub">About these figures</h2>
+  <ul class="notes">
+    {% for n in ins_notes %}
+    <li>{{ n }}</li>
+    {% endfor %}
+    {% for n in notes %}
+    <li>{{ n.text }}{% if n.places and n.type != "unmatched_places" %} ({{ n.places | join(", ") }}){% endif %}{% if n.type == "unmatched_places" and n.places %}: {{ n.places[:30] | join(", ") }}{% if n.places | length > 30 %} and {{ n.places | length - 30 }} more{% endif %}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% set defs = view.cards | selectattr("definition") | list %}
+  {% if defs %}
+  <h2 class="sub">Definitions</h2>
+  <ul class="notes">
+    {% for c in defs %}<li>{{ c.definition }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  <h2 class="sub">Sources</h2>
+  <ul class="notes">
+    {% if meta.sources %}<li>Data: {{ meta.sources | join(", ") }}{% if meta.merged_at %}, merged on {{ meta.merged_at }}{% endif %}.</li>{% endif %}
+    {% if meta.maps %}<li>Boundaries: Census 2011 (DataMeet), CC BY 2.5 India.</li>{% endif %}
+    <li>Values over 100% and negative counts are kept in totals and marked; they are left out of rankings and findings.</li>
+  </ul>
+</section>
+
+{# ---------------------------------------------------------------- back cover #}
+<section class="back-sheet">
+  <div class="art">{{ back_art }}</div>
+  {% if back_logo %}<img class="logo" src="assets/{{ back_logo }}" alt="Sambodhi">{% endif %}
+  <div class="back-rows">
+    <div><p class="back-key">This report</p><p>{{ survey_name }} · {{ scope.name }} · {{ period.label }}{% if flt.theme %} · {{ flt.theme }}{% endif %}{% if indicator_label %} · {{ indicator_label }}{% endif %}</p></div>
+    <div><p class="back-key">Generated</p><p>{{ meta.generated_at }}</p></div>
+    {% if meta.sources %}<div><p class="back-key">Sources</p><p>{{ meta.sources | join(", ") }}</p></div>{% endif %}
+    <div><p class="back-key">How it was made</p><p>Figures computed by nimbli from the sources listed; no model wrote a number.</p></div>
+  </div>
+</section>
+
+<script id="report-data" type="application/json">{{ payload | tojson }}</script>
+<script src="assets/apexcharts.min.js"></script>
+<script src="assets/leaflet.js"></script>
+<script src="report.js"></script>
+</body>
+</html>

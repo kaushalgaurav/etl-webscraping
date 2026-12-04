@@ -38,6 +38,8 @@ def describe(locator: dict, payload, calls: list[RecordedCall], fetcher,
     if rows.level is None:
         return None
     template = learn(locator, calls)
+    if rows.state_id is not None:  # one state's own districts: remember the state
+        template = template.model_copy(update={"state_id": rows.state_id})
     if template.replay == "http":
         try:
             replay.fetch(template, fetcher)

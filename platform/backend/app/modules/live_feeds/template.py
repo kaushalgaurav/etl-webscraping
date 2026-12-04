@@ -6,6 +6,7 @@ is used only in memory to find which earlier reply carried it; templates store
 where the token comes from, never the token.
 """
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
@@ -18,16 +19,35 @@ _KEEP = {"content-type", "accept", "origin", "referer"}
 _DROP_PREFIXES = ("x-amz-", "x-forwarded-", "x-real-ip", "x-client-ip")
 
 
+# An `x-*` header whose name says it may hold a secret or change on every request.
+_SECRET_OR_PER_REQUEST = re.compile(
+    r"token|auth|key|secret|pass|session|csrf|xsrf|cookie|sign|jwt|bearer|cred|otp|nonce|"
+    r"captcha|request-?id|correlation|trace|span|timestamp|date|time-?stamp", re.I)
+_MAX_FIXED_VALUE = 64
+
+
+def _fixed_site_header(key: str, value) -> bool:
+    """A site's own `x-*` header that is a fixed setting, not a secret: some data
+    servers refuse requests without them (meghealth.in: `x-product`,
+    `x-tenant-identifier`). Kept only when the name hints at no key, token, session
+    or per-request id and the value is short and not a token."""
+    text = str(value)
+    return (key.startswith("x-") and not key.startswith(_DROP_PREFIXES)
+            and not _SECRET_OR_PER_REQUEST.search(key)
+            and len(text) <= _MAX_FIXED_VALUE and not re.search(r"bearer|eyJ", text, re.I))
+
+
 def safe_headers(headers: dict) -> dict[str, str]:
     """The request headers a template may keep: content type, accept, origin,
-    referer, and `authorization` masked. A site's own `x-*` headers can carry keys,
-    tokens or per-request ids, so their values are never stored."""
+    referer, a site's fixed `x-*` settings (`_fixed_site_header`), and
+    `authorization` masked. Other `x-*` headers can carry keys, tokens or
+    per-request ids, so their values are never stored."""
     out: dict[str, str] = {}
     for name, value in (headers or {}).items():
         key = name.lower()
         if key == "authorization":
             out[key] = ("Bearer " if str(value).startswith("Bearer ") else "") + TOKEN_MARK
-        elif key in _KEEP:
+        elif key in _KEEP or _fixed_site_header(key, value):
             out[key] = value
     return out
 
@@ -77,6 +97,9 @@ class FeedTemplate(BaseModel):
     path: str = "$"
     token: TokenStep | None = None
     state_param: StateParam | None = None
+    # A one-state site listing its own districts (meghealth.in: Meghalaya's):
+    # the reply's places are that state's districts, without asking for a state.
+    state_id: int | None = None
     replay: Literal["http", "browser"] = "http"
 
 
