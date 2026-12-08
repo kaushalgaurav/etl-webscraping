@@ -2,7 +2,7 @@
 
 One row per (target language, kind, source text). `kind` is `sentence`, `label`
 (an indicator or series name) or `place` (spelt in the script, not translated).
-`origin` is `sarvam` (stored only after the number check passed) or `person`
+`origin` is `google` or `sarvam` (the service, stored only after the number check passed) or `person`
 (corrected through PATCH /dashboard-report/translations/{id}; never overwritten).
 Shared by every survey: the same English text reads the same in every report.
 """

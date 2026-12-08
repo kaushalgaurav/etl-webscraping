@@ -1,4 +1,5 @@
-"""Report texts in another language: the stored memory first, then Sarvam.
+"""Report texts in another language: the stored memory first, then the translation
+service (Google Translate or Sarvam, `translation.py`).
 
 A translated text is used only when it carries exactly the numbers of its
 English original, each with the same unit (`numbers_match`); otherwise the
@@ -6,7 +7,8 @@ English text stays and is counted in `Translator.kept_english`, so the report
 can say so. A text that failed is remembered for the job (one call, one answer). Only checked
 translations are stored (`report_translations`), and a person's correction is
 never replaced. Places: states from the fixed list (`i18n`), others spelt in
-the script by Sarvam's transliteration (a name is not translated).
+the script by the service (Sarvam transliterates; Google translates the name on its
+own, which spells it). `origin` records which service wrote a stored text.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from app.models import ReportTranslation
 from app.models.web_base import parse_key
 from app.modules.dashboard_report import i18n
 from app.modules.dashboard_report.languages import ENGLISH, Language
-from app.modules.dashboard_report.sarvam import MAX_CHARS, SarvamError
+from app.modules.dashboard_report.translation import MAX_CHARS, TranslationError
 
 KINDS = ("sentence", "label", "place")
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
@@ -112,8 +114,8 @@ class Translator:
         if len(sent) > MAX_CHARS:
             return self._keep_english(kind, source, text)
         try:
-            translated = (self.client.translate(sent, self.language.sarvam_code) or "").strip()
-        except SarvamError as exc:
+            translated = (self.client.translate(sent, self.language) or "").strip()
+        except TranslationError as exc:
             if exc.fatal:
                 raise
             return self._keep_english(kind, source, text)
@@ -134,8 +136,8 @@ class Translator:
         if found is not None:
             return found
         try:
-            spelt = (self.client.transliterate(source, self.language.sarvam_code) or "").strip()
-        except SarvamError as exc:
+            spelt = (self.client.transliterate(source, self.language) or "").strip()
+        except TranslationError as exc:
             if exc.fatal:
                 raise
             return self._keep_english("place", source, name)
@@ -158,7 +160,8 @@ class Translator:
         self._seen[(kind, source)] = translated
         self.db.add(ReportTranslation(source_language=ENGLISH, target_language=self.language.code,
                                       kind=kind, source_hash=_hash(source), source_text=source,
-                                      translated_text=translated, origin="sarvam"))
+                                      translated_text=translated,
+                                      origin=getattr(self.client, "name", "sarvam")))
         try:
             self.db.commit()
         except IntegrityError:  # another report stored it first: keep theirs

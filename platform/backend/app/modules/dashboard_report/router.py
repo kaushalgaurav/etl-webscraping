@@ -96,7 +96,8 @@ class ReportsRequest(BaseModel):
                                     description="Printed on the cover; default 'Survey <id>'.")
     language: str = Field(default="en", max_length=8, description=(
         "A `code` from `GET /dashboards/{id}/filters` → `languages`: `en` (default) or `hi`. "
-        "Hindi is translated by Sarvam (every number checked) and needs SARVAM_API_KEY on the server."))
+        "Hindi is translated by Google Translate or Sarvam (every number checked) and needs "
+        "GOOGLE_TRANSLATE_API_KEY or SARVAM_API_KEY on the server."))
 
 
 class TranslationPatch(BaseModel):
@@ -275,7 +276,7 @@ def report_zip(job_id: str, db: Session = Depends(get_db)) -> Response:
 def list_translations(language: str = Query("hi"), kind: str | None = Query(None, pattern="^(sentence|label|place)$"),
                       q: str | None = Query(None, max_length=200), limit: int = Query(100, ge=1, le=500),
                       db: Session = Depends(get_db)) -> dict:
-    """Every text a report was translated into (`origin`: `sarvam` or `person`), to check and
+    """Every text a report was translated into (`origin`: `google`, `sarvam` or `person`), to check and
     correct. `q` searches the English and the translation."""
     return {"translations": translations.entries(db, language, kind, q, limit)}
 

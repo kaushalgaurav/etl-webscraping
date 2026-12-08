@@ -97,9 +97,8 @@ def test_text_over_the_limit_is_not_sent(no_sleep):
 
 def test_no_key_no_client(monkeypatch):
     monkeypatch.setattr(settings, "sarvam_api_key", None)
-    sarvam.set_client(None)
     with pytest.raises(sarvam.SarvamError, match="SARVAM_API_KEY"):
-        sarvam.get_client()
+        sarvam.from_settings()
 
 
 def test_a_refused_text_is_not_fatal_but_a_refused_key_is(no_sleep):

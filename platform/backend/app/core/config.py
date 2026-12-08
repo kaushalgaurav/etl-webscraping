@@ -39,6 +39,13 @@ class Settings(BaseSettings):
     sarvam_base_url: str = Field(default="https://api.sarvam.ai", validation_alias="SARVAM_BASE_URL")
     # Calls per minute from this process (Sarvam's pay-as-you-go limit is 60).
     sarvam_requests_per_minute: int = Field(default=60, validation_alias="SARVAM_RPM")
+    # Google Cloud Translation (Basic, v2), for the same reports (dashboard_report/
+    # google_translate.py). Used instead of Sarvam when its key is set.
+    google_translate_api_key: str | None = Field(default=None, validation_alias="GOOGLE_TRANSLATE_API_KEY")
+    google_translate_base_url: str = Field(
+        default="https://translation.googleapis.com/language/translate/v2",
+        validation_alias="GOOGLE_TRANSLATE_BASE_URL")
+    google_translate_requests_per_minute: int = Field(default=300, validation_alias="GOOGLE_TRANSLATE_RPM")
     # Set PLATFORM_DATABASE_URL (env var or .env) to use PostgreSQL, e.g.
     # postgresql+psycopg2://user:password@host:5432/dbname
     database_url: str = f"sqlite:///{DB_PATH.as_posix()}"
@@ -121,6 +128,15 @@ class Settings(BaseSettings):
     # One chat turn (routing, tool rounds, answer) must finish within this, or
     # the user gets "unavailable" instead of a gateway timeout.
     llm_chat_turn_seconds: float = 45
+    # Daily chat limits (agent/limits.py), reset at midnight IST; 0 = no limit.
+    # Questions one person may ask Nima per day:
+    llm_user_daily_messages: int = 100
+    # Model tokens (in + out, every purpose, from llm_calls) per day; past it new
+    # chat questions are refused. ~5M/day is about twice the expected use.
+    llm_daily_tokens: int = 5_000_000
+    # Fill the assistant's shared search lists (indicators, sources) at startup
+    # when they are missing or out of date (agent/rag/indexer.py).
+    agent_index_on_startup: bool = True
     # Let the model write the report's summary paragraph (checked by the number guard).
     llm_report_summary: bool = True
     # Assistant search (RAG). "auto" uses pgvector when the database is Postgres

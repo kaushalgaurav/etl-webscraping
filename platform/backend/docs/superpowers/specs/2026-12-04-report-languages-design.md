@@ -110,3 +110,15 @@ A Language drop-down on the Report page, filled from `/filters`.
 - Indicator names via Sarvam + memory instead of new dictionary columns.
 - Survey name printed as sent (the portal can send a Hindi name).
 - Translation failure fails the place instead of printing English.
+
+## Update 2026-12-08: Google Translate
+
+Google Cloud Translation (Basic, v2) is now the translation service when `GOOGLE_TRANSLATE_API_KEY`
+is set; Sarvam stays as the fallback when only `SARVAM_API_KEY` is set (`translation.py` picks).
+The number check, the memory (`report_translations`, `origin` = `google`) and corrections are
+unchanged. Google writes small numbers as words ("2 of 4" → "चार में से दो"), which failed the
+check for ~20% of a real Meghalaya report's texts; every number is therefore sent inside
+`<span translate="no">` (format html), which brought it to 1 of 88. Google has no
+transliteration, so a place name is translated on its own (Patna → पटना); a place spelt
+differently from the sentences (e.g. "वेस्ट गारो हिल्स" vs "पश्चिमी गारो हिल्स") can be corrected
+through PATCH /dashboard-report/translations.

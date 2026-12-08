@@ -14,24 +14,27 @@ import time
 import requests
 
 from app.core.config import settings
+from app.modules.dashboard_report.translation import MAX_CHARS, TranslationError
 
+NAME = "sarvam"
 MODEL = "sarvam-translate:v1"
 SOURCE = "en-IN"
-MAX_CHARS = 2000
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 TIMEOUT_SECONDS = 30
 
 
-class SarvamError(RuntimeError):
-    """`fatal` = the service can't be used now (unreachable, key, credit, rate limit,
-    server errors after retries): stop translating. Not fatal = this one text was refused."""
+class SarvamError(TranslationError):
+    """A Sarvam failure; `fatal` as in TranslationError."""
 
-    def __init__(self, message: str, fatal: bool = True):
-        super().__init__(message)
-        self.fatal = fatal
+
+def _code(target) -> str:
+    """A Language (its Sarvam code) or the code itself."""
+    return target if isinstance(target, str) else target.sarvam_code
 
 
 class Client:
+    name = NAME
+
     def __init__(self, api_key: str, base_url: str, rpm: int = 60, retries: int = 3, session=None):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -44,12 +47,12 @@ class Client:
     def translate(self, text: str, target: str) -> str:
         if len(text) > MAX_CHARS:
             raise SarvamError(f"Sarvam: text longer than {MAX_CHARS:,} characters.")
-        body = {"input": text, "source_language_code": SOURCE, "target_language_code": target,
+        body = {"input": text, "source_language_code": SOURCE, "target_language_code": _code(target),
                 "model": MODEL, "mode": "formal", "numerals_format": "international"}
         return _field(self._post("translate", body), "translated_text")
 
     def transliterate(self, text: str, target: str) -> str:
-        body = {"input": text, "source_language_code": SOURCE, "target_language_code": target,
+        body = {"input": text, "source_language_code": SOURCE, "target_language_code": _code(target),
                 "numerals_format": "international"}
         return _field(self._post("transliterate", body), "transliterated_text")
 
@@ -104,20 +107,8 @@ def _message(reply) -> str:
     return f"Sarvam answered {reply.status_code}" + (f": {detail[:200]}" if detail else ".")
 
 
-_client: Client | None = None
-
-
-def set_client(client: Client | None) -> None:
-    """Tests inject a fake here; None = build from settings on next use."""
-    global _client
-    _client = client
-
-
-def get_client() -> Client:
-    global _client
-    if _client is None:
-        key = (settings.sarvam_api_key or "").strip()
-        if not key:
-            raise SarvamError("Translation needs SARVAM_API_KEY on the server.")
-        _client = Client(key, settings.sarvam_base_url, settings.sarvam_requests_per_minute)
-    return _client
+def from_settings() -> Client:
+    key = (settings.sarvam_api_key or "").strip()
+    if not key:
+        raise SarvamError("Translation needs SARVAM_API_KEY on the server.")
+    return Client(key, settings.sarvam_base_url, settings.sarvam_requests_per_minute)

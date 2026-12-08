@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.core.config import settings
 from app.main import app
 from app.models import ReportTranslation
-from app.modules.dashboard_report import reports, sarvam
+from app.modules.dashboard_report import reports, sarvam, translation
 from tests.dashboard_report.test_report_api import _survey
 from tests.dashboard_report.test_report_job import FakeJob, FakePrinter, _files, _payload, env  # noqa: F401
 
@@ -33,9 +33,9 @@ def hindi(db, monkeypatch):
     db.commit()
     monkeypatch.setattr(settings, "sarvam_api_key", "test-key")
     fake = FakeSarvam()
-    sarvam.set_client(fake)
+    translation.set_client(fake)
     yield fake
-    sarvam.set_client(None)
+    translation.set_client(None)
 
 
 def test_hindi_job_prints_hindi_with_its_own_slug(db, env, hindi):  # noqa: F811

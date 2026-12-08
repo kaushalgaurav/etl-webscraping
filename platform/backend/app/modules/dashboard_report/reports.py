@@ -20,7 +20,8 @@ from sqlalchemy.orm import Session
 from app.models import Job
 from app.modules.dashboard import service as dashboard
 from app.modules.dashboard.scope import INDIA, Filters, data_states
-from app.modules.dashboard_report import designs, languages, localize, pdf, printer, render, sarvam, storage
+from app.modules.dashboard_report import (designs, languages, localize, pdf, printer, render, storage,
+                                          translation)
 from app.modules.dashboard_report.translations import Translator
 from app.modules.dashboard_report.service import slug
 from app.modules.dashboard_report.summary import build as build_summary
@@ -111,13 +112,13 @@ def run_job(db: Session, job: Job, payload: dict, update: Callable[..., None]) -
                     maps = render.maps_for(view)
                     if language.code != languages.ENGLISH:
                         if translation_down:
-                            raise sarvam.SarvamError(translation_down)
+                            raise translation.TranslationError(translation_down)
                         if translator is None:   # one per job: a text is asked (or failed) once
-                            translator = Translator(db, language, sarvam.get_client())
+                            translator = Translator(db, language, translation.get_client())
                         translator.new_report()
                         try:
                             view = localize.view(view, translator)
-                        except sarvam.SarvamError as exc:
+                        except translation.TranslationError as exc:
                             translation_down = str(exc)
                             raise
                         entry["kept_english"] = view["meta"].get("kept_english", 0)

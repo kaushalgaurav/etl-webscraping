@@ -843,7 +843,7 @@ It is printed as sent, also in a Hindi report (send a Hindi name if the survey h
 
 **Language.** From `/filters` → `languages` (§5.1), sent as `language` (`"en"` default, `"hi"`).
 A Hindi report is the same report translated: headings in fixed Hindi, places in Devanagari,
-sentences, indicator names and notes translated by Sarvam. Numbers are never translated: a
+sentences, indicator names and notes translated by Google Translate (or Sarvam). Numbers are never translated: a
 translated sentence whose numbers differ from the English is printed in English instead, and
 the Notes page says how many texts stayed in English. The first Hindi report of new data takes
 longer (each new text is translated once, then reused).
@@ -915,8 +915,8 @@ Poll every 2–3 s while `status` is `queued` or `running`; stop at `succeeded` 
 - `zip_url` appears once any PDF is ready.
 - **Language:** each file has `language`; a non-English file's `slug` ends in `-hi`
   (`bihar-hi.pdf`) and carries `kept_english` (texts left in English; 0 = all translated).
-  A place whose translation service failed is `failed` with the reason (e.g. "Sarvam: the
-  credit balance is empty…"). The View list entries (§19) carry `language` too.
+  A place whose translation service failed is `failed` with the reason (e.g. "Google Translate:
+  the API key was refused…"). The View list entries (§19) carry `language` too.
 
 ## 19. The View list: `GET /dashboard-report/reports?survey_id=102`
 
