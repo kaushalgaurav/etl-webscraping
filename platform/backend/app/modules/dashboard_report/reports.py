@@ -20,7 +20,8 @@ from sqlalchemy.orm import Session
 from app.models import Job
 from app.modules.dashboard import service as dashboard
 from app.modules.dashboard.scope import INDIA, Filters, data_states
-from app.modules.dashboard_report import designs, pdf, printer, render, storage
+from app.modules.dashboard_report import designs, languages, localize, pdf, printer, render, sarvam, storage
+from app.modules.dashboard_report.translations import Translator
 from app.modules.dashboard_report.service import slug
 from app.modules.dashboard_report.summary import build as build_summary
 
@@ -62,7 +63,9 @@ def _filters(payload: dict, place: dict) -> Filters:
                               "state": place["state"] or INDIA, "district": place["district"]})
 
 
-def _simple_pdf(ctx, payload: dict, place: dict) -> bytes:
+def _simple_pdf(ctx, payload: dict, place: dict, language: languages.Language) -> bytes:
+    if language.code != languages.ENGLISH:
+        raise printer.BrowserUnavailable(f"reports in {language.english_name} are only printed by the report browser")
     if place["district"]:
         raise printer.BrowserUnavailable()
     period = (payload.get("filters") or {}).get("period")
@@ -77,6 +80,10 @@ def run_job(db: Session, job: Job, payload: dict, update: Callable[..., None]) -
         raise ValueError("No places chosen.")
     design = payload.get("design") or designs.DEFAULT
     survey_name = payload.get("survey_name") or f"Survey {survey_id}"
+    language = languages.check(payload.get("language"))
+    suffix = "" if language.code == languages.ENGLISH else f"-{language.code}"
+    translator: Translator | None = None
+    translation_down: str | None = None   # once Sarvam fails for good, the other places fail at once
     files: list[dict] = []
     used: set[str] = set()
 
@@ -89,27 +96,42 @@ def run_job(db: Session, job: Job, payload: dict, update: Callable[..., None]) -
     try:
         for index, place in enumerate(places, start=1):
             update(progress=f"{index}/{len(places)} · {place['label']}")
-            name = slug(place["label"])
+            name = slug(place["label"]) + suffix
             while name in used:
                 name += "-x"
             used.add(name)
             entry = {"place": place["label"], "state": place["state"], "district": place["district"],
                      "slug": name, "status": "failed", "error": None, "design": design,
+                     "language": language.code,
                      "layout": "themed" if chrome else "simple"}
             try:
                 if chrome is not None:
                     view = dashboard.view(db, survey_id, _filters(payload, place),
                                           list(dashboard.SECTIONS) + ["insights"])
+                    maps = render.maps_for(view)
+                    if language.code != languages.ENGLISH:
+                        if translation_down:
+                            raise sarvam.SarvamError(translation_down)
+                        if translator is None:   # one per job: a text is asked (or failed) once
+                            translator = Translator(db, language, sarvam.get_client())
+                        translator.new_report()
+                        try:
+                            view = localize.view(view, translator)
+                        except sarvam.SarvamError as exc:
+                            translation_down = str(exc)
+                            raise
+                        entry["kept_english"] = view["meta"].get("kept_english", 0)
                     data = chrome.pdf(render.html(view, design=design, survey_name=survey_name,
-                                                  maps=render.maps_for(view)))
+                                                  maps=maps, language=language.code))
                     period = view["period"]["label"]
                 else:
-                    data = _simple_pdf(ctx, payload, place)
+                    data = _simple_pdf(ctx, payload, place, language)
                     period = None
                 stored = storage.put(job.id, name, data)
                 entry.update(status="succeeded", stored=stored, bytes=len(data),
                              pages=printer.page_count(data), period=period)
             except Exception as exc:  # noqa: BLE001 - recorded per place
+                db.rollback()   # a failed query must not poison the session for the next place
                 entry["error"] = str(exc)[:500]
             files.append(entry)
             update(result={"request": payload, "files": files})
@@ -137,6 +159,7 @@ def history(db: Session, survey_id: int, limit: int = 20) -> list[dict]:
         out.append({"job_id": job.id, "status": job.status, "progress": job.progress, "error": job.error,
                     "created_at": created.isoformat() if created else None,
                     "design": req.get("design"), "filters": req.get("filters"),
+                    "language": req.get("language") or languages.ENGLISH,
                     "survey_name": req.get("survey_name"), "files": files,
                     "zip_url": f"/dashboard-report/reports/{job.id}/all.zip" if any(f["url"] for f in files) else None})
         if len(out) >= limit:

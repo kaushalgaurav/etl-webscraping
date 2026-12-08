@@ -8,6 +8,8 @@ GET  /dashboard-report/reports        a survey's reports, newest first (the View
 GET  /dashboard-report/reports/{id}   job status and one entry per place
 GET  /dashboard-report/reports/{id}/files/{slug}.pdf   opens the PDF (S3: 302 to a presigned link)
 GET  /dashboard-report/reports/{id}/all.zip
+GET  /dashboard-report/translations         stored report translations (to check / correct)
+PATCH /dashboard-report/translations/{id}   a person's wording, used from the next report on
 """
 import io
 import zipfile
@@ -23,7 +25,7 @@ from app.db.session import get_db
 from app.models import Job
 from app.modules.dashboard import service as dashboard
 from app.modules.dashboard.scope import FilterError, Filters
-from app.modules.dashboard_report import designs, reports, service, storage
+from app.modules.dashboard_report import designs, languages, reports, service, storage, translations
 from app.modules.dashboard_report.summary import SummaryError
 from app.modules.jobs import service as jobs
 from app.modules.kpi.explorer import ExplorerError
@@ -92,6 +94,13 @@ class ReportsRequest(BaseModel):
         "radial_tiles | triangles | mosaic | blocks; default = this survey's last report's design, else blocks."))
     survey_name: str | None = Field(default=None, max_length=120,
                                     description="Printed on the cover; default 'Survey <id>'.")
+    language: str = Field(default="en", max_length=8, description=(
+        "A `code` from `GET /dashboards/{id}/filters` → `languages`: `en` (default) or `hi`. "
+        "Hindi is translated by Sarvam (every number checked) and needs SARVAM_API_KEY on the server."))
+
+
+class TranslationPatch(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
 
 
 def _context(db: Session, survey_id: int):
@@ -153,14 +162,20 @@ def report_designs() -> list[dict]:
 
 
 @router.post("/reports", status_code=202, summary="Make one PDF per place (background job)",
-             responses={202: example({"job_id": "…", "status": "queued", "design": "blocks"}, "Job started."),
+             responses={202: example({"job_id": "…", "status": "queued", "design": "blocks", "language": "en"},
+                                     "Job started."),
                         **errors(e404="The survey has no merged data to report on.",
-                                 e422="No place, unknown design, or a filter the survey doesn't have.")})
+                                 e422="No place, unknown design or language, a language not set up on the "
+                                      "server, or a filter the survey doesn't have.")})
 def create_reports(body: ReportsRequest, db: Session = Depends(get_db)) -> dict:
     """Each place is printed from `POST /dashboards/{id}/view` with these filters, so the PDF
     matches the Dashboard. Poll `GET /dashboard-report/reports/{job_id}`."""
     if not body.places and not body.all_states:
         raise HTTPException(status_code=422, detail="Choose at least one place, or all states.")
+    try:
+        language = languages.check(body.language)
+    except languages.LanguageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if body.design is not None and body.design not in designs.DESIGNS:
         raise HTTPException(status_code=422, detail=(
             f"Unknown design {body.design!r}; choose radial_tiles, triangles, mosaic or blocks."))
@@ -176,8 +191,9 @@ def create_reports(body: ReportsRequest, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     payload = body.model_dump()
     payload["design"] = body.design or reports.last_design(db, body.survey_id)
+    payload["language"] = language.code
     job = jobs.enqueue(db, JOB_TYPE, payload=payload)
-    return {"job_id": job.id, "status": job.status, "design": payload["design"]}
+    return {"job_id": job.id, "status": job.status, "design": payload["design"], "language": language.code}
 
 
 @router.get("/reports", summary="A survey's reports, newest first")
@@ -253,3 +269,28 @@ def report_zip(job_id: str, db: Session = Depends(get_db)) -> Response:
                 archive.writestr(f"{f['slug']}.pdf", data)
     return Response(buffer.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="reports_{job_id[:8]}.zip"'})
+
+
+@router.get("/translations", summary="Stored report translations")
+def list_translations(language: str = Query("hi"), kind: str | None = Query(None, pattern="^(sentence|label|place)$"),
+                      q: str | None = Query(None, max_length=200), limit: int = Query(100, ge=1, le=500),
+                      db: Session = Depends(get_db)) -> dict:
+    """Every text a report was translated into (`origin`: `sarvam` or `person`), to check and
+    correct. `q` searches the English and the translation."""
+    return {"translations": translations.entries(db, language, kind, q, limit)}
+
+
+@router.patch("/translations/{translation_id}", summary="Correct one stored translation",
+              responses={**errors(e404="No such translation.",
+                                  e422="Empty, or a number of the English text is missing or changed.")})
+def correct_translation(translation_id: str, body: TranslationPatch, db: Session = Depends(get_db)) -> dict:
+    """The new wording is used from the next report on and never replaced by the service
+    (`origin` becomes `person`). Keep every number of the English text."""
+    if not body.text.strip():
+        raise HTTPException(status_code=422, detail="The translation is empty.")
+    try:
+        return translations.correct(db, translation_id, body.text)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

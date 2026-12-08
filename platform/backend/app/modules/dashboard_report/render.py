@@ -11,11 +11,12 @@ import base64
 import re
 from functools import lru_cache
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader, pass_context, select_autoescape
 from markupsafe import Markup
 
 from app.modules.dashboard.charts import line
-from app.modules.dashboard_report import designs
+from app.modules.dashboard_report import designs, i18n
+from app.modules.dashboard_report.languages import ENGLISH
 
 BASE = "https://report.invalid/"
 EVIDENCE_TYPES = ("map", "ranking", "table")
@@ -32,8 +33,10 @@ FLAG_WORDS = {"over_100": "above 100%", "negative": "negative value", "low_cover
               "reported_only": "reported places only"}
 
 
-def _flag_words(flags) -> str:
-    return "; ".join(FLAG_WORDS.get(f, str(f).replace("_", " ")) for f in flags or [])
+@pass_context
+def _flag_words(context, flags) -> str:
+    t = context.get("t") or (lambda s: s)
+    return "; ".join(t(FLAG_WORDS[f]) if f in FLAG_WORDS else str(f).replace("_", " ") for f in flags or [])
 
 
 @lru_cache(maxsize=1)
@@ -63,7 +66,7 @@ def _evidence(view: dict) -> list[dict]:
             if p.get("type") in EVIDENCE_TYPES]
 
 
-def _charts(view: dict) -> list[dict]:
+def _charts(view: dict, t=lambda s: s) -> list[dict]:
     """Drawn boxes: small indicator trend lines (>=3 pts), one projection chart,
     and the Evidence map/ranking panels (tables print as HTML)."""
     out = []
@@ -93,6 +96,8 @@ def _charts(view: dict) -> list[dict]:
             [pt["high"] for pt in p.get("projected") or []],
             p.get("unit") or "",
         )
+        for series in opt.get("series") or []:
+            series["name"] = t(series["name"])
         out.append({"id": "projection", "panel": {"key": "insight.projection", "type": "projection",
                                                   "renderer": "apexcharts", "height": 230, "option": opt}})
     for i, p in enumerate(_evidence(view)):
@@ -113,17 +118,22 @@ def _indicator_label(view: dict) -> str | None:
     return None
 
 
-def html(view: dict, *, design: str, survey_name: str, maps: dict[str, dict]) -> str:
+def html(view: dict, *, design: str, survey_name: str, maps: dict[str, dict], language: str = ENGLISH) -> str:
+    """`language` only changes the fixed wording (`i18n`); the view's own texts are
+    already in that language (`localize.view`)."""
     if design not in designs.DESIGNS:
         raise ValueError(f"Unknown design {design!r}.")
     d = designs.DESIGNS[design]
     folder = designs.TEMPLATES_DIR / "designs" / design
-    charts = _charts(view)
+    t = i18n.text(language)
+    charts = _charts(view, t)
     evidence = _evidence(view)
     by_panel = {c["panel"]["key"]: c["id"] for c in charts}
-    payload = {"view": view, "charts": charts, "maps": maps, "palette": list(d.palette)}
+    payload = {"view": view, "charts": charts, "maps": maps, "palette": list(d.palette),
+               "map_attribution": t("Boundaries: Census 2011 (DataMeet)")}
     return _env().get_template("report.html").render(
         view=view, design=d, survey_name=survey_name, indicator_label=_indicator_label(view),
+        lang=language, t=t,
         evidence=evidence, base=BASE, payload=payload,
         chart_id=lambda panel: by_panel.get(panel["key"]),
         tokens=_read(folder / "tokens.css"), base_css=_read(designs.TEMPLATES_DIR / "base.css"),

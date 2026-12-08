@@ -21,6 +21,8 @@ os.environ["PLATFORM_REPORTS_DIR"] = str(_TMP / "reports")
 # every real client call fail fast as "unavailable". Tests use FakeLlm.
 os.environ["PLATFORM_LLM_API_KEY"] = ""
 os.environ["AWS_BEARER_TOKEN_BEDROCK"] = ""
+# No test may reach Sarvam (tests inject a fake client with sarvam.set_client).
+os.environ["SARVAM_API_KEY"] = ""
 # No test may reach real S3 (.env may hold the portal's bucket and keys).
 os.environ["AWS_BUCKET"] = ""
 os.environ["AWS_ACCESS_KEY_ID"] = "testing"

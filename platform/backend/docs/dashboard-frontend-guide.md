@@ -134,6 +134,8 @@ does *not* include it. For the full page plus insights in one call, send
   "levels":    ["state", "district"],
   "themes":    [{ "name": "Child Health", "count": 4 }, …],
   "indicators":[{ "id": "KPI-10", "label": "Institutional Delivery Rate", "theme": "Maternal Health" }, …],
+  "languages": [{ "code": "en", "name": "English", "english_name": "English" },
+                { "code": "hi", "name": "हिन्दी", "english_name": "Hindi" }],
   "defaults":  { "period": "2019-2020|MonthUpToMarch", "state": null, "district": null,
                  "level": "state", "theme": null, "indicator": null }
 }
@@ -147,6 +149,7 @@ does *not* include it. For the full page plus insights in one call, send
 | Level | `levels` | `state` / `district` | Only at All India: "show states" or "show all districts". Hide the control when only one level is offered. |
 | Theme | `themes` | `name` | Narrows everything to that theme: the cards, the findings, the `indicators` list and the default indicator. Every theme stays listed. An indicator from another theme is a 422, so **clear the indicator when the theme changes**. |
 | Indicator | `indicators` | `id` | The figure the Explore section is about. Show `label` (already the configured name). Leave empty = the survey's headline figure. Hidden figures are not listed. |
+| Language | `languages` | `code` | **Report page only** (the Dashboard itself stays English): the language the PDFs are printed in. Show `name` (in its own script), e.g. "हिन्दी (Hindi)". Always has `en`; `hi` is listed only when the server has the translation key, so hide the control when there is one entry. Not a dashboard filter: never send it to `/view`. |
 
 Show each option's `count` in brackets: `Bihar (38)`.
 
@@ -836,6 +839,14 @@ uses the survey's last design, else `blocks`.
 
 **Survey name.** Send the portal's survey name as `survey_name` (max 120 characters); it is
 printed on the cover. The backend doesn't know survey names; without it the cover says "Survey 102".
+It is printed as sent, also in a Hindi report (send a Hindi name if the survey has one).
+
+**Language.** From `/filters` → `languages` (§5.1), sent as `language` (`"en"` default, `"hi"`).
+A Hindi report is the same report translated: headings in fixed Hindi, places in Devanagari,
+sentences, indicator names and notes translated by Sarvam. Numbers are never translated: a
+translated sentence whose numbers differ from the English is printed in English instead, and
+the Notes page says how many texts stayed in English. The first Hindi report of new data takes
+longer (each new text is translated once, then reused).
 
 ## 17. Generate: `POST /dashboard-report/reports`
 
@@ -845,10 +856,11 @@ printed on the cover. The backend doesn't know survey names; without it the cove
   "places": [{ "state": "All India" }, { "state": "Bihar" }, { "state": "Bihar", "district": "Patna" }],
   "all_states": false,
   "design": "blocks",
-  "survey_name": "Maternal health review 2025" }
+  "survey_name": "Maternal health review 2025",
+  "language": "hi" }
 ```
 
-**202** `{"job_id": "5c1e…", "status": "queued", "design": "blocks"}`. Add a "queued" row
+**202** `{"job_id": "5c1e…", "status": "queued", "design": "blocks", "language": "hi"}`. Add a "queued" row
 to the top of the View list straight away and start polling (§18).
 
 Checked before the job starts (the answer comes at once, not after a failed job):
@@ -857,6 +869,7 @@ Checked before the job starts (the answer comes at once, not after a failed job)
 |---|---|---|
 | 422 `"Choose at least one place, or all states."` | no places and `all_states` false | `detail` by the button |
 | 422 `"Unknown design …"` | design not one of the four | `detail` |
+| 422 `"Unknown language …"` / `"Reports in Hindi need the translation service …"` | a code not in `languages`, or Hindi while the server has no translation key | `detail` by the Language control |
 | 422 (filter text, as on the Dashboard) | period, theme or indicator the survey doesn't have, or no values for the first place in that period | `detail` near the filters |
 | 422 (list `detail`) | the **old body**: `period`, `cards`, `headline` at top level, or `places` as plain strings (`["Bihar"]`) | Fix the request: filters go in `filters`, places are objects; cards and headline come from Configure |
 | 404 | the survey has nothing merged | "This survey has no merged data yet" |
@@ -877,7 +890,7 @@ Poll every 2–3 s while `status` is `queued` or `running`; stop at `succeeded` 
   "request": { …the POST body, with design filled in… },
   "files": [
     { "place": "All India", "state": null, "district": null, "slug": "all-india",
-      "status": "succeeded", "error": null, "design": "blocks", "layout": "themed",
+      "status": "succeeded", "error": null, "design": "blocks", "layout": "themed", "language": "en",
       "stored": "s3", "bytes": 812345, "pages": 9, "period": "2024-2025 · Full year (Apr–Mar)",
       "url": "/dashboard-report/reports/5c1e…/files/all-india.pdf",
       "presigned_url": "https://surveypoint-images.s3.ap-south-1.amazonaws.com/nimbli-reports/state/5c1e…/all-india.pdf?X-Amz-…",
@@ -900,6 +913,10 @@ Poll every 2–3 s while `status` is `queued` or `running`; stop at `succeeded` 
   browser (Chromium) installed; show a small "simple layout" tag. Districts can't be printed
   that way and fail with an install hint. Goes away once Chromium is installed on the server.
 - `zip_url` appears once any PDF is ready.
+- **Language:** each file has `language`; a non-English file's `slug` ends in `-hi`
+  (`bihar-hi.pdf`) and carries `kept_english` (texts left in English; 0 = all translated).
+  A place whose translation service failed is `failed` with the reason (e.g. "Sarvam: the
+  credit balance is empty…"). The View list entries (§19) carry `language` too.
 
 ## 19. The View list: `GET /dashboard-report/reports?survey_id=102`
 

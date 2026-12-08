@@ -5,6 +5,7 @@ from app.models.common import dataset_table_name, new_id, utcnow
 from app.models.dataset import Dataset, Profile
 from app.models.job import Job
 from app.models.kpi import KpiRequest
+from app.models.report_translation import ReportTranslation
 from app.models.scrape import ScrapeFinding, ScrapeScan
 from app.models.source import Source
 from app.models.web_warehouse import WebClean, WebMaster, WebRaw, WebTable
@@ -22,6 +23,7 @@ __all__ = [
     "DashColumnKeys",
     "Dataset",
     "Profile",
+    "ReportTranslation",
     "Job",
     "KpiRequest",
     "MetricSnapshot",

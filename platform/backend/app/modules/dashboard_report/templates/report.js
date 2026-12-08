@@ -11,7 +11,7 @@
   window.reportErrors = 0;
 
   window.Apex = {
-    chart: { fontFamily: "Work Sans, Arial, sans-serif", foreColor: ink, animations: { enabled: false },
+    chart: { fontFamily: "Work Sans, Noto Sans Devanagari, Arial, sans-serif", foreColor: ink, animations: { enabled: false },
              toolbar: { show: false }, zoom: { enabled: false }, redrawOnParentResize: false },
     colors: data.palette,
     grid: { borderColor: rule },
@@ -81,7 +81,7 @@
       var map = L.map(el, { zoomControl: false, attributionControl: true, zoomSnap: 0.1,
                             dragging: false, scrollWheelZoom: false, fadeAnimation: false,
                             zoomAnimation: false, markerZoomAnimation: false });
-      map.attributionControl.setPrefix(false).addAttribution("Boundaries: Census 2011 (DataMeet)");
+      map.attributionControl.setPrefix(false).addAttribution(data.map_attribution || "Boundaries: Census 2011 (DataMeet)");
       var layer = L.geoJSON(geo, { style: function (f) {
         return { fillColor: colour(f), fillOpacity: 1,
                  color: m.borders === "areas" ? "#ffffff" : colour(f),

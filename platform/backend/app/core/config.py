@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     # often a "too many requests" / "busy" answer is retried before giving up.
     gemini_requests_per_minute: int = Field(default=10, validation_alias="GEMINI_RPM")
     gemini_retries: int = Field(default=3, validation_alias="GEMINI_RETRIES")
+    # Sarvam AI, for reports in Indian languages only (dashboard_report/sarvam.py).
+    # No key = reports are offered in English only. Plain names like the above.
+    sarvam_api_key: str | None = Field(default=None, validation_alias="SARVAM_API_KEY")
+    sarvam_base_url: str = Field(default="https://api.sarvam.ai", validation_alias="SARVAM_BASE_URL")
+    # Calls per minute from this process (Sarvam's pay-as-you-go limit is 60).
+    sarvam_requests_per_minute: int = Field(default=60, validation_alias="SARVAM_RPM")
     # Set PLATFORM_DATABASE_URL (env var or .env) to use PostgreSQL, e.g.
     # postgresql+psycopg2://user:password@host:5432/dbname
     database_url: str = f"sqlite:///{DB_PATH.as_posix()}"
