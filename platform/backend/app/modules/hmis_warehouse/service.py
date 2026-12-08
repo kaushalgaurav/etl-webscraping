@@ -19,6 +19,7 @@ from app.crud import warehouse_survey as survey
 from app.crud.dataset import widen_numeric_dtypes, _sql_type, safe_column_names, to_sql_method
 from app.helpers.dataframe import snake_case
 from app.models import Dataset
+from app.modules.cleaning import quality
 from app.modules.cleaning import service as cleaning
 from app.modules.hmis_warehouse import schema as S
 
@@ -177,6 +178,7 @@ def build_clean(db: Session, operations: list[str] | None = None,
         survey.clear(conn, S.CLEAN, survey_id)
     report: list[str] = []
     rows_in = rows_out = 0
+    before, after = quality.Counts(), quality.Counts()
     for dataset_id in ids:
         group = pd.read_sql_query(
             text(f"SELECT * FROM {raw} WHERE {S.DATASET_COL} = :d"), conn, params={"d": dataset_id}
@@ -186,11 +188,18 @@ def build_clean(db: Session, operations: list[str] | None = None,
         rows_in += int(group.shape[0])
         ingested = group[S.INGESTED_COL].iloc[0]
         survey_of = group[S.SURVEY_COL].iloc[0] if S.SURVEY_COL in group else None
+        as_read = group.drop(columns=list(S.META_COLUMNS), errors="ignore")
+        # No Filled-in check: a place's values are spread over several rows until master.
+        before.add(quality.measure(as_read, quality.hmis_places, filled=False))
         group = _resolve_geography(group)
         cleaned, notes = cleaning.clean_dataframe(
             group.drop(columns=list(S.META_COLUMNS), errors="ignore"),
             operations or list(cleaning.WAREHOUSE_OPERATIONS),
         )
+        # Only the raw's own columns: the crosswalk names and ids added above aren't the data.
+        after.add(quality.measure(cleaned[[c for c in cleaned.columns if c in as_read.columns]],
+                                  quality.hmis_places, filled=False))
+        del as_read
         cleaned[S.DATASET_COL] = dataset_id
         cleaned[S.INGESTED_COL] = ingested
         survey.stamp(cleaned, survey_of)
@@ -204,8 +213,10 @@ def build_clean(db: Session, operations: list[str] | None = None,
         conn = db.connection()  # commit() releases the previous handle
 
     cols = len(inspect(conn).get_columns(S.CLEAN))
+    score = quality.score(before, after)
+    quality.record(db, "hmis", survey_id, score)
     return {"table": S.CLEAN, "survey_id": survey_id, "datasets": len(ids), "rows_in": rows_in,
-            "rows": rows_out, "columns": cols, "operations": report[:20]}
+            "rows": rows_out, "columns": cols, "operations": report[:20], "quality": score}
 
 
 def build_master(db: Session, survey_id: int | None = None) -> dict:

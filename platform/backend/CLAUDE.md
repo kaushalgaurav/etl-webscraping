@@ -163,6 +163,9 @@ Nima, the Nimbli assistant (the name is in `graph.BASE_RULES` and the 503 text):
 - **Search (RAG):** `agent_documents`, with collections `indicators`, `sources` (shared), and `runs` and `columns` (per survey, indexed after every workflow run by a runner listener). Keyword search works everywhere. pgvector search is used when the DB is Postgres with the `vector` extension and `pip install -r requirements-rag.txt` (sentence-transformers, `PLATFORM_EMBEDDING_MODEL`) is done. Re-index the shared collections with `POST /agent/index`.
 - **Tests never call the real model:** `tests/conftest.py` blanks the key, and tests inject `FakeLlm` via `llm.client.set_client`. `scripts/run_agent_eval.py --survey <id>` runs `tests/agent_eval/questions.yaml` against the real model and DB (costs money; needs the migrations applied).
 
+### Data quality score (`cleaning/quality.py`)
+Every Census / HMIS / Website Clean measures the rows it read and wrote: four checks (filled-in cells, numbers readable, unique rows, places recognised), score = average of the checks that apply on both sides. Census/HMIS replies carry `quality`, Website `tables[].quality`; saved in `clean_scores` (migration `5c2e8f1a9d47`; missing table = not saved, warning) when the Clean is for one survey; read by `GET /warehouse/{connector}/quality` and `GET /warehouse/web/tables` (`quality`). HMIS skips the filled check (raw spreads a place over several rows). Spec: `docs/superpowers/specs/2026-12-04-clean-quality-score-design.md`.
+
 ### Exports
 CSV exports are split by acquisition method into `data/exports/{api,web,file,merged}/`, with filenames `<method>__<connector>__<name>__<id>.csv` (`reports/naming.py`). They are written as UTF-8 with BOM so Excel shows Indian place names correctly.
 
