@@ -1,0 +1,404 @@
+API CHANGES - release/prod-09-dec-2026
+======================================
+
+Compared with the previous production release (commit ab23bde, PR #4).
+All paths are relative to the backend (behind the proxy they start with /etl).
+
+Summary
+-------
+New endpoints (8):
+  POST   /kpi/suggestions
+  GET    /kpi/suggestions
+  POST   /kpi/added
+  DELETE /kpi/added/{kpi_id}
+  GET    /warehouse/{connector}/quality
+  GET    /dashboard-report/translations
+  PATCH  /dashboard-report/translations/{translation_id}
+  GET    /dashboard-report/designs/{key}/{cover|page}.png
+
+Changed endpoints:
+  POST   /kpi                              BREAKING: now a background job (202)
+  POST   /kpi/generate                     BREAKING: now a background job (202)
+  POST   /agent/chat                       new "method" field, new 429
+  POST   /dashboard-report/reports         new "language" field
+  GET    /dashboards/{survey_id}/filters   new "languages" list
+  GET    /dashboard-report/designs         new "previews" and "expires_at"
+  Census / HMIS / Website Clean replies    new "quality" score
+  GET    /warehouse/web/tables             new "quality" per table
+
+Removed endpoints: none.
+  (POST /agent/index is now hidden from the API docs, but it still works.)
+
+Database: three new tables come with these endpoints (migrations 42103d6f5bfb,
+5c2e8f1a9d47, a1476127a2c0). Until "alembic upgrade head" is run, the features
+that need them are switched off (details under each endpoint); nothing else breaks.
+
+
+======================================================================
+NEW ENDPOINTS
+======================================================================
+
+1. POST /kpi/suggestions  -  ask for suggested KPIs
+----------------------------------------------------------------------
+What it does
+  Suggests up to 10 new KPIs for a survey, built from the data the survey
+  already merged. Each one divides one figure by another (a share, a rate per
+  1,000...). This is the KPIs page's "Suggest indicators" button.
+
+Request
+  { "survey_id": 101 }
+
+Response
+  202  { "job_id": "...", "status": "queued" }
+  Then poll GET /jobs/{job_id} until "status" is "succeeded" (the answer is in
+  "result") or "failed" ("error" says why).
+  result = { survey_id, suggestions: [...], proposed, dropped,
+             dropped_because: { reason: count } }
+
+How it works
+  - Runs as a background job ("kpi_suggest"), because the AI call can take a
+    minute.
+  - The AI model (gpt-oss) only picks which two figures to divide and writes
+    the name and description. It never calculates a number.
+  - The backend checks every pick and drops the ones that fail:
+      * the two figures can sensibly be divided;
+      * it is not already on the dashboard;
+      * a share is at most 100%;
+      * at least 3 districts have a value.
+    So fewer than 10 can come back; the list is never padded.
+  - Every value is worked out by the dashboard's own code, so a suggestion's
+    number is the same as the dashboard would show.
+  - A new run replaces the survey's earlier suggestions. KPIs already added
+    are never touched.
+
+Errors
+  404  the survey has nothing merged
+  409  a suggestion run for this survey is already going ("job_id" in detail)
+  429  today's shared AI usage limit is reached
+  503  the dash_kpis migration is not applied
+
+Why
+  Admins wanted more indicators than the fixed cards without writing formulas.
+  Letting the model pick but never calculate keeps every number trustworthy.
+
+
+2. GET /kpi/suggestions?survey_id=101  -  list current suggestions
+----------------------------------------------------------------------
+What it does
+  Returns the suggestions from the last run, or [] when there are none.
+
+How it works
+  Reads the stored suggestions from the dash_kpis table. No AI call.
+
+Each suggestion
+  { id, status, name, definition, why, formula (in words), unit,
+    direction (up = higher is better / down / neutral), theme, value,
+    value_text, scope_text (e.g. "All India · 2019-2020 · Full year (Apr–Mar)",
+    the view the value is for), figure_id (once added) }
+
+Errors
+  503  the dash_kpis migration is not applied
+
+Why
+  Reopening the panel should not cost a new AI run.
+
+
+3. POST /kpi/added  -  add a suggestion to the dashboard
+----------------------------------------------------------------------
+What it does
+  Turns one suggestion into a real dashboard figure. From then on it is in the
+  Indicator list, can be picked as a card in Configure, and gets a map, ranking
+  and pages in PDF reports. It never becomes a default card or headline by
+  itself.
+
+Request
+  { "survey_id": 101, "suggestion_id": "<id from the list>",
+    "user_id": "<portal user id, optional, recorded as who added it>" }
+
+Response
+  201  the added KPI (same fields as a suggestion, with figure_id set)
+
+How it works
+  Only a stored suggestion's id is accepted: a caller cannot send a formula of
+  its own. The row in dash_kpis is marked "added".
+
+Errors
+  404  no such suggestion (a newer run replaced it)
+  409  already added, the same two figures already added, or 30 already added
+  503  the dash_kpis migration is not applied
+
+Why
+  Accepting only stored suggestions means every added KPI was checked by the
+  backend first.
+
+
+4. DELETE /kpi/added/{kpi_id}?survey_id=101  -  remove an added KPI
+----------------------------------------------------------------------
+What it does
+  Takes an added KPI off the dashboard, the reports and Nima, from the next
+  request on.
+
+Response
+  204 (no body)
+
+How it works
+  Marks the row as removed. Configure settings that named it are kept but
+  skipped, so nothing breaks.
+
+Errors
+  404  no such added KPI for this survey
+  503  the dash_kpis migration is not applied
+
+Why
+  Admins need a way to undo an add.
+
+
+5. GET /warehouse/{connector}/quality  -  data quality score history
+----------------------------------------------------------------------
+Parameters
+  connector  census | hmis | web
+  survey_id  required
+  table      optional, Website only: one Website table
+  limit      how many past Cleans (default 10, max 100)
+
+What it does
+  Returns the survey's data quality scores (0-100) from before and after each
+  Clean, newest first. Meant for the Fetched Data screen's Cleaning column,
+  e.g. "cleaned 9 Dec · quality 62 -> 91", with the checks shown on click.
+
+How it works
+  Every Clean (Census, HMIS, Website table) measures the data it read and the
+  data it wrote with four checks:
+    1. Filled-in cells    cells that hold a value
+    2. Numbers readable   numbers stored as numbers, not as text like "1,234"
+    3. Unique rows        rows that are not copies of another row
+    4. Places recognised  districts found in the district master list
+  The score is the average of the checks that apply. HMIS skips check 1,
+  because raw HMIS spreads one place over several rows. Scores are saved in
+  the clean_scores table; this endpoint reads them back.
+  "latest" is null when the source has not been cleaned since scores were
+  added.
+
+Errors
+  404  no such Website table
+  If the clean_scores migration is not applied, scores are simply not saved
+  (a warning in the log); Clean itself still works.
+
+Why
+  Admins could not see whether cleaning helped. Now they see before and after.
+
+
+6. GET /dashboard-report/translations  -  list stored translations
+----------------------------------------------------------------------
+Parameters
+  language  default "hi"
+  kind      optional: sentence | label | place
+  q         optional search text (searches the English and the translation)
+  limit     default 100, max 500
+
+What it does
+  Lists every text a report has been translated into, English and Hindi side
+  by side, so a person can check them.
+
+Response
+  { "translations": [ { id, language, kind, source_text (the English),
+                        text (the translation), origin, updated_at } ] }
+  origin = google | sarvam | person
+
+How it works
+  Reads the report_translations table, which every Hindi report fills.
+
+Why
+  Machine translation makes mistakes; a person needs to find and review them.
+
+
+7. PATCH /dashboard-report/translations/{translation_id}  -  correct one
+----------------------------------------------------------------------
+Request
+  { "text": "<corrected Hindi wording>" }
+
+What it does
+  Saves a person's corrected wording. It is used from the next report on.
+
+How it works
+  - Refused if the text is empty, or if any number of the English text is
+    missing or changed.
+  - Once saved, origin becomes "person", and the translation service never
+    overwrites it.
+
+Errors
+  404  no such translation
+  422  empty, or a number of the English text is missing or changed
+
+Why
+  To fix bad translations for good, without any risk of wrong numbers in a
+  report.
+
+
+8. GET /dashboard-report/designs/{key}/{cover|page}.png  -  preview picture
+----------------------------------------------------------------------
+Parameters
+  key    radial_tiles | triangles | mosaic | blocks
+  which  cover (the coloured cover) | page (the first inside page)
+
+What it does
+  Returns a PNG picture of a report design.
+
+How it works
+  Serves the picture files committed with the code (cached for an hour).
+  Used only when no S3 bucket is set; with a bucket, GET /designs links
+  straight to S3 instead.
+
+Errors
+  404  no such design or picture
+
+Why
+  So the design picker shows real pictures, not only colour swatches, on
+  servers without S3 too.
+
+
+======================================================================
+CHANGED ENDPOINTS
+======================================================================
+
+9. POST /kpi  and  POST /kpi/generate  -  BREAKING
+----------------------------------------------------------------------
+What changed
+  Before: they answered directly with the KPIs (200).
+  Now:    they answer 202 { "job_id": "...", "status": "queued" }; the result
+          arrives through GET /jobs/{job_id} ("result" holds what the reply
+          used to hold).
+  New 429 when today's shared AI usage limit is reached.
+
+How it works
+  - They are now background jobs ("kpi_prompt", "kpi_generate").
+  - They use gpt-oss (AWS Bedrock) instead of Claude.
+  - They still check at once that the survey has merged data, so a survey
+    without one is still an immediate 404.
+  - As before, the model only says which calculations to run; the backend
+    does the arithmetic.
+  result of /kpi          = { id, survey_id, dataset_id, prompt, narrative,
+                              kpis, column_labels }
+  result of /kpi/generate = { id, survey_id, rows_analysed, columns_analysed,
+                              dataset_understanding, kpis, rejected,
+                              unavailable, summary, column_labels }
+
+Why
+  - The old code called Claude, and production has no Claude key, so these
+    were already failing with 503.
+  - A model call can take a minute, too long to hold a web request open.
+
+ACTION NEEDED
+  If the Laravel portal calls either endpoint, it must switch to: start the
+  job, then poll GET /jobs/{job_id}.
+
+
+10. POST /agent/chat  (Nima)
+----------------------------------------------------------------------
+What changed
+  - New "method" field: the queries Nima ran to get the answer, each
+    { explain, sql }. Filled only when query mode is on
+    (PLATFORM_AGENT_DATA_TOOLS=query; off by default). For checking answers,
+    NOT for showing to users.
+  - New 429 when a daily limit is reached:
+      * 100 questions per person per day (PLATFORM_LLM_USER_DAILY_MESSAGES)
+      * 5 million AI tokens per day for the whole server
+        (PLATFORM_LLM_DAILY_TOKENS)
+    Days reset at midnight IST. Show "detail" as it is; nothing was saved.
+  - "sources" and "text" have the same shape; only their descriptions were
+    updated.
+
+Why
+  "method" lets the team audit how an answer was worked out. The limits stop
+  one user or a runaway loop from running up the AI bill.
+
+
+11. POST /dashboard-report/reports
+----------------------------------------------------------------------
+What changed
+  New request field "language": "en" (default) or "hi".
+  The 202 reply now also returns "language".
+
+How it works
+  - The job builds the English report, then translates every printed text:
+    fixed wording (headings, units, state names) from a built-in list,
+    district names transliterated, sentences and notes by Google Translate
+    (or Sarvam as a fallback when only SARVAM_API_KEY is set).
+  - Every translation's numbers are checked against the English. If they do
+    not match, that text stays in English, and the Notes page says how many.
+  - Checked translations are stored (report_translations) and reused, so the
+    same text is not paid for twice.
+  - The PDF uses a Devanagari font for Hindi.
+
+Errors
+  422  unknown language, Hindi asked but no GOOGLE_TRANSLATE_API_KEY /
+       SARVAM_API_KEY on the server, or the report_translations migration is
+       not applied
+
+Why
+  Reports for state teams in Hindi, without ever printing a wrong number.
+
+
+12. GET /dashboards/{survey_id}/filters
+----------------------------------------------------------------------
+What changed
+  New "languages" list in the reply:
+    [ { "code": "en", "name": "English", "english_name": "English" },
+      { "code": "hi", "name": "हिन्दी", "english_name": "Hindi" } ]
+
+How it works
+  Hindi is listed only when the server has GOOGLE_TRANSLATE_API_KEY or
+  SARVAM_API_KEY set.
+
+Why
+  So the portal offers Hindi only where it will work: the report form shows
+  exactly these options and sends the chosen "code" as "language".
+
+
+13. GET /dashboard-report/designs
+----------------------------------------------------------------------
+What changed
+  Each design now also has:
+    "previews": { "cover": "<picture link>", "page": "<picture link>" }
+    "expires_at": "<time the links stop working>"
+
+How it works
+  - With an S3 bucket (AWS_BUCKET): each picture is uploaded once and the
+    links are signed S3 links, valid for PLATFORM_REPORTS_PREVIEW_LINK_SECONDS
+    (default 3600 = 1 hour). Fetch the list again after "expires_at".
+  - Without a bucket: the links point to endpoint 8 above, and "expires_at"
+    is null.
+  - A picture that is not available is null: show the colour swatches then.
+  - If S3 fails, it is not tried again for 5 minutes.
+
+Why
+  So the design picker shows what each design actually looks like. The
+  portal's browser loads the pictures straight from S3.
+
+
+14. "quality" in Clean replies and in GET /warehouse/web/tables
+----------------------------------------------------------------------
+What changed
+  - Census and HMIS Clean replies now include "quality".
+  - Website Clean replies include "quality" on each entry of "tables".
+  - GET /warehouse/web/tables includes each table's latest "quality".
+
+Shape
+  The score before and after (0-100) and the four checks (same as
+  endpoint 5).
+
+Why
+  The Clean pop-up can show at once whether cleaning helped, and the Website
+  tables list can show each table's latest score.
+
+
+======================================================================
+NOTES FOR DEPLOYMENT
+======================================================================
+- POST /kpi and POST /kpi/generate are the only breaking changes (item 9).
+  Everything else adds fields or endpoints; existing callers keep working.
+- Hindi reports need GOOGLE_TRANSLATE_API_KEY (or SARVAM_API_KEY) in .env and
+  the report_translations migration.
+- KPI suggestions need the dash_kpis migration and a working
+  PLATFORM_LLM_API_KEY (a long-term Bedrock key starting with "ABSK").
+- Apply all three migrations with: alembic upgrade head
