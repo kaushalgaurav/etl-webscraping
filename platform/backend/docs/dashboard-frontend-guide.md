@@ -6,6 +6,7 @@ For the Laravel developers building two portal pages on this backend:
 |---|---|---|
 | **Dashboard** (Public Sector Dashboard): filters, findings, cards, charts, maps, insights | `/dashboards` | Part A, §1–§13 |
 | **Reports**: the same filters → one PDF per place, made in the background, stored on S3, Download + Share | `/dashboard-report` | Part B, §14–§21 |
+| **KPIs — suggested indicators**: suggest ratio KPIs from the survey's data, add one at a time, remove | `/kpi` | Part C, §22–§26 |
 
 The backend decides everything on both pages (which figures, which charts, the sentences,
 every number, the whole PDF); the portal lays the page out and draws or links what it is sent.
@@ -15,7 +16,8 @@ Live API docs with "Try it out" for every call: `https://<host>/etl/docs` → **
 Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dynamic-dashboard-design.html`
 (dashboard), `docs/superpowers/specs/2026-12-03-filtered-themed-reports-design.md` (reports),
 `docs/superpowers/specs/2026-12-03-report-insights-design.md` (insights),
-`docs/superpowers/specs/2026-12-09-report-design-previews-design.md` (design picker pictures).
+`docs/superpowers/specs/2026-12-09-report-design-previews-design.md` (design picker pictures),
+`docs/superpowers/specs/2026-12-09-kpi-suggestions-design.md` (suggested KPIs).
 
 ---
 
@@ -645,11 +647,14 @@ One configuration per survey, shared by everyone who opens it.
 { "id": "KPI-01", "key": "KPI-01", "label": "Total Population", "group": "Census", "unit": "persons",
   "theme": "Demography", "direction": "neutral", "kind": "count",
   "how": { "label": "default", "direction": "dictionary", "theme": "dictionary", "kind": "dictionary" },
-  "base": null, "reported_only": false }
+  "base": null, "reported_only": false, "added": false }
 ```
 
 A table: Name (`label`) · Higher is (`direction`: better / worse / neither) · Theme · Kind ·
-Hidden. Next to each value a badge from `how`:
+Hidden. Figures added from a KPI suggestion (§22) carry `"added": true`, so the portal can
+show an **Added** badge beside them; they are opt-in (never put on default cards or as the
+headline automatically) and can be renamed or placed on cards here like any other figure.
+Next to each value a badge from `how`:
 
 | `how` | Badge |
 |---|---|
@@ -1064,3 +1069,112 @@ new PDFs simply get the new pages.
 | Any | Download, wait 10 minutes, Download again from the same list | Still opens (via `url`) |
 | Any | Open the Report page | Each design shows its cover picture; clicking shows the inside page; pictures are the sample report ("Sample survey · Bihar"), the same for every survey |
 | Any | Keep the Report page open over an hour, then open a design's picture | Fresh links after `/designs` is fetched again; no broken image |
+
+---
+
+# Part C: KPIs page — suggested indicators
+
+An admin can ask the backend for up to 10 ratio KPIs built from the survey's own merged data,
+and add them one at a time. An added KPI becomes a regular Dashboard figure: it appears on
+the KPIs page under `added`, in the Dashboard's **Indicator** drop-down, in **Configure** (with
+`"added": true`), and in maps, rankings, findings, and PDF reports.
+
+---
+
+## 22. Reading KPIs and added KPIs: `GET /kpi/dashboard?survey_id=`
+
+`GET /kpi/dashboard?survey_id=101` keeps its existing `kpis` list (the 28 fixed cards) and adds
+an `added` array:
+
+```json
+{
+  "survey_id": 101,
+  "places": 1440,
+  "summary": { "total": 28, "available": 24 },
+  "kpis": [ ... ],
+  "added": [
+    {
+      "id": "0a1b2c3d...",
+      "figure_id": "kpi_0a1b2c3d...",
+      "added": true,
+      "name": "Deliveries per 1,000 people",
+      "domain": "Maternal Health",
+      "aggregation": "ratio_of_sums",
+      "source_formula": "Total deliveries ÷ Total population × 1,000",
+      "meaning": "Recorded deliveries per 1,000 residents.",
+      "unit": "per 1,000",
+      "latest_snapshot": 18.4,
+      "value_text": "18.4",
+      "scope_text": "All India · 2019-2020 · Full year (Apr–Mar)",
+      "available": true,
+      "reason": null,
+      "data_quality_flag": null
+    }
+  ]
+}
+```
+
+- Show `added` in its own section under the 28 cards, with `value_text` (or `"—"` when
+  `available: false`), `scope_text`, `source_formula`, and a **Remove** button.
+- When a later merge drops one of its columns, `available` is `false` and `reason` says why
+  (the KPI is hidden from the Dashboard and PDFs until a merge brings the column back).
+- When a percentage is over 100%, `data_quality_flag` is set: show a small quality badge.
+
+---
+
+## 23. Suggesting indicators: `POST /kpi/suggestions` & `GET /kpi/suggestions`
+
+```
+KPIs › Dashboard KPIs                                    [ + Suggest indicators ]
+  KPI-01 Total Population ............ 121.09 Cr
+  …
+  Added
+  Deliveries per 1,000 people ........ 18.4      (All India · 2019-2020)  [Remove]
+
+┌ Suggested for this survey (8) ─────────────────────────────── [Suggest again] ┐
+│ Deliveries per 1,000 people   18.4   Total deliveries ÷ Total population × 1,000 │
+│   Shows how many births the health system records for its population.  [Add]   │
+│ Full ANC share                62.1%  ANC 4+ visits ÷ ANC registrations × 100    │
+│   …                                                                    [Add]   │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+1. **On page open:** call `GET /kpi/suggestions?survey_id=101`. If it returns items, show the
+   panel with them so reopening the page needs no new model call. If `[]`, keep the panel
+   closed until the admin clicks **+ Suggest indicators**.
+2. **Clicking "+ Suggest indicators" or "Suggest again":**
+   `POST /kpi/suggestions` `{ "survey_id": 101 }` → `202 { "job_id": "...", "status": "queued" }`.
+   Poll `GET /jobs/{job_id}` every 2 s until `status` is `"succeeded"` or `"failed"`.
+   - `result`: `{ "survey_id": 101, "suggestions": [...], "proposed": 14, "dropped": 6, "dropped_because": {...} }`.
+   - Each suggestion has `{ id, status, name, definition, why, formula, unit, direction, theme, value, value_text, scope_text, figure_id }`.
+   - A new run replaces the survey's unadded suggestions (never its added KPIs).
+
+---
+
+## 24. Adding and removing: `POST /kpi/added` & `DELETE /kpi/added/{id}`
+
+- **Add:** `POST /kpi/added` `{ "survey_id": 101, "suggestion_id": "<id>", "user_id": "<optional>" }` → `201` with the added KPI (`figure_id` set). Reload `GET /kpi/dashboard` and `GET /kpi/suggestions` (or remove it from the suggestions panel). Only a stored suggestion's `id` is accepted; there is no endpoint to type a custom formula.
+- **Remove:** `DELETE /kpi/added/{id}?survey_id=101` → `204`. Reload `GET /kpi/dashboard`. Removing deletes the figure from the Dashboard, Configure, Nima, and future PDFs.
+- **Configure tag:** on `GET /dashboards/{id}/figures`, added KPIs have `"added": true` (and `id` starting with `kpi_`). Show an **Added** tag beside them. They are opt-in: adding a KPI never changes default cards or the headline automatically.
+
+---
+
+## 25. States & errors to handle
+
+| Answer / state | When | Show |
+|---|---|---|
+| `POST /kpi/suggestions` → `409` | A suggestion run for this survey is already running; `detail.job_id` has its id | Poll `detail.job_id` instead of starting another |
+| Job `succeeded` with `suggestions: []` | No candidate pairs passed the checks (e.g. a survey with only 1 numeric column) | "No new ratio indicators could be suggested for this survey." |
+| `429` (on `POST /kpi/suggestions`, `POST /kpi/generate`, `POST /kpi`) | Daily shared model token limit reached | Show `detail` (same message as Nima) |
+| `503` (on any `/kpi/suggestions` or `/kpi/added` call) | `dash_kpis` migration not applied yet | Show `detail` ("apply the migration"); Dashboard itself is unaffected |
+| `POST /kpi/added` → `409` | Already added, same numerator/denominator already added, or 30 added KPIs reached | Show `detail` and refresh the list |
+| `POST /kpi/added` → `404` | Suggestion was replaced by a newer "Suggest again" run | Show `detail` and refresh suggestions |
+
+---
+
+## 26. Auto-generate & Ask with a prompt (background jobs)
+
+`POST /kpi/generate` and `POST /kpi` now use the same `gpt-oss` model as Nima and run as
+background jobs (`kpi_generate` and `kpi_prompt`), returning `202 { "job_id": "...", "status": "queued" }`
+instead of blocking the request. Poll `GET /jobs/{job_id}` until `succeeded` or `failed`;
+`job.result` has the same shape the endpoints previously returned directly.

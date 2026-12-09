@@ -232,8 +232,8 @@ def scope_values(ctx: Context, current: fr.Slice, place: str | None,
     # Live feeds' own state figures: state-only figures, and the state level of
     # drill-down feeds (never summed from districts).
     for f in figures:
-        if f.difference or f.derived or not f.columns or not f.columns[0].startswith("web_"):
-            continue  # a derived rate's first column is its numerator, not the rate
+        if f.difference or f.derived or f.added or not f.columns or not f.columns[0].startswith("web_"):
+            continue  # a derived or added rate's first column is its numerator, not the rate
         column = f.columns[0]
         y = _state_year(ctx, column, year)
         if y is None:
@@ -394,7 +394,7 @@ def _no_change(f: figs.Figure) -> bool:
 
 def definition(f: figs.Figure) -> str:
     text = _base_definition(f)
-    if f.derived and f.note:
+    if (f.derived or f.added) and f.note:
         text = f"{f.label}: {f.note}"
     elif f.period_text:
         text = text.rstrip(".") + f"; {f.period_text}."

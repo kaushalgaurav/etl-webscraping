@@ -1,6 +1,6 @@
 """KPI service.
 
-Claude proposes *which* computations to run; this module executes them via the
+The assistant proposes *which* computations to run; this module executes them via the
 deterministic analytics engine. The LLM never touches the data or the DB, so
 results stay reproducible and auditable.
 """
@@ -18,7 +18,7 @@ from app.modules.analytics.service import run_computation
 
 
 def execute_proposal(df: pd.DataFrame, proposal: dict) -> list[dict]:
-    """Run every KPI computation Claude proposed against the dataset."""
+    """Run every KPI computation the assistant proposed against the dataset."""
     executed = []
     for kpi in proposal.get("kpis", []):
         outcome = run_computation(df, kpi.get("computation", {}))
@@ -176,13 +176,15 @@ def with_web_year(time: dict | None) -> dict | None:
 
 
 
-def aggregate_for_survey(db: Session, body: KpiAggregateRequest) -> dict:
+def aggregate_for_survey(db: Session, body: KpiAggregateRequest,
+                         frame: pd.DataFrame | None = None) -> dict:
     """POST /kpi/aggregate's work. Raises survey.SurveyMergeError (no data) or
-    explorer.ExplorerError (unknown columns / operations)."""
+    explorer.ExplorerError (unknown columns / operations). `frame`: the survey's rows
+    already loaded (with any columns the caller added), instead of reading them again."""
     all_kpis = [k.model_dump() for k in body.kpis]
     year = (with_web_year(body.time) or {}).get("year")
     try:
-        df, missing = survey.load_dashboard(db, body.survey_id), None
+        df, missing = (frame if frame is not None else survey.load_dashboard(db, body.survey_id)), None
     except survey.SurveyMergeError as exc:  # a survey with only state-level sources
         df, missing = None, exc
     district_columns = set(df.columns) if df is not None else set()

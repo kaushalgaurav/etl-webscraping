@@ -17,7 +17,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt   # Windows: .
 ```
 
 - Tests (pytest) cover the Website tab only: `.venv/bin/pip install -r requirements-dev.txt`, then `.venv/bin/python -m pytest`. `tests/conftest.py` points the app at a throwaway SQLite file and staging folder before importing it, so tests never touch the real database. No linter or formatter config exists.
-- Config comes from env vars or `platform/backend/.env` (see `.env.example`). Settings use the `PLATFORM_` prefix (e.g. `PLATFORM_DATABASE_URL`), except `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_RPM`, `SARVAM_API_KEY`, `SARVAM_BASE_URL`, `SARVAM_RPM`, which are unprefixed. With no `PLATFORM_DATABASE_URL`, the app uses SQLite at `data/warehouse/platform.db`.
+- Config comes from env vars or `platform/backend/.env` (see `.env.example`). Settings use the `PLATFORM_` prefix (e.g. `PLATFORM_DATABASE_URL`), except `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_RPM`, `SARVAM_API_KEY`, `SARVAM_BASE_URL`, `SARVAM_RPM`, `GOOGLE_TRANSLATE_API_KEY`, `GOOGLE_TRANSLATE_RPM`, which are unprefixed (`ANTHROPIC_API_KEY` / `CLAUDE_MODEL` are unused). With no `PLATFORM_DATABASE_URL`, the app uses SQLite at `data/warehouse/platform.db`.
 - Ingesting data.gov.in sources needs `DATA_GOV_IN_API_KEY`; the public sample key gets rate-limited (429/502) almost immediately.
 - The app sets `root_path="/etl"` because it is deployed behind a proxy under `/etl`.
 
@@ -69,7 +69,7 @@ Long work (fetches, HMIS crawls, merges, source runs) is never done inside a req
 There are three KPI surfaces, all deterministic at execution time:
 - `constants/kpi_catalog.py` + `.tsv`: the report template's 227 indicators. The TSV holds the template text; `FORMULAS` in Python says how to compute each one. An indicator with no formula is reported `unavailable` rather than guessed.
 - `constants/dashboard_kpis.py`: a fixed set of 28 dashboard cards (KPI-01..KPI-28).
-- `kpi/dynamic.py` and `kpi/claude_client.py`: Claude proposes specs through structured output (`messages.parse()` with Pydantic models; forcing a tool call returns 400 on current models). The backend checks every column name against the real frame and does the arithmetic in pandas or `analytics/service.run_computation`, which accepts only a fixed vocabulary of operations. Claude never sees the DB or writes SQL.
+- `kpi/dynamic.py`, `kpi/prompt_client.py`, and `kpi/suggestions.py`: use `app/llm` (`gpt-oss`, `json_reply`) as background jobs (`kpi_generate`, `kpi_prompt`, `kpi_suggest`). The backend checks every column or figure name against the real frame and does the arithmetic in pandas, `analytics/service.run_computation`, or `dashboard_report/summary.scope_values`. The model never sees the DB, writes SQL, or produces numbers.
 
 **HMIS percentages (`constants/hmis_pct_formulas.py`)**: 40 HMIS `pct_*` columns have a verified count ÷ count formula (found in the data 2026-12-08; e.g. home deliveries ÷ total deliveries). When a survey's own rows reproduce HMIS's % (≥95% of districts within 0.06 points, `verified`), India/state values are total ÷ total (dashboard figures `_weigh_hmis_percentages`, fixed cards `official_pct`, Nima) instead of the average of district %s (6.14% vs the true 5.37%). Two-count numerators are `__rpt_<pct>_num_hmis` (`add_numerators`, in `frame.prepare`). Others stay averages and are described as such.
 

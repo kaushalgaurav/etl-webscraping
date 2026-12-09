@@ -11,6 +11,7 @@ want — a district down the side, indicators across the top.
 import numpy as np
 import pandas as pd
 
+from app.constants import hmis_pct_formulas
 from app.constants.kpi_catalog import load_catalog
 from app.modules.kpi import aggregation
 
@@ -220,8 +221,16 @@ def _snapshot(df: pd.DataFrame, kpi: dict, resolved: dict) -> tuple[float | None
         return (round(value, 4), None) if value is not None else (None, "No numeric values.")
 
     if agg == "official_pct":
-        # HMIS publishes the percentage itself; without its numerator and
-        # denominator this can only be averaged, not population-weighted.
+        # HMIS publishes the percentage itself. With its two counts (and when they agree
+        # with HMIS's figure), a group of districts is total ÷ total, the true share;
+        # otherwise it can only be averaged (each district weighs the same).
+        found = hmis_pct_formulas.formula(kpi["column"])
+        if found is not None and hmis_pct_formulas.verified(df, kpi["column"]):
+            _, base, parts = found
+            num = sum(aggregation.series(df, p).sum() for p in parts)
+            den = aggregation.series(df, base).sum()
+            if den and pd.notna(den):
+                return round(float(num / den * 100), 4), None
         mean = aggregation.series(df, kpi["column"]).mean()
         return (round(float(mean), 4), None) if pd.notna(mean) else (None, "No reported values.")
 

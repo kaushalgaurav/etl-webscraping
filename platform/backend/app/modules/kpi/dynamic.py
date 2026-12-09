@@ -2,8 +2,9 @@
 
 The counterpart to `app.constants.kpi_catalog`, which holds the report
 template's fixed 227 indicators. This module assumes nothing about the domain
-or the columns: Claude is shown the real structure of the merged frame and
-returns roughly ten dashboard-ready KPIs with exact formulas.
+or the columns: the model (gpt-oss through `app/llm`) is shown the real
+structure of the merged frame and returns roughly ten dashboard-ready KPIs with
+exact formulas.
 
 Two safeguards sit between the proposal and the answer, because a prompt rule
 is a request and not a guarantee:
@@ -12,20 +13,19 @@ is a request and not a guarantee:
    column" is enforced here, not hoped for — a KPI referencing a column that
    does not exist is rejected with the reason, never silently computed.
 2. The arithmetic is done by pandas from the declared numerator, denominator
-   and aggregation. Claude never produces a number, so a value can always be
+   and aggregation. The model never produces a number, so a value can always be
    recomputed from the spec.
 """
 import json
 from typing import Literal
 
-import anthropic
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
+from app.llm import client as llm
+from app.llm.jsonreply import json_reply
 from app.modules.kpi import aggregation as agg
-from app.modules.kpi.claude_client import ClaudeNotConfigured
 
 AGGREGATIONS = ("sum", "mean", "median", "count", "min", "max", "ratio_of_sums", "none")
 VISUALISATIONS = (
@@ -43,36 +43,36 @@ class KpiSpec(BaseModel):
     name: str
     definition: str = Field(description="What it measures, in plain language.")
     formula: str = Field(description="The exact formula, written out.")
-    numerator: str | None = Field(
+    numerator: str | None = Field(default=None,
         description="Column name for the numerator, exactly as in the schema. "
                     "Null when the KPI needs no numerator."
     )
-    denominator: str | None = Field(
+    denominator: str | None = Field(default=None,
         description="Column name for the denominator, exactly as in the schema. "
                     "Null when not applicable — never invent one to make a percentage."
     )
-    scale: float | None = Field(
+    scale: float | None = Field(default=None,
         description="Standardisation factor: 100 for a percentage, 1000 for a "
                     "per-1,000 rate, null otherwise."
     )
     unit: str = Field(description="e.g. '%', 'per 1,000 live births', 'persons'.")
     required_columns: list[str] = Field(
-        description="Every column this KPI reads, exactly as given in the schema."
+        default_factory=list, description="Every column this KPI reads, exactly as given in the schema."
     )
     aggregation: Literal[AGGREGATIONS] = Field(  # type: ignore[valid-type]
         description="ratio_of_sums = sum(numerator)/sum(denominator)*scale, which is "
                     "the correct way to aggregate a rate across places. Never average "
                     "an already-computed per-row rate."
     )
-    geography_level: str | None = Field(description="e.g. 'district'. Null if not applicable.")
-    time_period: str | None = Field(description="The period covered. Null if not applicable.")
+    geography_level: str | None = Field(default=None, description="e.g. 'district'. Null if not applicable.")
+    time_period: str | None = Field(default=None, description="The period covered. Null if not applicable.")
     visualisation: Literal[VISUALISATIONS] = Field(  # type: ignore[valid-type]
         description="Recommended dashboard visualisation."
     )
     filter_behaviour: Literal[FILTER_BEHAVIOURS] = Field(  # type: ignore[valid-type]
         description="How the KPI should recalculate when dashboard filters change."
     )
-    data_quality_flags: list[str] = Field(
+    data_quality_flags: list[str] = Field(default_factory=list,
         description="Concerns affecting reliability — nulls, zero denominators, "
                     "possible double counting, incompatible units. Empty if none."
     )
@@ -90,7 +90,7 @@ class DynamicKpiProposal(BaseModel):
     )
     kpis: list[KpiSpec] = Field(description="Roughly 10, ranked most useful first.")
     unavailable: list[UnavailableKpi] = Field(
-        description="KPIs that would be valuable but cannot be calculated correctly, "
+        default_factory=list, description="KPIs that would be valuable but cannot be calculated correctly, "
                     "usually for want of a valid denominator."
     )
 
@@ -160,15 +160,12 @@ def _py(value):
     return value
 
 
-def propose(df: pd.DataFrame, max_kpis: int = 10, focus: str | None = None) -> dict:
-    """Ask Claude for ranked dashboard KPIs over this frame."""
-    if not settings.anthropic_api_key:
-        raise ClaudeNotConfigured(
-            "ANTHROPIC_API_KEY is not set. Set it in the backend's environment "
-            "to enable dynamic KPI generation."
-        )
+PURPOSE = "kpi_generate"
 
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+
+def propose(df: pd.DataFrame, max_kpis: int = 10, focus: str | None = None) -> dict:
+    """Ask the model (gpt-oss, `app/llm`) for ranked dashboard KPIs over this frame.
+    Raises llm.LlmUnavailable (no key, no answer) or ValueError (JSON that didn't fit)."""
     content = (
         f"The merged dataset has {df.shape[0]} rows and {df.shape[1]} columns.\n\n"
         f"Column structure:\n{json.dumps(_column_digest(df), indent=2, default=str)}\n\n"
@@ -178,22 +175,11 @@ def propose(df: pd.DataFrame, max_kpis: int = 10, focus: str | None = None) -> d
         + (f"\n\nFocus the selection on: {focus}" if focus else "")
     )
 
-    response = client.messages.parse(
-        model=settings.claude_model,
-        max_tokens=16000,
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": content}],
-        output_format=DynamicKpiProposal,
-    )
-
-    if response.stop_reason == "refusal":
-        detail = getattr(response.stop_details, "explanation", None) or "no explanation given"
-        raise RuntimeError(f"Claude declined this request ({detail}).")
-    if response.parsed_output is None:
-        raise RuntimeError(
-            f"Claude returned no usable KPI proposal (stop_reason={response.stop_reason})."
-        )
-    return response.parsed_output.model_dump()
+    proposal = json_reply(llm.get_client(),
+                          [{"role": "system", "content": SYSTEM_PROMPT},
+                           {"role": "user", "content": content}],
+                          DynamicKpiProposal, reasoning="medium", purpose=PURPOSE, max_tokens=12000)
+    return proposal.model_dump()
 
 
 def validate_and_compute(df: pd.DataFrame, proposal: dict) -> dict:

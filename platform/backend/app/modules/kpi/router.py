@@ -4,30 +4,32 @@ Two kinds, deliberately separate:
 
 * The template's own 227 Key Performance Indicators — `GET /kpi/catalog` and
   `POST /kpi/compute`. Fixed definitions, deterministic formulas, no model.
-* Ad-hoc exploration — `POST /kpi`, where Claude proposes which computations
+* Ad-hoc exploration — `POST /kpi`, where the assistant (gpt-oss) proposes which computations
   to run over a survey and the backend executes them.
+
+Plus suggested KPIs an admin can add (`/kpi/suggestions`, `/kpi/added`): each becomes a
+Dashboard figure. The model calls run as background jobs (202 + GET /jobs/{id}).
 """
-import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.constants.kpi_catalog import load_catalog
-from app.core.config import settings
 from app.db.session import get_db
 from app.modules.kpi import dynamic, explorer, indicators
-from app.helpers.dataframe import json_safe_records
-from app.models import Dataset, KpiRequest
-from app.modules.kpi import claude_client
+from app.core.api_docs import errors
+from app.models import Dataset, Job, KpiRequest
+from app.modules.agent import limits
+from app.modules.jobs import service as jobs
+from app.modules.kpi import suggestions
 from app.modules.kpi.service import (WEB_SOURCE, AggregateDimension, AggregateKpi,  # noqa: F401
                                       AggregateSource, KpiAggregateRequest,
                                       aggregate_for_survey, execute_proposal,
                                       with_web_dimensions, with_web_source,
                                       with_web_time_slices, with_web_year)
 from app.modules.merging import survey, web_join
-from app.modules.profiling.service import profile_dataframe
 
 router = APIRouter(prefix="/kpi", tags=["kpi"])
 
@@ -35,7 +37,7 @@ router = APIRouter(prefix="/kpi", tags=["kpi"])
 class KpiPromptRequest(BaseModel):
     survey_id: int = Field(
         description="Which survey to compute KPIs for. The merged dashboard_master "
-                    "rows for this survey are what Claude is shown and what the "
+                    "rows for this survey are what the assistant is shown and what the "
                     "computations run against.",
         examples=[1],
     )
@@ -107,55 +109,37 @@ def _merge_dataset(db: Session, survey_id: int) -> Dataset:
     return dataset
 
 
-@router.post("")
-def request_kpi(body: KpiPromptRequest, db: Session = Depends(get_db)):
-    """Ask Claude for KPIs over a survey's merged data, then compute them.
+def _queue(db: Session, job_type: str, payload: dict) -> dict:
+    """The model calls run as background jobs: 202 with the job id; poll GET /jobs/{id}."""
+    try:
+        limits.check_tokens(db)
+    except limits.LimitReached as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    job = jobs.enqueue(db, job_type, payload=payload)
+    return {"job_id": job.id, "status": job.status}
 
-    Claude never touches the data: it is shown the column profile and a sample
+
+_JOB_NOTE = """
+**Runs in the background** (the model can take a minute): answers **202**
+`{"job_id", "status": "queued"}`; poll `GET /jobs/{job_id}` until `status` is
+`succeeded` (the answer is in `result`) or `failed` (`error` says why, e.g. the
+assistant is unavailable). **429** when today's shared AI usage limit is reached.
+"""
+
+
+@router.post("", status_code=202)
+def request_kpi(body: KpiPromptRequest, db: Session = Depends(get_db)) -> dict:
+    """Ask the assistant (gpt-oss) for KPIs over a survey's merged data, then compute them.
+
+    The model never touches the data: it is shown the column profile and a sample
     of rows and returns which computations to run, which this backend executes
     deterministically. That keeps results reproducible and auditable.
-    """
-    dataset = _merge_dataset(db, body.survey_id)
-    try:
-        df = survey.load_dashboard(db, body.survey_id)
-    except survey.SurveyMergeError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    df = df.dropna(axis=1, how="all")  # the shared table's columns this survey doesn't fill
-    profile = profile_dataframe(df, max_top_values=5)
-    sample_rows = json_safe_records(df.head(settings.max_profile_sample_rows))
-
-    record = KpiRequest(dataset_id=dataset.id, survey_id=body.survey_id, prompt=body.prompt)
-    try:
-        proposal = claude_client.propose_kpis(body.prompt, profile, sample_rows)
-    except claude_client.ClaudeNotConfigured as exc:
-        record.error = str(exc)
-        db.add(record)
-        db.commit()
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except Exception as exc:  # anthropic SDK errors, refusals, etc.
-        record.error = str(exc)
-        db.add(record)
-        db.commit()
-        raise HTTPException(status_code=502, detail=f"Claude request failed: {exc}") from exc
-
-    # Results go into a JSON column: anything pandas returns (dates, numpy) as plain JSON.
-    executed = json.loads(json.dumps(execute_proposal(df, proposal), default=str))
-    record.narrative = proposal.get("narrative")
-    record.kpi_json = executed
-    db.add(record)
-    db.commit()
-    db.refresh(record)
-
-    return {
-        "id": record.id,
-        "survey_id": record.survey_id,
-        "dataset_id": dataset.id,
-        "prompt": body.prompt,
-        "narrative": record.narrative,
-        "kpis": executed,
-        "column_labels": web_join.column_labels(db, body.survey_id, df.columns),
-    }
+    Job `kpi_prompt`; `result` = `{id, survey_id, dataset_id, prompt, narrative,
+    kpis, column_labels}`.
+    """ + _JOB_NOTE
+    _merge_dataset(db, body.survey_id)   # 404 now rather than a failed job
+    return _queue(db, "kpi_prompt", {"survey_id": body.survey_id, "prompt": body.prompt})
 
 
 class KpiGenerateRequest(BaseModel):
@@ -185,64 +169,134 @@ class KpiGenerateRequest(BaseModel):
     }
 
 
-@router.post("/generate")
+@router.post("/generate", status_code=202)
 def generate_kpis(body: KpiGenerateRequest, db: Session = Depends(get_db)) -> dict:
     """Analyse a survey's merged data and propose ranked dashboard KPIs.
 
-    Assumes nothing about the domain or the columns: Claude is shown the real
-    structure of `dashboard_master` — every column's type, null share, range
-    and sample values — and returns about ten dashboard-ready KPIs, each with
-    an exact formula, numerator, denominator, unit, aggregation, recommended
-    visualisation and filter behaviour.
+    Assumes nothing about the domain or the columns: the assistant (gpt-oss) is
+    shown the real structure of `dashboard_master` — every column's type, null
+    share, range and sample values — and returns about ten dashboard-ready KPIs,
+    each with an exact formula, numerator, denominator, unit, aggregation,
+    recommended visualisation and filter behaviour.
 
     Two things are enforced here rather than merely asked of the model. Every
     column a KPI names is checked against the real frame, so a KPI referencing
     a column that does not exist is **rejected** with the reason instead of
     being computed on a guess. And the arithmetic is done by pandas from the
-    declared formula, so Claude never produces a number and every value can be
-    recomputed from its spec.
+    declared formula, so the model never produces a number and every value can
+    be recomputed from its spec.
 
     KPIs that would be valuable but lack a valid denominator come back under
     `unavailable` with the specific reason — never with an invented base.
 
+    Job `kpi_generate`; `result` = `{id, survey_id, rows_analysed,
+    columns_analysed, dataset_understanding, kpis, rejected, unavailable,
+    summary, column_labels}`.
+
     For the report template's own fixed 227 indicators, use
     `GET /kpi/catalog` and `POST /kpi/compute` instead.
-    """
+    """ + _JOB_NOTE
+    _merge_dataset(db, body.survey_id)
+    return _queue(db, "kpi_generate", {"survey_id": body.survey_id, "max_kpis": body.max_kpis,
+                                       "focus": body.focus})
+
+
+# --- Suggested KPIs an admin can add (spec 2026-12-09-kpi-suggestions-design.md) ----
+
+class SuggestRequest(BaseModel):
+    survey_id: int = Field(description="Which survey to suggest KPIs for.", examples=[101])
+
+
+class AddRequest(BaseModel):
+    survey_id: int = Field(examples=[101])
+    suggestion_id: str = Field(description="A suggestion's `id` from the last run.")
+    user_id: str | None = Field(default=None, max_length=64,
+                                description="The portal's user id, recorded as who added it.")
+
+
+_SUGGESTION_FIELDS = """
+A suggestion: `{id, status, name, definition, why, formula (in words), unit,
+direction (up = higher is better / down / neutral), theme, value, value_text,
+scope_text ("All India · 2019-2020 · Full year (Apr–Mar)": the view the value is
+for), figure_id (once added)}`. Every value is worked out by the Dashboard's own
+code; the assistant only picks the two figures and writes the words.
+"""
+
+
+def _suggestion_errors(exc: Exception) -> HTTPException:
+    if isinstance(exc, suggestions.TableMissing):
+        return HTTPException(status_code=503, detail=str(exc))
+    if isinstance(exc, suggestions.NotFound):
+        return HTTPException(status_code=404, detail=str(exc))
+    return HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/suggestions", status_code=202,
+             responses=errors(e404="The survey has nothing merged.",
+                              e409="A suggestion run for this survey is already going (`job_id` in the detail).",
+                              e503="The dash_kpis migration isn't applied."))
+def suggest_kpis(body: SuggestRequest, db: Session = Depends(get_db)) -> dict:
+    """Suggest up to 10 KPIs from the survey's own data (KPIs page → Suggest indicators).
+
+    Each divides one figure the survey merged by another (a share, a rate per 1,000…).
+    The assistant picks the pairs; the backend checks each one (the two figures may be
+    divided, it isn't already on the dashboard, a share is at most 100%, at least 3
+    districts have a value) and drops the rest, so fewer than 10 can come back.
+    A new run replaces the survey's earlier suggestions (never its added KPIs).
+
+    Job `kpi_suggest`; `result` = `{survey_id, suggestions: [...], proposed, dropped,
+    dropped_because: {reason: count}}`.
+    """ + _JOB_NOTE + _SUGGESTION_FIELDS
+    _merge_dataset(db, body.survey_id)
     try:
-        df = survey.load_dashboard(db, body.survey_id)
-    except survey.SurveyMergeError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        suggestions.ensure_table(db)
+    except suggestions.TableMissing as exc:
+        raise _suggestion_errors(exc) from exc
+    running = (db.query(Job).filter(Job.job_type == "kpi_suggest", Job.status.in_(("queued", "running")))
+               .order_by(Job.created_at.desc()).all())
+    for job in running:
+        if int(((job.result or {}).get("request") or {}).get("survey_id") or -1) == body.survey_id:
+            raise HTTPException(status_code=409, detail={"message": "Suggestions are already being made "
+                                                         "for this survey.", "job_id": job.id})
+    return _queue(db, "kpi_suggest", {"survey_id": body.survey_id})
 
-    df = df.dropna(axis=1, how="all")  # the shared table's columns this survey doesn't fill
-    record = KpiRequest(
-        dataset_id=_merge_dataset(db, body.survey_id).id,
-        survey_id=body.survey_id,
-        prompt=f"[dynamic KPI generation] max_kpis={body.max_kpis}"
-               + (f", focus={body.focus}" if body.focus else ""),
-    )
+
+@router.get("/suggestions", responses=errors(e503="The dash_kpis migration isn't applied."))
+def list_suggestions(survey_id: int = Query(examples=[101]), db: Session = Depends(get_db)) -> list[dict]:
+    """The survey's current suggestions (from the last run), so reopening the panel needs no
+    new run. `[]` when none.""" + _SUGGESTION_FIELDS
     try:
-        proposal = dynamic.propose(df, max_kpis=body.max_kpis, focus=body.focus)
-    except claude_client.ClaudeNotConfigured as exc:
-        record.error = str(exc)
-        db.add(record)
-        db.commit()
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except Exception as exc:
-        record.error = str(exc)
-        db.add(record)
-        db.commit()
-        raise HTTPException(status_code=502, detail=f"Claude request failed: {exc}") from exc
+        return suggestions.current(db, survey_id)
+    except suggestions.TableMissing as exc:
+        raise _suggestion_errors(exc) from exc
 
-    result = dynamic.validate_and_compute(df, proposal)
-    record.narrative = result.get("dataset_understanding")
-    record.kpi_json = result["kpis"]
-    db.add(record)
-    db.commit()
-    db.refresh(record)
 
-    return {"id": record.id, "survey_id": body.survey_id,
-            "rows_analysed": int(df.shape[0]), "columns_analysed": int(df.shape[1]),
-            **result, "column_labels": web_join.column_labels(db, body.survey_id, df.columns)}
+@router.post("/added", status_code=201,
+             responses=errors(e404="No such suggestion (a new run replaced it).",
+                              e409="Already added, the same two figures already added, or 30 added.",
+                              e503="The dash_kpis migration isn't applied."))
+def add_kpi(body: AddRequest, db: Session = Depends(get_db)) -> dict:
+    """Add one suggestion to the survey. Only a stored suggestion's `id` is accepted:
+    no formula can be sent. From then on it is a Dashboard figure (`figure_id`): in the
+    Indicator list, available as a card in Configure, with map, ranking and PDF pages.
+    It never becomes a default card or headline by itself.""" + _SUGGESTION_FIELDS
+    try:
+        return suggestions.add(db, body.survey_id, body.suggestion_id, body.user_id)
+    except (suggestions.TableMissing, suggestions.NotFound, suggestions.Conflict) as exc:
+        raise _suggestion_errors(exc) from exc
+
+
+@router.delete("/added/{kpi_id}", status_code=204,
+               responses=errors(e404="No such added KPI for this survey.",
+                                e503="The dash_kpis migration isn't applied."))
+def remove_kpi(kpi_id: str, survey_id: int = Query(examples=[101]), db: Session = Depends(get_db)) -> Response:
+    """Remove an added KPI: it leaves the Dashboard, reports and Nima at the next request.
+    Configure settings that named it are kept but skipped."""
+    try:
+        suggestions.remove(db, survey_id, kpi_id)
+    except (suggestions.TableMissing, suggestions.NotFound) as exc:
+        raise _suggestion_errors(exc) from exc
+    return Response(status_code=204)
 
 
 @router.get("/dashboard")
@@ -265,6 +319,13 @@ def dashboard_kpis(
     `available: false` with the reason, rather than a zero that looks like data.
     Percentages above 100 carry a quality flag: HMIS counts services against an
     estimated denominator, so those are reporting intensity, not coverage.
+
+    `added`: the KPIs an admin added from suggestions, same fields plus `id` (to
+    remove it), `figure_id` (its Dashboard figure), `added: true`, `value_text` and
+    `scope_text`. Their `latest_snapshot` is the Dashboard's own value for the view in
+    `scope_text` (All India, or the survey's only state; the default period, else the
+    latest one with a value), so it matches the Dashboard. One whose figures a later
+    merge no longer has is `available: false` with the `reason`.
     """
     try:
         df = survey.load_dashboard(db, survey_id)
@@ -272,7 +333,8 @@ def dashboard_kpis(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     result = indicators.dashboard_snapshot(df)
-    payload = {"survey_id": survey_id, "places": int(df.shape[0]), **result}
+    payload = {"survey_id": survey_id, "places": int(df.shape[0]), **result,
+               "added": suggestions.dashboard_rows(db, survey_id)}
     if by_place:
         payload["by_place"] = indicators.dashboard_by_place(df)
     return payload
