@@ -116,6 +116,8 @@ class Settings(BaseSettings):
     aws_secret_access_key: str | None = Field(default=None, validation_alias="AWS_SECRET_ACCESS_KEY")
     reports_s3_prefix: str = "nimbli-reports/"
     reports_link_seconds: int = 300
+    # How long a design preview picture's signed S3 link lasts (the report picker).
+    reports_preview_link_seconds: int = 3600
 
     # The agent's model: gpt-oss-120b on AWS Bedrock Mantle (Mumbai). The key
     # is a standard Bedrock API key (starts "ABSK"); never log it.

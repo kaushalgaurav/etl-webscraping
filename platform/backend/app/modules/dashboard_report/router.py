@@ -2,7 +2,8 @@
 
 GET  /dashboard-report/options        what a survey can report on (periods, places, figures)
 POST /dashboard-report/summary        cards, trend, per-place values, movers, insights (JSON)
-GET  /dashboard-report/designs        the four report designs (for the picker)
+GET  /dashboard-report/designs        the four report designs (for the picker), with preview pictures
+GET  /dashboard-report/designs/{key}/{cover|page}.png   a preview picture (servers without S3)
 POST /dashboard-report/reports        one PDF per place from the Dashboard's filters, background job (202)
 GET  /dashboard-report/reports        a survey's reports, newest first (the View list)
 GET  /dashboard-report/reports/{id}   job status and one entry per place
@@ -15,7 +16,7 @@ import io
 import zipfile
 from inspect import cleandoc
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
@@ -25,7 +26,7 @@ from app.db.session import get_db
 from app.models import Job
 from app.modules.dashboard import service as dashboard
 from app.modules.dashboard.scope import FilterError, Filters
-from app.modules.dashboard_report import designs, languages, reports, service, storage, translations
+from app.modules.dashboard_report import designs, languages, previews, reports, service, storage, translations
 from app.modules.dashboard_report.summary import SummaryError
 from app.modules.jobs import service as jobs
 from app.modules.kpi.explorer import ExplorerError
@@ -156,10 +157,30 @@ def report_summary(body: SummaryRequest, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.get("/designs", summary="The four report designs")
-def report_designs() -> list[dict]:
-    """`colours` = four swatches to show in the picker."""
-    return designs.public()
+@router.get("/designs", summary="The four report designs, with preview pictures",
+            responses={200: example([{
+                "key": "blocks", "label": "Blocks", "colours": ["#26327D", "#A53334", "#69BDD7", "#F2C9D9"],
+                "previews": {"cover": "https://…s3…/nimbli-reports/designs/blocks/cover-1a2b3c4d.png?X-Amz-…",
+                             "page": "https://…s3…/nimbli-reports/designs/blocks/page-5e6f7a8b.png?X-Amz-…"},
+                "expires_at": "2026-12-09T06:10:00+00:00"}], "The picker's designs.")})
+def report_designs(request: Request) -> list[dict]:
+    """`colours` = four swatches. `previews.cover` / `previews.page` = pictures of the coloured
+    cover and the first inside page: signed S3 links valid until `expires_at` (fetch the list
+    again after that), or this server's own picture route when no bucket is set (`expires_at`
+    null). A preview that isn't available is null: show the swatches instead."""
+    pictures = previews.links(
+        lambda key, which: str(request.url_for("design_preview", key=key, which=which)))
+    return [{**d, **pictures[d["key"]]} for d in designs.public()]
+
+
+@router.get("/designs/{key}/{which}.png", name="design_preview", summary="One design preview picture",
+            response_class=FileResponse, responses={404: {"description": "No such design or picture."}})
+def design_preview(key: str, which: str) -> FileResponse:
+    """The picture itself, for servers without an S3 bucket (with one, `/designs` links to S3)."""
+    path = designs.preview_path(key, which)
+    if path is None:
+        raise HTTPException(status_code=404, detail="No such design preview.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.post("/reports", status_code=202, summary="Make one PDF per place (background job)",

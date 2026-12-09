@@ -14,7 +14,8 @@ Live API docs with "Try it out" for every call: `https://<host>/etl/docs` → **
 **dashboard-report**.
 Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dynamic-dashboard-design.html`
 (dashboard), `docs/superpowers/specs/2026-12-03-filtered-themed-reports-design.md` (reports),
-`docs/superpowers/specs/2026-12-03-report-insights-design.md` (insights).
+`docs/superpowers/specs/2026-12-03-report-insights-design.md` (insights),
+`docs/superpowers/specs/2026-12-09-report-design-previews-design.md` (design picker pictures).
 
 ---
 
@@ -778,8 +779,10 @@ Dashboard shows for the same filters, including Configure's settings.
 │ Places:   [x] All India   [ ] All states                                  │
 │           State ▾ Bihar   District ▾ (optional)   [+ Add]                 │
 │           chips:  All India ×   Bihar ×   Patna, Bihar ×                  │
-│ Design:   (●) Blocks ■■■■   ( ) Radial Tiles ■■■■   ( ) Triangles ■■■■     │
-│           ( ) Mosaic ■■■■                                                 │
+│ Design:   ┌──────┐   ┌──────┐   ┌──────┐   ┌──────┐   (cover pictures;   │
+│           │cover │   │cover │   │cover │   │cover │    click = inside     │
+│           └──────┘   └──────┘   └──────┘   └──────┘    page too)         │
+│           (●)Blocks  ( )Radial  ( )Triangles ( )Mosaic                    │
 │ Survey name on cover: [ Maternal health review 2025 ]      [ Generate ]   │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ View                                                                      │
@@ -796,7 +799,7 @@ Dashboard shows for the same filters, including Configure's settings.
 | Call | Use |
 |---|---|
 | `GET /dashboards/{survey_id}/filters?…` | Period, level, theme and indicator options, and the states/districts for the places picker (§16) |
-| `GET /dashboard-report/designs` | The design picker |
+| `GET /dashboard-report/designs` | The design picker, with a picture of each design |
 | `POST /dashboard-report/reports` | Generate: starts the job, 202 (§17) |
 | `GET /dashboard-report/reports/{job_id}` | One job's progress and files (§18) |
 | `GET /dashboard-report/reports?survey_id=&limit=20` | The View list, newest first (§19) |
@@ -827,13 +830,40 @@ indicator when the theme changes; leave a control empty to get the default.
 **Design.** `GET /dashboard-report/designs`:
 
 ```json
-[{ "key": "radial_tiles", "label": "Radial Tiles", "colours": ["#26327D", "#2E6CB0", "#69BDD7", "#A53334"] },
- { "key": "triangles",    "label": "Triangles",    "colours": ["#26327D", "#364E9E", "#C95885", "#E7A8C2"] },
- { "key": "mosaic",       "label": "Mosaic",       "colours": ["#26327D", "#2E6CB0", "#69BDD7", "#BFE3EF"] },
- { "key": "blocks",       "label": "Blocks",       "colours": ["#26327D", "#A53334", "#69BDD7", "#F2C9D9"] }]
+[{ "key": "radial_tiles", "label": "Radial Tiles", "colours": ["#26327D", "#2E6CB0", "#69BDD7", "#A53334"],
+   "previews": { "cover": "https://surveypoint-images.s3.ap-south-1.amazonaws.com/nimbli-reports/designs/radial_tiles/cover-1a2b3c4d.png?X-Amz-…",
+                 "page":  "https://surveypoint-images.s3.ap-south-1.amazonaws.com/nimbli-reports/designs/radial_tiles/page-5e6f7a8b.png?X-Amz-…" },
+   "expires_at": "2026-12-09T06:10:00+00:00" },
+ { "key": "triangles",    "label": "Triangles",    "colours": ["#26327D", "#364E9E", "#C95885", "#E7A8C2"], "previews": {…}, "expires_at": "…" },
+ { "key": "mosaic",       "label": "Mosaic",       "colours": ["#26327D", "#2E6CB0", "#69BDD7", "#BFE3EF"], "previews": {…}, "expires_at": "…" },
+ { "key": "blocks",       "label": "Blocks",       "colours": ["#26327D", "#A53334", "#69BDD7", "#F2C9D9"], "previews": {…}, "expires_at": "…" }]
 ```
 
-Show `label` with its four `colours` as swatches. Pre-select the design of the newest entry
+Show each design as a picture card: `previews.cover` (the coloured front cover, portrait, 600 px
+wide) with `label` under it; on click or hover, show `previews.page` (the first inside page, "At a
+Glance") beside it so the admin sees the inside colours too. Both are pictures of a sample report
+("Sample survey · Bihar"), not of this survey.
+
+- The links are signed S3 links: load them straight in `<img src>` (no proxy route needed). They
+  work until `expires_at` (one hour); if the page stays open longer, call `/designs` again for
+  fresh links. The browser may cache the images: a changed picture gets a new name.
+- A preview can be `null` (picture not built, or S3 unreachable); then show the four `colours`
+  as swatches, as before. On a server without S3 the links point at our own
+  `GET /dashboard-report/designs/{key}/{cover|page}.png` and `expires_at` is `null`.
+
+A picture card, as a sketch (the radio's `value` is still `key`):
+
+```html
+<label class="design-card">
+  <input type="radio" name="design" value="blocks">
+  <img src="{previews.cover}" alt="Blocks: cover" loading="lazy" width="150">
+  <!-- previews.cover null → the four colours as swatches instead -->
+  <span>Blocks</span>
+  <a href="{previews.page}" target="_blank">See an inside page</a>
+</label>
+```
+
+Pre-select the design of the newest entry
 in the View list (§19); with none, leave it unselected and send no `design`: the backend
 uses the survey's last design, else `blocks`.
 
@@ -1013,7 +1043,8 @@ new PDFs simply get the new pages.
 
 - [ ] Filters from `/dashboards/{id}/filters` (no state/district), theme clears indicator
 - [ ] Places: All India, states, districts (via `/filters?state=`), All states, max 60
-- [ ] Design picker with swatches; pre-selected from the newest report
+- [ ] Design picker shows `previews.cover` per design (inside page `previews.page` on click/hover); swatches when a preview is `null`; pre-selected from the newest report
+- [ ] Preview `<img>` loads straight from the S3 link (no proxy); page open past `expires_at` → `/designs` fetched again
 - [ ] `survey_name` sent; 202 → row added and polled; 422/404 `detail` shown
 - [ ] Places appear as they finish; failed places show `error`; "simple layout" tag
 - [ ] View list on open and after each job, IST times, filters in words, running jobs polled
@@ -1031,3 +1062,5 @@ new PDFs simply get the new pages.
 | 102 | Meghalaya, any design | PDF from Website/live-feed figures; no change arrows (one snapshot) |
 | Any | Send the old body (`period`, `cards` at top level, `places: ["Bihar"]`) | 422 |
 | Any | Download, wait 10 minutes, Download again from the same list | Still opens (via `url`) |
+| Any | Open the Report page | Each design shows its cover picture; clicking shows the inside page; pictures are the sample report ("Sample survey · Bihar"), the same for every survey |
+| Any | Keep the Report page open over an hour, then open a design's picture | Fresh links after `/designs` is fetched again; no broken image |
