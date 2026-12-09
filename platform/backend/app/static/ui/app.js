@@ -1715,7 +1715,7 @@ pages.report = async () => {
         <label class="field"><span>Survey name (cover)</span><input name="survey_name" value="${esc(saved.survey_name || "")}" placeholder="Survey ${sid}"></label>
         <label class="field"><span>Language</span><select name="language">${opt(opts.languages || [{ code: "en", name: "English" }], saved.language || "en", l => l.english_name && l.english_name !== l.name ? `${l.name} (${l.english_name})` : l.name, l => l.code)}</select></label>
       </div>
-      ${(opts.languages || []).length < 2 ? `<p class="muted small">Hindi appears here once the server has <code>GOOGLE_TRANSLATE_API_KEY</code> (or <code>SARVAM_API_KEY</code>) and the report_translations migration is applied.</p>` : ""}
+      ${(opts.languages || []).length < 2 ? `<p class="muted small">Hindi appears here once the server has <code>SARVAM_API_KEY</code>.</p>` : ""}
       <h3>Places</h3>
       <label class="check"><input type="checkbox" name="india" ${saved.india ? "checked" : ""}> All India</label>
       <label class="check"><input type="checkbox" name="all_states" ${saved.all_states ? "checked" : ""}> Every state (${opts.states.length})</label>
