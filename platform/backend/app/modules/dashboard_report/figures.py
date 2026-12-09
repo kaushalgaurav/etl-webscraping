@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from app.constants import dashboard_kpis, hmis_indicators
+from app.constants import dashboard_kpis, hmis_indicators, hmis_pct_formulas
 from app.constants import indicator_dictionary as dictionary
 from app.modules.dashboard_report import frame as fr
 
@@ -80,6 +80,7 @@ class Figure:
     derived: bool = False           # a rate built from two figures (indicator dictionary formula)
     table_id: int | None = None     # Website table the figure (numerator) comes from
     site: str | None = None
+    added: bool = False             # a KPI an admin added from a suggestion (kpi/suggestions.py)
 
     @property
     def change_kind(self) -> str:
@@ -95,7 +96,7 @@ class Figure:
                 "kind": self.kind, "direction": self.direction, "domain": self.domain,
                 "named": self.named, "state_only": self.state_only, "concept": self.concept,
                 "period_type": self.period_type, "period_text": self.period_text,
-                "derived": self.derived}
+                "derived": self.derived, "added": self.added}
 
 
 def group_of(column: str) -> str:
@@ -291,10 +292,33 @@ def catalog(df: pd.DataFrame | None, state_df: pd.DataFrame | None = None,
         out.append(Figure(id=column, label=label, group=group, unit=unit, kind=kind,
                           direction=_direction(column, kind), spec=spec, columns=[column],
                           state_only=state_only, domain=group))
+    if df is not None:
+        _weigh_hmis_percentages(out, df)
     totals = {c: float(pd.to_numeric(df[c], errors="coerce").sum()) for c in numeric} if df is not None else {}
     out += derived_rates(out, totals)
     _unique_web_labels(out, web_labels)
     return out
+
+
+def _weigh_hmis_percentages(figures: list[Figure], df: pd.DataFrame) -> None:
+    """An HMIS percentage whose two counts this survey has (and that agree with HMIS's own
+    figure) becomes total ÷ total for India and states, instead of the average of its
+    districts' percentages: e.g. home deliveries 5.37% (true share), not 6.14%. A district
+    alone gives HMIS's own figure back. Applies to dashboard cards (KPI-10, -11, …) and
+    plain HMIS % columns alike."""
+    for f in figures:
+        spec = f.spec or {}
+        if spec.get("aggregation") != "mean" or not spec.get("numerator"):
+            continue
+        found = hmis_pct_formulas.formula(spec["numerator"])
+        if found is None or not hmis_pct_formulas.verified(df, spec["numerator"]):
+            continue
+        numerator, denominator, _ = found
+        if numerator not in df.columns or denominator not in df.columns:
+            continue
+        f.spec = {"id": f.id, "aggregation": "ratio_of_sums", "numerator": numerator,
+                  "denominator": denominator, "scale": 100}
+        f.columns = [numerator, denominator]
 
 
 def _web_figure(column: str, raw_label: str | None, stored_kind: str | None, info, state_only: bool) -> Figure:
@@ -403,7 +427,9 @@ def _table_of(figure: Figure) -> str:
 def default_cards(figures: list[Figure]) -> list[str]:
     """nimbli's six when present, filled with other named figures, then Website
     figures (one per table, those with district values first), then anything
-    else, up to six."""
+    else, up to six. Added KPIs are never picked by default: a person puts one on a
+    card in Configure."""
+    figures = [f for f in figures if not f.added]
     ids = [f.id for f in figures]
     chosen = [i for i in DEFAULT_CARDS if i in ids]
     tables = set()
@@ -424,6 +450,7 @@ def default_cards(figures: list[Figure]) -> list[str]:
 
 def default_headline(figures: list[Figure], cards: list[str]) -> str | None:
     by_id = {f.id: f for f in figures}
+    figures = [f for f in figures if not f.added]   # opt-in only, like default_cards
     if DEFAULT_HEADLINE in by_id:
         return DEFAULT_HEADLINE
     if not any(f.named for f in figures):

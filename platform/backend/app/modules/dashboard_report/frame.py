@@ -14,6 +14,7 @@ from functools import lru_cache
 
 import pandas as pd
 
+from app.constants import hmis_pct_formulas
 from app.constants import district_crosswalk
 from app.modules.kpi import explorer
 from app.modules.kpi.service import (with_web_dimensions, with_web_source,
@@ -82,6 +83,8 @@ def prepare(df: pd.DataFrame) -> pd.DataFrame:
     for derived, (total, young) in LITERACY_BASES.items():
         if total in df.columns and young in df.columns:
             df[derived] = pd.to_numeric(df[total], errors="coerce") - pd.to_numeric(df[young], errors="coerce")
+    # Two-count numerators of HMIS percentages (safe deliveries = institutional + SBA home).
+    hmis_pct_formulas.add_numerators(df)
     return df
 
 

@@ -15,7 +15,10 @@ from app.modules.agent.scope import AgentScope
 
 log = logging.getLogger(__name__)
 
-MAX_TOOL_CALLS = 8
+MAX_TOOL_CALLS = 10  # 8 until 2026-12-08: refused queries (each with its fix) and the answer check use steps
+LIMIT_REACHED = ("Tool call limit reached. Answer with what you have; if it doesn't answer the question, say "
+                 "you couldn't finish working it out this time and what you did find. Never say the data "
+                 "lacks something because of this.")
 MAX_ROUNDS = MAX_TOOL_CALLS + 2  # model calls per turn, whatever the model does
 MAX_RESULT_CHARS = 6000
 SCOPE_KEYS = ("partner_id", "user_id", "survey_id", "conversation_id")

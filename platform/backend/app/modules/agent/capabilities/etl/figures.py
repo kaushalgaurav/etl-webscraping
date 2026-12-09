@@ -6,10 +6,16 @@ import logging
 
 from sqlalchemy.orm import Session
 
+from app.helpers import turn_cache
 from app.modules.dashboard_report.figures import Figure
 
 
 def survey_figures(db: Session, survey_id: int) -> dict[str, Figure]:
+    """Worked out once per reply (`turn_cache`): every lookup in a reply needs them."""
+    return turn_cache.remember(("survey_figures", survey_id), lambda: _load(db, survey_id))
+
+
+def _load(db: Session, survey_id: int) -> dict[str, Figure]:
     from app.modules.dashboard_report.service import load_context
     from app.modules.dashboard_report.summary import SummaryError
     try:

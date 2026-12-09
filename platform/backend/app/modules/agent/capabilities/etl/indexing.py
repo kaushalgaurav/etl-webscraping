@@ -17,6 +17,8 @@ from app.modules.merging.schema import DASHBOARD_TABLE
 from app.modules.workflows.etl import TYPE_NAME
 from app.modules.workflows.etl.report import _finding_text, summary_text
 
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+          "September", "October", "November", "December")
 IDENTITY = {"unique_id", "year", "survey_id", "level", "area", "state_name", "state_id",
             "district_name", "district_id", "report_year", "period", "metric_year",
             "metric_year_prev", "parent_area", "source_file", "report_type", "sub_district_name",
@@ -62,8 +64,10 @@ def index_run(db: Session, run: WorkflowRun) -> None:
     store = get_store(db)
     summary = run.summary or {}
     findings = [t for t in map(_finding_text, summary.get("findings") or []) if t]
-    when = (run.finished_at or run.created_at).date().isoformat()
-    text = f"Refresh run {run.id} on {when}: {run.status}. " + (
+    day = (run.finished_at or run.created_at).date()
+    when = day.isoformat()
+    # The month in words too, so "the March refresh" finds it.
+    text = f"Refresh run {run.id} on {when} ({MONTHS[day.month - 1]} {day.year}): {run.status}. " + (
         summary_text(summary) if summary else (run.error or "")) + " " + " ".join(findings)
     store.upsert(db, [Doc("runs", run.id, text.strip(), {"status": run.status, "date": when},
                           workflow.partner_id, workflow.survey_id)])

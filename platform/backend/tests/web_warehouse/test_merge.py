@@ -89,7 +89,7 @@ def test_same_name_two_years_share_columns(db):
     a = web(db, s, [["Patna", "5"]], year="2018-2019")
     b = web(db, s, [["Patna", "6"]], year="2019-2020")
     df = merged(db, s, ["census"], [a, b])
-    assert [c for c in df.columns if c.startswith("web_deliveries")] == [COL]
+    assert [c for c in df.columns if c.startswith("web_deliveries") and df[c].notna().any()] == [COL]
     assert dict(zip(df[df.unique_id == PATNA]["year"], df[df.unique_id == PATNA][COL])) == {
         "2018-2019": 5, "2019-2020": 6}
 

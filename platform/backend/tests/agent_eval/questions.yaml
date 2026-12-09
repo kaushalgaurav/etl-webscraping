@@ -153,3 +153,14 @@
   expect_tools: []
   expect_in_answer: null
   expect_action: null
+- question: Top 10 districts with the highest number of institutional deliveries.
+  survey_id: 101
+  expect_tools: [aggregate]
+  expect_in_answer: [Pune, Murshidabad, Thane]  # true top 3 of 599 districts (2019-20)
+  expect_action: null
+- question: Which 5 states have the lowest overall literacy rate in the 2011 census?
+  survey_id: 101
+  expect_tools: [aggregate]
+  # literate ÷ population aged 7+ (KPI-03): Bihar 61.8%, Arunachal, Rajasthan, Jharkhand, Andhra Pradesh
+  expect_in_answer: [Bihar, Arunachal Pradesh, Rajasthan, Jharkhand, Andhra Pradesh, "61.8"]
+  expect_action: null

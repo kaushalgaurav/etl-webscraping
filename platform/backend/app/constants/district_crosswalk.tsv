@@ -241,12 +241,12 @@ Bihar	10	Nawada	35	1035
 Bihar	10	Jamui	36	1036
 Bihar	10	Jehanabad	37	1037
 Bihar	10	Arwal	38	1038
-Sikkim	11	North District	1	111
-Sikkim	11	West District	2	112
-Sikkim	11	South District	3	113
-Sikkim	11	East District	4	114
-Arunachal Pradesh	12	Tawang	1	121
-Arunachal Pradesh	12	West Kameng	2	122
+Sikkim	11	North District	1	11001
+Sikkim	11	West District	2	11002
+Sikkim	11	South District	3	11003
+Sikkim	11	East District	4	11004
+Arunachal Pradesh	12	Tawang	1	12001
+Arunachal Pradesh	12	West Kameng	2	12002
 Arunachal Pradesh	12	East Kameng	3	123
 Arunachal Pradesh	12	Papum Pare	4	124
 Arunachal Pradesh	12	Upper Subansiri	5	125
@@ -391,8 +391,8 @@ Odisha	21	Rayagada	27	2127
 Odisha	21	Nabarangapur	28	2128
 Odisha	21	Koraput	29	2129
 Odisha	21	Malkangiri	30	2130
-Odisha	21	Bargarh	1	211
-Odisha	21	Jharsuguda	2	212
+Odisha	21	Bargarh	1	21001
+Odisha	21	Jharsuguda	2	21002
 Odisha	21	Sambalpur	3	213
 Odisha	21	Debagarh	4	214
 Odisha	21	Sundargarh	5	215
@@ -586,9 +586,9 @@ Karnataka	29	Gulbarga	25	2925
 Karnataka	29	Yadgir	26	2926
 Goa	30	North Goa	1	301
 Goa	30	South Goa	2	302
-Lakshadweep	31	Lakshadweep	1	311
-Kerala	32	Kasaragod	1	321
-Kerala	32	Kannur	2	322
+Lakshadweep	31	Lakshadweep	1	31001
+Kerala	32	Kasaragod	1	32001
+Kerala	32	Kannur	2	32002
 Kerala	32	Wayanad	3	323
 Kerala	32	Kozhikode	4	324
 Kerala	32	Malappuram	5	325

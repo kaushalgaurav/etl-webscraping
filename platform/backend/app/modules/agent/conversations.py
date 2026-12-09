@@ -5,16 +5,22 @@ belongs to another user, survey or partner, starts a fresh conversation (the
 reply carries the new id); someone else's chat is never resumed or revealed.
 """
 import json
+import logging
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.db.session import SessionLocal
+from app.llm import client as llm_client
 from app.llm.client import LlmClient, LlmUnavailable
 from app.models import AgentConversation, AgentMessage, utcnow
 from app.modules.agent.scope import AgentScope
 
-FOLD_AFTER = 24  # messages not yet in the summary before the oldest are folded in
-KEEP = 12        # the newest messages stay out of the summary (they are in the window)
+KEEP_TURNS = 6   # questions (with their answers) sent to the model each turn
+FOLD_TURNS = 2   # older questions waiting before they are folded into the summary
 TITLE_CHARS = 80
+
+log = logging.getLogger(__name__)
 
 
 class ConversationNotFound(Exception):
@@ -101,8 +107,26 @@ def _openai(message: AgentMessage) -> dict:
     return out
 
 
-def history(db: Session, conversation: AgentConversation, last_n: int = KEEP) -> list[dict]:
-    window = _messages(db, conversation)[-last_n:]
+def _window_start(messages: list[AgentMessage], turns: int) -> int:
+    """Index of the first message of the last `turns` questions (a turn starts at a user
+    message). Counted in questions, not messages: one question can need many lookups."""
+    starts = [i for i, m in enumerate(messages) if m.role == "user"]
+    return starts[-turns] if len(starts) >= turns else 0
+
+
+def _last_turn_start(messages: list[AgentMessage]) -> int:
+    starts = [i for i, m in enumerate(messages) if m.role == "user"]
+    return starts[-1] if starts else 0
+
+
+def history(db: Session, conversation: AgentConversation, turns: int = KEEP_TURNS) -> list[dict]:
+    """The last `turns` questions with their answers. The latest question also keeps its
+    lookups (tool calls and results), so "and for Bihar?" knows what was looked up;
+    older ones keep only the question and the final answer, which keeps the prompt short."""
+    messages = _messages(db, conversation)
+    start, latest = _window_start(messages, turns), _last_turn_start(messages)
+    window = [m for i, m in enumerate(messages[start:], start)
+              if i >= latest or not (m.role == "tool" or m.tool_calls)]
     # A tool result whose request was cut off would be rejected by the model.
     while window and window[0].role == "tool":
         window = window[1:]
@@ -113,12 +137,22 @@ def history(db: Session, conversation: AgentConversation, last_n: int = KEEP) ->
     return out
 
 
-def maybe_summarise(db: Session, conversation: AgentConversation, client: LlmClient) -> None:
+def recent_tool_results(db: Session, conversation: AgentConversation,
+                        turns: int = KEEP_TURNS) -> list[str]:
+    """Every lookup result of the questions in the window, also those not sent to the
+    model again: an earlier answer may be quoted, and its numbers came from these."""
     messages = _messages(db, conversation)
-    uncovered = messages[conversation.summarised_count or 0:]
-    if len(uncovered) <= FOLD_AFTER:
+    return [m.content for m in messages[_window_start(messages, turns):] if m.role == "tool"]
+
+
+def maybe_summarise(db: Session, conversation: AgentConversation, client: LlmClient) -> None:
+    """Fold the questions that have left the window into the running summary, once at
+    least FOLD_TURNS of them are waiting. Safe to run twice at once: only one wins."""
+    messages = _messages(db, conversation)
+    done = conversation.summarised_count or 0
+    fold = messages[done:_window_start(messages, KEEP_TURNS)]
+    if sum(1 for m in fold if m.role == "user") < FOLD_TURNS:
         return
-    fold = uncovered[:-KEEP]
     transcript = "\n".join(f"{m.role}: {m.content}" for m in fold if m.role != "tool" and m.content)
     prompt = [{"role": "system", "content":
                "Summarise this part of a conversation in a few sentences, keeping what the "
@@ -129,7 +163,30 @@ def maybe_summarise(db: Session, conversation: AgentConversation, client: LlmCli
         reply = client.chat(prompt, reasoning="low", purpose="summarise")
     except LlmUnavailable:
         return
-    if reply.content.strip():
-        conversation.summary = reply.content.strip()
-        conversation.summarised_count = (conversation.summarised_count or 0) + len(fold)
-        db.commit()
+    summary = reply.content.strip()
+    if not summary:
+        return
+    unchanged = (AgentConversation.summarised_count == done if done
+                 else or_(AgentConversation.summarised_count == 0,
+                          AgentConversation.summarised_count.is_(None)))
+    (db.query(AgentConversation)
+     .filter(AgentConversation.id == conversation.id, unchanged)
+     .update({"summary": summary, "summarised_count": done + len(fold)},
+             synchronize_session=False))
+    db.commit()
+    db.refresh(conversation)
+
+
+def summarise_later(conversation_id: str) -> None:
+    """Run after the reply has been sent, in its own session, so the user never waits
+    for it. Never raises."""
+    db = SessionLocal()
+    try:
+        convo = db.get(AgentConversation, conversation_id)
+        if convo is not None:
+            maybe_summarise(db, convo, llm_client.get_client())
+    except Exception:  # noqa: BLE001 — housekeeping must never break anything
+        db.rollback()
+        log.warning("summarising conversation %s failed", conversation_id, exc_info=True)
+    finally:
+        db.close()

@@ -1,0 +1,49 @@
+# Questions people asked Nima, with checked answers (same fields as the generated cases).
+# Find more with scripts/list_agent_questions.py; run with scripts/run_agent_eval.py --files.
+# Expected values follow the dashboard's rules (states as today's states: Telangana apart from
+# Andhra Pradesh; Census once per district; HMIS percentages as total ÷ total over the
+# districts reporting both parts, as the dashboard does).
+- id: real-101-1
+  survey_id: 101
+  type: ranking
+  question: Top 10 districts with the highest number of institutional deliveries.
+  expect_values: [169563.0, 149724.0, 149549.0]
+  expect_places: [Pune, Murshidabad, Thane]
+  ordered: true
+  tolerance: 0.005
+  tolerance_kind: relative
+  expect_unanswerable: false
+  keywords: []
+- id: real-101-2
+  survey_id: 101
+  type: ranking
+  question: Which 5 states have the lowest overall literacy rate in the 2011 census?
+  expect_values: [61.8]
+  expect_places: [Bihar, Arunachal Pradesh, Rajasthan, Jharkhand]
+  ordered: true
+  tolerance: 0.05
+  tolerance_kind: absolute
+  expect_unanswerable: false
+  keywords: []
+- id: real-101-3
+  survey_id: 101
+  type: single_value
+  question: What percentage of total reported deliveries were home deliveries nationally?
+  expect_values: [5.41]  # the dashboard pairs home and total deliveries per district (5.407)
+  expect_places: null
+  ordered: false
+  tolerance: 0.05
+  tolerance_kind: absolute
+  expect_unanswerable: false
+  keywords: []
+- id: real-101-4
+  survey_id: 101
+  type: single_value
+  question: What is India's total population?
+  expect_values: [1210854977.0]
+  expect_places: null
+  ordered: false
+  tolerance: 0.005
+  tolerance_kind: relative
+  expect_unanswerable: false
+  keywords: []

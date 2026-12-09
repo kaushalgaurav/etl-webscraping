@@ -12,6 +12,7 @@ import pandas as pd
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
+from app.helpers import turn_cache
 from app.modules.census_warehouse import schema as census_schema
 from app.modules.hmis_warehouse import schema as hmis_schema
 from app.modules.merging.schema import (  # noqa: F401  (re-exported)
@@ -77,7 +78,15 @@ def load_master(db: Session, connector: str, survey_id: int) -> pd.DataFrame:
 
 
 def load_dashboard(db: Session, survey_id: int | None = None) -> pd.DataFrame:
-    """dashboard_master rows, optionally just one survey's."""
+    """dashboard_master rows, optionally just one survey's.
+
+    Inside `turn_cache.active()` (one assistant reply) the table is read once and
+    each caller gets its own copy, so one caller's changes never reach another."""
+    df = turn_cache.remember(("dashboard_master", survey_id), lambda: _read_dashboard(db, survey_id))
+    return df.copy() if turn_cache.is_active() else df
+
+
+def _read_dashboard(db: Session, survey_id: int | None) -> pd.DataFrame:
     conn = db.connection()
     if not inspect(conn).has_table(DASHBOARD_TABLE):
         raise SurveyMergeError(

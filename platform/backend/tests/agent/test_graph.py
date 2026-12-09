@@ -1,6 +1,8 @@
 """The chat turn as a LangGraph graph. Every model reply is scripted with FakeLlm."""
 import json
 
+from app.modules.agent import tooling
+
 from sqlalchemy.orm import Session
 
 from app.llm.client import DeadlineClient, FakeLlm, LlmClient, LlmReply
@@ -34,8 +36,8 @@ def test_graph_state_holds_no_session_or_client(db):
 
 def test_turn_with_nudge_and_max_tools_fits_the_recursion_limit(db):
     fake = FakeLlm([LlmReply(content="We need to call get_kpi.")]
-                   + [call("get_kpi", {"kpi": "x"}, id=f"c{i}") for i in range(12)]
+                   + [call("get_kpi", {"kpi": "x"}, id=f"c{i}") for i in range(tooling.MAX_TOOL_CALLS + 4)]
                    + [LlmReply(content="Deliveries are 88.46%.")])
     reply = handle_message(db, SCOPE, "everything", client=fake)
     assert reply.text
-    assert len(fake.calls) <= 10
+    assert len(fake.calls) <= tooling.MAX_ROUNDS

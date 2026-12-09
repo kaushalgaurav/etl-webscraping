@@ -41,3 +41,6 @@ class Capability:
         field(default_factory=dict)
     context: Callable[[Session, AgentScope], str] | None = None
     available: Callable[[AgentScope], bool] = _always
+    # The tools offered right now, when a setting chooses among `tools` (all of them,
+    # used to check names don't clash); None = all of `tools`.
+    tools_now: Callable[[str | None], tuple[Tool, ...]] | None = None  # given the user's message

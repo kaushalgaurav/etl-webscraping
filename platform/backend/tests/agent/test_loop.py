@@ -5,7 +5,7 @@ import pytest
 
 from app.llm.client import FakeLlm, LlmReply, ToolCall
 from app.models import AgentMessage
-from app.modules.agent import actions, registry
+from app.modules.agent import actions, registry, tooling
 from app.modules.agent.capability import Capability, Tool, ToolError
 from app.modules.agent.loop import BASE_RULES, handle_message
 from app.modules.agent.scope import AgentScope
@@ -80,7 +80,7 @@ def test_answer_uses_tool_result(db):
     assert reply.pending_action is None and reply.needs_input is None
     system = fake.calls[0][0]["content"]
     assert system.startswith(BASE_RULES) and "Survey 7 context." in system
-    assert "Your name is Nima" in system
+    assert "You are Nima" in system
     assert {t["function"]["name"] for t in fake.tools_seen[0]} >= {"get_kpi", "ask_user"}
     stored = db.query(AgentMessage).filter_by(conversation_id=reply.conversation_id).all()
     assert [m.role for m in stored] == ["user", "assistant", "tool", "assistant"]
@@ -94,12 +94,14 @@ def test_model_cannot_change_scope(db):
 
 
 def test_unsupported_number_regenerated_then_table(db):
+    # first sent back with its tools to query the number (2026-12-09), then rewritten, then tables
     fake = FakeLlm([call("get_kpi", {"kpi": "x"}), LlmReply(content="Coverage is 91%."),
-                    LlmReply(content="Coverage is still 91%.")])
+                    LlmReply(content="Coverage is 91%."), LlmReply(content="Coverage is still 91%.")])
     reply = handle_message(db, SCOPE, "coverage?", client=fake)
-    assert reply.text.startswith("Here is what the data shows:")
+    assert reply.text.startswith("Here are the numbers I found:")
     assert "| state | value |" in reply.text and "88.46" in reply.text
-    assert "These numbers are not in the tool results: 91%" in fake.calls[2][-1]["content"]
+    assert "query" in fake.calls[2][-1]["content"] and fake.tools_seen[2]
+    assert "These numbers are not in the tool results: 91%" in fake.calls[3][-1]["content"]
 
 
 def test_regeneration_that_fixes_numbers_is_kept(db):
@@ -144,11 +146,11 @@ def test_ask_user_returns_needs_input(db):
 
 
 def test_tool_call_limit(db):
-    fake = FakeLlm([call("get_kpi", {"kpi": "x"}, id=f"c{i}") for i in range(8)]
+    fake = FakeLlm([call("get_kpi", {"kpi": "x"}, id=f"c{i}") for i in range(tooling.MAX_TOOL_CALLS)]
                    + [LlmReply(content="Here is what I found so far.")])
     reply = handle_message(db, SCOPE, "everything", client=fake)
     assert reply.text == "Here is what I found so far."
-    assert len(seen_scopes) == 8
+    assert len(seen_scopes) == tooling.MAX_TOOL_CALLS
     assert fake.tools_seen[-1] is None  # the last call may only answer
 
 
@@ -247,7 +249,7 @@ def test_slow_model_hits_the_turn_deadline(db, monkeypatch):
 def test_model_that_never_stops_calling_tools_is_cut_off(db):
     fake = FakeLlm([call("get_kpi", {"kpi": "x"}, id=f"c{i}") for i in range(30)])
     reply = handle_message(db, SCOPE, "everything", client=fake)
-    assert len(fake.calls) <= 10
+    assert len(fake.calls) <= tooling.MAX_ROUNDS
     assert reply.text  # an answer, not a hang
 
 
@@ -275,12 +277,13 @@ def test_a_result_with_an_empty_error_field_is_a_normal_result(db):
 def test_an_empty_final_reply_shows_the_data(db):
     fake = FakeLlm([call("get_kpi", {"kpi": "x"}), LlmReply(content="")])
     reply = handle_message(db, SCOPE, "coverage?", client=fake)
-    assert reply.text.startswith("Here is what the data shows:") and "88.46" in reply.text
+    assert reply.text.startswith("Here are the numbers I found:") and "88.46" in reply.text
 
 
 def test_fallback_shows_every_lookup_of_the_turn(db):
     fake = FakeLlm([call("get_kpi", {"kpi": "x"}), call("get_other", {}, id="c2"),
-                    LlmReply(content="Together 999,999,999."), LlmReply(content="Still 999,999,999.")])
+                    LlmReply(content="Together 999,999,999."), LlmReply(content="Again 999,999,999."),
+                    LlmReply(content="Still 999,999,999.")])
     reply = handle_message(db, SCOPE, "both?", client=fake)
     assert "88.46" in reply.text and "621792908" in reply.text
 
@@ -293,9 +296,9 @@ def test_the_survey_number_counts_as_a_fact(db):
 
 def test_the_rewrite_request_asks_for_the_answer_only(db):
     fake = FakeLlm([call("get_kpi", {"kpi": "x"}), LlmReply(content="Coverage is 91%."),
-                    LlmReply(content="Coverage is 88.46%.")])
+                    LlmReply(content="Coverage is 91%."), LlmReply(content="Coverage is 88.46%.")])
     handle_message(db, SCOPE, "coverage?", client=fake)
-    ask = fake.calls[2][-1]["content"]
+    ask = fake.calls[3][-1]["content"]
     assert "not in the tool results: 91%" in ask and "do not mention" in ask.lower()
 
 

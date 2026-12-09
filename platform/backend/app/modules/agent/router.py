@@ -7,12 +7,13 @@
   POST /agent/actions/{id}/approve       Apply a proposed change (404 / 409)
   POST /agent/actions/{id}/reject        Drop it
   GET  /agent/conversations/{id}         The conversation's user/assistant messages
-  POST /agent/index                      Re-index the shared search collections
+  POST /agent/index                      Re-index the shared search collections (hidden:
+                                         done by itself at startup)
 
 The portal passes `user_id` on every call. Partners are not exposed for now: everything is
 Nimbli's (the default partner); the tables keep `partner_id` for white-label later.
 """
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.core.api_docs import errors
@@ -20,7 +21,7 @@ from app.db.session import get_db
 from app.llm.client import LlmUnavailable
 from app.models import AgentMessage
 from app.modules.agent import actions, capabilities  # noqa: F401 (registers capabilities)
-from app.modules.agent import conversations
+from app.modules.agent import conversations, limits
 from app.modules.agent.conversations import ConversationNotFound
 from app.modules.agent.loop import AgentReply, handle_message
 from app.modules.agent.rag.indexer import index_catalogue
@@ -39,8 +40,10 @@ UserParam = Query(min_length=1, max_length=64, description="The portal user aski
 
 @router.post("/chat", response_model=AgentReply, summary="Send one message to Nima",
              responses=errors(e422="Empty or too-long message.",
+                              e429="A daily limit is reached: show `detail` as it is; nothing was "
+                                   "saved, and asking again works after midnight (IST).",
                               e503="Nima is unavailable right now: show it and let the user retry."))
-def chat(body: ChatRequest, user_id: str = UserParam,
+def chat(body: ChatRequest, background: BackgroundTasks, user_id: str = UserParam,
          db: Session = Depends(get_db)):
     """One message in, Nima's reply out. A reply takes 2–45 seconds: set the request timeout to
     **at least 60 s**, show "Thinking…", and disable Send until it arrives.
@@ -55,9 +58,16 @@ def chat(body: ChatRequest, user_id: str = UserParam,
     scope = AgentScope(partner_id=PARTNER, user_id=user_id, survey_id=body.survey_id,
                        conversation_id=body.conversation_id)
     try:
-        return handle_message(db, scope, body.message)
+        limits.check(db, scope)
+    except limits.LimitReached as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
+    try:
+        reply = handle_message(db, scope, body.message)
     except LlmUnavailable:
         raise HTTPException(status_code=503, detail=UNAVAILABLE)
+    # Folding old questions into the running summary happens after the reply is sent.
+    background.add_task(conversations.summarise_later, reply.conversation_id)
+    return reply
 
 
 def _decide(fn, action_id: str, user_id: str, db: Session):
@@ -134,6 +144,8 @@ def get_conversation(conversation_id: str,
                            messages=[MessageOut.model_validate(m) for m in messages])
 
 
-@router.post("/index", summary="Re-index the shared search collections (admin)")
+@router.post("/index", summary="Re-index the shared search collections", include_in_schema=False)
 def reindex(user_id: str = UserParam, db: Session = Depends(get_db)):
+    """Not needed in normal use: the server fills these lists by itself at startup when
+    they are missing or out of date. Kept for a manual re-fill."""
     return {"indexed": index_catalogue(db)}

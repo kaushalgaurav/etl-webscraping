@@ -56,3 +56,36 @@ def test_meghalaya_post_2011_districts():
 def test_bengaluru_spellings():
     assert uid("Karnataka", "Bengaluru Urban") == 2918
     assert uid("Karnataka", "Bengaluru Rural") == 2929
+
+
+# ---- every district has its own id (2026-12-08: the merge joined 11 pairs of districts) ----
+
+def test_every_district_id_is_unique():
+    cw.check_unique_ids()  # raises when two districts share an id
+    ids = [entry["unique_id"] for _, entry in cw._all_entries()]
+    assert len(ids) == len(set(ids))
+
+
+@pytest.mark.parametrize("first,second", [
+    (("Jammu & Kashmir", "Ganderbal"), ("Sikkim", "North District")),
+    (("Jammu & Kashmir", "Jammu"), ("Arunachal Pradesh", "Tawang")),
+    (("Himachal Pradesh", "Shimla"), ("Odisha", "Bargarh")),
+    (("Punjab", "Faridkot"), ("Lakshadweep", "Lakshadweep")),
+    (("Punjab", "Pathankot"), ("Kerala", "Kasaragod"))])
+def test_districts_that_used_to_share_an_id_no_longer_do(first, second):
+    assert uid(*first) is not None and uid(*second) is not None
+    assert uid(*first) != uid(*second)
+
+
+def test_the_one_digit_state_kept_its_id_and_the_other_got_state_times_1000():
+    assert uid("Jammu & Kashmir", "Ganderbal") == 111
+    assert uid("Sikkim", "North District") == 11001
+    assert uid("Kerala", "Kannur") == 32002
+
+
+def test_a_shared_id_stops_the_check(monkeypatch):
+    clash = [("sikkim", {"district": "North District", "state": "Sikkim", "unique_id": 111}),
+             ("jammu and kashmir", {"district": "Ganderbal", "state": "Jammu & Kashmir", "unique_id": 111})]
+    monkeypatch.setattr(cw, "_all_entries", lambda: clash)
+    with pytest.raises(cw.DuplicateDistrictId, match="111: North District .Sikkim. and Ganderbal"):
+        cw.check_unique_ids()

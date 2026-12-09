@@ -53,6 +53,7 @@ Show `detail` as text if it is a string; for a list, join `loc` (without the fir
 | 404 | Not found (or belongs to someone else) |
 | 409 | Conflict: already running, already decided, already saved, name taken |
 | 422 | Bad input (see above) |
+| 429 | Nima: a daily limit is reached (show `detail`) |
 | 503 | Nima (the assistant) is unavailable right now |
 
 ### Background jobs (used by Website search, Website save, Merge)
@@ -551,7 +552,8 @@ Reply (200):
   GitHub tables (e.g. `marked` / `react-markdown` + `remark-gfm`). Sanitize HTML.
   When the assistant can't verify its own wording, it answers with the data itself as tables,
   starting with "Here is what the data shows:". That's expected.
-- `sources`: small grey line "From: aggregate, list_runs" (use `tool`; `summary` as tooltip).
+- `sources`: which look-ups were used. **Don't show it to users** (backend detail; user's decision
+  2026-12-08: answers only). Keep it for logs or a debug view.
 - `needs_input` (list or null): the assistant needs something before it can continue:
   `[ { "field": "weekday", "label": "Which day of the week?", "options": ["Monday", "Tuesday"] } ]`.
   Show the `label`s (and `options` as quick-reply chips if present). The user's answer is
@@ -564,6 +566,10 @@ Reply (200):
   with the same `conversation_id`. If it was the **first** message of a new chat, the 503
   carries no `conversation_id`, so that chat shows up in the history list with only the
   question. Retrying (with `conversation_id: null`) starts another chat.
+- `429` `{ "detail": "You have asked Nima 100 questions today, the daily limit. …" }` (or
+  "Nima has reached today's usage limit. …" when the whole server's daily budget is used):
+  show `detail` in the chat as it is and disable Send. Nothing was saved, so there is no
+  chat to show in the history. Asking again works after midnight (IST).
 - `422`: empty or too-long message.
 
 ### 6.3 Previous chats (history sidebar) and resuming
@@ -612,7 +618,7 @@ Both return the action:
 | `status` | Show |
 |---|---|
 | `approved` | green "Done" + link to the Auto refresh screen |
-| `failed` | red, show `error` |
+| `failed` | red, show `error` (also when the server restarted while applying it: the `error` says to check Auto refresh) |
 | `rejected` | grey "Rejected" |
 
 Disable both buttons while the call runs. Errors:
@@ -714,3 +720,34 @@ headline is a rate with a direction (e.g. maternal deaths per 1,000 deliveries).
 
 **Assistant (`POST /agent/chat`):** reply shape unchanged. Answers now say the period as
 above, rank places by rates when asked "worst / where to focus", and never show district codes.
+
+
+## 9. Nima: limits and quality fixes (2026-12-08)
+
+**New status code on `POST /agent/chat`: `429`.** A daily limit is reached: show `detail` in the
+chat as it is and disable Send (see 6.2). Limits reset at midnight IST: 100 questions per person
+per day, and a token budget for the whole server (both set on the server).
+
+**No other change for the portal.** Reply shape and endpoints are unchanged. Nima now:
+- keeps the last 6 questions of a chat in mind (follow-ups like "and for Bihar?" work after a
+  question that needed many lookups);
+- finds older refresh runs ("why did the March refresh flag Bihar?");
+- answers with the data as a table when it writes a number beside the wrong place, after one
+  rewrite;
+- answers only the question, in plain words: no tool names, queries or "how" lines unless the user asks;
+- answers faster on large surveys;
+- uses the dashboard's own figures (e.g. Literacy Rate = literate ÷ people aged 7+) instead of
+  making up formulas, and labels Census figures "Census 2011";
+- ranks places over **every** place in the data ("top 10 districts…" used to come from only the
+  first 50 districts);
+- stops trying a new source's sample in time, so a reply comes back within the 60 s timeout:
+  "Trying a sample of this source took longer than … seconds, so nothing was proposed."
+
+`POST /agent/index` is no longer needed by anyone: the server fills Nima's search lists itself at
+startup. It is hidden from the API docs.
+
+**New optional field on `POST /agent/chat` replies (2026-12-08): `method`.** When Nima answers with a
+query (server setting `PLATFORM_AGENT_DATA_TOOLS=query`), `method` is a list of `{explain, sql}`: how the
+numbers were worked out. **Don't show it to users by default**: they get the answer only, and if they
+ask "how did you get that?", Nima explains it in the chat. Use `method` for logs, audits or an admin
+view. `null` otherwise. Nothing else changes.

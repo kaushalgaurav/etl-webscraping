@@ -4,6 +4,7 @@ All paths resolve relative to this file so the app can be launched from any
 working directory (uvicorn, pytest, scripts).
 """
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
@@ -130,6 +131,13 @@ class Settings(BaseSettings):
     # One chat turn (routing, tool rounds, answer) must finish within this, or
     # the user gets "unavailable" instead of a gateway timeout.
     llm_chat_turn_seconds: float = 45
+    # How Nima answers data questions: "lookups" (list_columns / find_indicator / aggregate) or
+    # "query" (describe_data / run_query: a read-only SQL query over the survey's view, checked
+    # and run by code; agent/query/). Switch after the eval shows which answers better.
+    agent_data_tools: Literal["lookups", "query"] = "lookups"
+    # Check each data answer before it is sent (one short model call): every part of the
+    # question answered, the data's cautions said; if not, Nima finishes it once (agent/review.py).
+    agent_review_answers: bool = True
     # Daily chat limits (agent/limits.py), reset at midnight IST; 0 = no limit.
     # Questions one person may ask Nima per day:
     llm_user_daily_messages: int = 100

@@ -60,6 +60,29 @@ def _all_entries() -> list[tuple[str, dict]]:
     return out
 
 
+class DuplicateDistrictId(ValueError):
+    """Two districts share a unique_id: the merge would join them as one place."""
+
+
+def check_unique_ids() -> None:
+    """Refuse a district list where two districts share an id. The id used to be the
+    state code and district code glued together as text, so J&K (1) + Ganderbal (11)
+    and Sikkim (11) + North District (1) were both 111 and the merge joined them
+    (fixed 2026-12-08: the 2-digit-state side got state_id * 1000 + district_id).
+    Called at startup, so a bad edit stops the server instead of mixing data."""
+    seen: dict[int, str] = {}
+    clashes = []
+    for _, entry in _all_entries():
+        name = f"{entry['district']} ({entry['state']})"
+        if entry["unique_id"] in seen:
+            clashes.append(f"{entry['unique_id']}: {seen[entry['unique_id']]} and {name}")
+        seen.setdefault(entry["unique_id"], name)
+    if clashes:
+        raise DuplicateDistrictId(
+            f"{TSV_PATH.name}: districts share a unique_id: {'; '.join(clashes)}. Give each "
+            "district its own id (state_id * 1000 + district_id for a new one).")
+
+
 @lru_cache(maxsize=1)
 def _tables() -> tuple[dict, dict]:
     """(by (state, district), by state) lookups built from the TSV."""

@@ -343,22 +343,48 @@ def _feed_master_rows(db: Session, table: WebTable) -> list[dict]:
                      func.max(WebClean.as_of).label("as_of"))
               .where(*usable)
               .group_by(WebClean.level, uid, sid, WebClean.year, WebClean.indicator).subquery())
-    rows = (db.query(WebClean)
+    rows = (db.query(WebClean, WebRaw.place_text)
+            .outerjoin(WebRaw, WebRaw.id == WebClean.raw_id)
             .join(newest, and_(WebClean.level == newest.c.level, uid == newest.c.uid,
                                sid == newest.c.sid, WebClean.year == newest.c.year,
                                WebClean.indicator == newest.c.indicator,
                                WebClean.as_of == newest.c.as_of))
             .filter(*usable).order_by(WebClean.id).all())
-    latest: dict[tuple, dict] = {}
-    for c in rows:
+    parts: dict[tuple, list] = {}
+    for c, place in rows:
         place_key = f"s:{c.state_id}" if c.level == "state" else f"d:{c.unique_id}"
-        latest[(place_key, c.year, c.indicator)] = {
+        parts.setdefault((place_key, c.year, c.indicator), []).append((c, place))
+    kinds = {str(m.get("name")): m.get("kind") for m in (table.indicator_meta or {}).values()
+             if isinstance(m, dict)}
+    out = []
+    for (place_key, _year, indicator), found in parts.items():
+        c, value = found[-1][0], found[-1][0].value
+        if len(found) > 1 and c.level == "district":
+            value = _parts_value(found, kinds.get(indicator))
+            if value is None:
+                continue
+        out.append({
             "survey_id": table.survey_id, "web_table_id": table.id,
             "state_name": c.state_name, "state_id": c.state_id,
             "district_name": c.district_name, "district_id": c.district_id,
             "unique_id": c.unique_id, "year": c.year, "indicator": c.indicator,
-            "value": c.value, "place_key": place_key, "level": c.level, "as_of": c.as_of}
-    return list(latest.values())
+            "value": value, "place_key": place_key, "level": c.level, "as_of": c.as_of})
+    return out
+
+
+def _same_name(a: str | None, b: str | None) -> bool:
+    return " ".join((a or "").lower().split()) == " ".join((b or "").lower().split())
+
+
+def _parts_value(found: list, kind: str | None) -> float | None:
+    """One snapshot's places that all match one district: parts of it the source lists
+    separately since 2011 (2026-12-09: "Jaipur" 1,408,679 + "Jaipur (Gramin)" 131 cards; the
+    master kept whichever came last). A count is their sum; a rate can't be added, so it is
+    the place named as the district itself, else none (never guessed)."""
+    if kind == "count":
+        return float(sum(c.value for c, _ in found))
+    own = [c.value for c, place in found if _same_name(place, c.district_name)]
+    return own[0] if len(own) == 1 else None
 
 
 def _master_rows(db: Session, table: WebTable) -> list[dict]:

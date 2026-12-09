@@ -26,8 +26,9 @@ def get(name: str) -> Capability:
     return _CAPS[name]
 
 
-def tools_for(caps: list[Capability]) -> dict[str, tuple[Capability, Tool]]:
-    return {tool.name: (cap, tool) for cap in caps for tool in cap.tools}
+def tools_for(caps: list[Capability], message: str | None = None) -> dict[str, tuple[Capability, Tool]]:
+    return {tool.name: (cap, tool) for cap in caps
+            for tool in (cap.tools_now(message) if cap.tools_now else cap.tools)}
 
 
 def openai_tools(tools: list[Tool]) -> list[dict]:
