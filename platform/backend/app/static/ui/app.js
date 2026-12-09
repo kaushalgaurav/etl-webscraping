@@ -1723,8 +1723,10 @@ pages.report = async () => {
       <label class="field" style="margin-top:8px"><span>Districts of</span><select name="dstate"><option value="">—</option>${opt(opts.states, "", s => s.name, s => s.name)}</select></label>
       <div id="dpick" class="cols-pick"></div>
       <h3>Design</h3>
-      <div class="row">${designs.map(x => `<label class="check" style="margin-right:14px"><input type="radio" name="design" value="${esc(x.key)}" ${x.key === design ? "checked" : ""}>
-        ${x.colours.map(c => `<span style="display:inline-block;width:12px;height:12px;background:${esc(c)};margin-right:1px"></span>`).join("")} ${esc(x.label)}</label>`).join("")}</div>
+      <div class="row">${designs.map(x => `<label class="check" style="margin-right:14px;flex-direction:column;align-items:flex-start"><span>
+        <input type="radio" name="design" value="${esc(x.key)}" ${x.key === design ? "checked" : ""}>
+        ${x.colours.map(c => `<span style="display:inline-block;width:12px;height:12px;background:${esc(c)};margin-right:1px"></span>`).join("")} ${esc(x.label)}</span>
+        ${(x.previews && (x.previews.cover || x.previews.page)) ? `<span style="display:flex;gap:4px;margin-top:4px">${["cover", "page"].filter(w => x.previews[w]).map(w => `<a href="${esc(x.previews[w])}" target="_blank" rel="noopener"><img src="${esc(x.previews[w])}" alt="${esc(x.label)} ${w}" style="width:90px;border:1px solid #ccc"></a>`).join("")}</span>` : ""}</label>`).join("")}</div>
       <p class="row" style="margin-top:10px"><button class="primary">Generate PDFs</button></p>
     </form></div>`;
   const form = $("#rf");
@@ -2167,7 +2169,6 @@ pages.assistant = async () => {
   const showReply = r => {
     const el = bubble("assistant", md(r.text));
     const body = $(".body", el);
-    if (r.sources?.length) body.insertAdjacentHTML("beforeend", `<div class="small muted sources">From: ${r.sources.map(s => esc(s.tool)).join(", ")}</div>`);
     if (r.needs_input?.length) body.insertAdjacentHTML("beforeend", `<div class="notice info small">It needs: ${r.needs_input.map(f => esc(f.label || f.name || JSON.stringify(f))).join(", ")}</div>`);
     if (r.pending_action) actionCard(r.pending_action, body);
     log.scrollTop = log.scrollHeight;
