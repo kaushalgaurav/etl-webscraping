@@ -148,3 +148,19 @@ def test_place_codes_are_not_figures():
     view = build_view(context(df))
     assert not [f for f in view.figures if f.column in ("state_census", "district_census")]
     assert "district_2" not in view.tables["places"].columns
+
+
+def test_district_ids_stored_as_text():
+    """Production's dashboard_master holds unique_id as text ("101.0"): int("101.0") crashed
+    every chat in query mode (2026-12-09). "1028" and "1028.0" are one district."""
+    df = merged()
+    df["unique_id"] = [f"{int(u)}.0" if i % 2 else str(int(u)) for i, u in enumerate(df["unique_id"])]
+    expected = build_view(context())
+    view = build_view(context(df))
+    places = view.tables["places"]
+    assert len(places) == 3
+    assert places["district_id"].dtype == "int64"
+    assert sorted(places["district_id"]) == sorted(expected.tables["places"]["district_id"])
+    pop = _figure(view, "total_population_both_sexes_census").name
+    assert places[pop].sum() == 5800 + 4400 + 2900
+    assert len(view.tables["hmis"]) == len(expected.tables["hmis"])
