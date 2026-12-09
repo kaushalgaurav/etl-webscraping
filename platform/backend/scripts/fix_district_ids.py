@@ -51,6 +51,15 @@ def moved_ids() -> list[dict]:
     return out
 
 
+def _as_id(value) -> int | None:
+    """111, 111.0, "111" or "111.0" -> 111; anything else -> None."""
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return int(number) if number.is_integer() else None
+
+
 def _has(db: Session, table: str) -> bool:
     return inspect(db.connection()).has_table(table)
 
@@ -79,10 +88,15 @@ def plan(db: Session) -> dict:
         rows[table] = total
     remerge: set[int] = set()
     if _has(db, "dashboard_master") and old_ids:
-        listed = ", ".join(str(i) for i in old_ids)
-        remerge = {int(s) for (s,) in db.execute(text(
-            f"SELECT DISTINCT survey_id FROM dashboard_master WHERE unique_id IN ({listed})"))
-            if s is not None}
+        # Compared here, not in SQL: dashboard_master's columns follow the first merge's data,
+        # so unique_id is a number on one database and text ("111" or "111.0") on another,
+        # and Postgres refuses text = integer.
+        wanted = set(old_ids)
+        for sid, uid in db.execute(text(
+                "SELECT DISTINCT survey_id, unique_id FROM dashboard_master "
+                "WHERE survey_id IS NOT NULL AND unique_id IS NOT NULL")):
+            if _as_id(uid) in wanted and _as_id(sid) is not None:
+                remerge.add(_as_id(sid))
     remerge |= set().union(*surveys.values())
     return {"moves": moves, "rows": rows, "surveys": surveys, "web_tables": sorted(web_tables),
             "remerge": sorted(remerge), "merge_requests": last_merge_requests(db, sorted(remerge))}
