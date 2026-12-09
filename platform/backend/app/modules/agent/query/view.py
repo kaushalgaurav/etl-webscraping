@@ -176,12 +176,15 @@ class _Builder:
 
     # ---- tables ----
     def places(self) -> pd.DataFrame:
-        df = self.df[self.df["unique_id"].notna()]
+        # unique_id is a number on one database and text ("101.0") on another (dashboard_master's
+        # columns follow its first merge's data), so it becomes a number before grouping:
+        # otherwise "101" and "101.0" are two places and int("101.0") fails (production, 2026-12-09).
+        ids = _numeric(self.df["unique_id"])
+        df = self.df[ids.notna()]
         columns = [c for c in self.raw["places"] if c in df.columns]
-        grouped = df.groupby("unique_id", sort=True)
+        grouped = df.groupby(ids[ids.notna()].astype("int64").rename("district_id"), sort=True)
         out = grouped[[fr.STATE, fr.DISTRICT] + columns].first().reset_index()
-        out = out.rename(columns={fr.STATE: "state", fr.DISTRICT: "district", "unique_id": "district_id"})
-        out["district_id"] = out["district_id"].astype(int)
+        out = out.rename(columns={fr.STATE: "state", fr.DISTRICT: "district"})
         for c in columns:
             out[c] = _numeric(out[c])
         return out

@@ -148,7 +148,7 @@ class Reference:
             values = both.assign(value=both["value_num"] / both["value_den"] * float(spec.get("scale") or 1))
         else:
             values = self._scope(self._rows(spec.get("numerator", figure_id), year, period), state)
-        return {int(r.unique_id): (r.district, r.state, float(r.value)) for r in values.itertuples()
+        return {int(float(r.unique_id)): (r.district, r.state, float(r.value)) for r in values.itertuples()
                 if not self._not_ranked(figure_id, float(r.value))}
 
     def by_place(self, figure_id: str, level: str, *, state=None, year=None, period=None) -> dict[str, float]:
