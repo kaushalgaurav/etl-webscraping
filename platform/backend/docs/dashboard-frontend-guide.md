@@ -6,6 +6,7 @@ For the Laravel developers building two portal pages on this backend:
 |---|---|---|
 | **Dashboard** (Public Sector Dashboard): filters, findings, cards, charts, maps, insights | `/dashboards` | Part A, §1–§13 |
 | **Reports**: the same filters → one PDF per place, made in the background, stored on S3, Download + Share | `/dashboard-report` | Part B, §14–§21 |
+| **KPIs — suggested indicators**: suggest ratio KPIs from the survey's data, add one at a time, remove | `/kpi` | Part C, §22–§26 |
 
 The backend decides everything on both pages (which figures, which charts, the sentences,
 every number, the whole PDF); the portal lays the page out and draws or links what it is sent.
@@ -14,7 +15,9 @@ Live API docs with "Try it out" for every call: `https://<host>/etl/docs` → **
 **dashboard-report**.
 Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dynamic-dashboard-design.html`
 (dashboard), `docs/superpowers/specs/2026-12-03-filtered-themed-reports-design.md` (reports),
-`docs/superpowers/specs/2026-12-03-report-insights-design.md` (insights).
+`docs/superpowers/specs/2026-12-03-report-insights-design.md` (insights),
+`docs/superpowers/specs/2026-12-09-report-design-previews-design.md` (design picker pictures),
+`docs/superpowers/specs/2026-12-09-kpi-suggestions-design.md` (suggested KPIs).
 
 ---
 
@@ -134,6 +137,8 @@ does *not* include it. For the full page plus insights in one call, send
   "levels":    ["state", "district"],
   "themes":    [{ "name": "Child Health", "count": 4 }, …],
   "indicators":[{ "id": "KPI-10", "label": "Institutional Delivery Rate", "theme": "Maternal Health" }, …],
+  "languages": [{ "code": "en", "name": "English", "english_name": "English" },
+                { "code": "hi", "name": "हिन्दी", "english_name": "Hindi" }],
   "defaults":  { "period": "2019-2020|MonthUpToMarch", "state": null, "district": null,
                  "level": "state", "theme": null, "indicator": null }
 }
@@ -147,6 +152,7 @@ does *not* include it. For the full page plus insights in one call, send
 | Level | `levels` | `state` / `district` | Only at All India: "show states" or "show all districts". Hide the control when only one level is offered. |
 | Theme | `themes` | `name` | Narrows everything to that theme: the cards, the findings, the `indicators` list and the default indicator. Every theme stays listed. An indicator from another theme is a 422, so **clear the indicator when the theme changes**. |
 | Indicator | `indicators` | `id` | The figure the Explore section is about. Show `label` (already the configured name). Leave empty = the survey's headline figure. Hidden figures are not listed. |
+| Language | `languages` | `code` | **Report page only** (the Dashboard itself stays English): the language the PDFs are printed in. Show `name` (in its own script), e.g. "हिन्दी (Hindi)". Always has `en`; `hi` is listed only when the server has the translation key, so hide the control when there is one entry. Not a dashboard filter: never send it to `/view`. |
 
 Show each option's `count` in brackets: `Bihar (38)`.
 
@@ -381,10 +387,10 @@ and every number in it is listed in its `numbers`.
 | Part | What it is | Show |
 |---|---|---|
 | `overall` (0–6) | Statements across indicators: how many improved/slipped, places behind or ahead on many, indicators that move together, the place against its parent (state vs India, district vs state), how complete the data is | A numbered list of `sentence`s, in the order given |
-| `focus.places` (0–5) | Places needing attention most: behind on many indicators and/or getting worse; worst first | "Where to focus" list or small table (Place · `behind` of `of` · `worse` · `sentence`). Clicking = `mergeFilter(current, filter)` (opens that place) |
+| `focus.places` (0–5) | Places needing attention most: behind on many indicators and/or getting worse; worst first | "Where to focus" list or small table (Place · `behind` of `of` · `worse` · `sentence`). `worse` is `null` when there is no earlier period to compare with: show "—", not 0. Clicking = `mergeFilter(current, filter)` (opens that place) |
 | `focus.district` | Only when the scope is one district: `{sentence, numbers}` describing it among its state's districts (then `places` is empty); else `null` | One highlighted line |
 | `focus.indicators` (0–3) | Indicators needing attention: furthest behind the parent and/or got worse | Bullets. Clicking = `mergeFilter(current, {indicator: figure})` |
-| `indicators` (0–12) | One block per indicator, the cards' figures first, then the selected indicator and other figures: big `value_text` + 2–3 `insights[].sentence` (the first is usually its level) | A grid of small blocks. `trend` (values in period order) may be drawn as a tiny line like a card's `spark`, only with 3+ points; no calculation |
+| `indicators` (0–12) | One block per indicator, the cards' figures first, then the selected indicator and other figures: big `value_text` + 2–3 `insights[].sentence` (the first is its level; when the place's own value is flagged, e.g. a percentage above 100%, the first is a `data_warning` line instead and nothing compares or projects that value). A card's figure and the source column it is built on count as one indicator | A grid of small blocks. `trend` (values in period order) may be drawn as a tiny line like a card's `spark`, only with 3+ points; no calculation |
 | `projections` (0–4) | Straight-line projection 1 and 2 periods ahead with a likely range (90%), only when the past fits a line well (`r2` ≥ 0.5, `n` ≥ 3 periods) and only for the latest full period | "Looking ahead": each `sentence`, labelled **Projection**, with this footnote, word for word: *"Straight-line trend of the last N periods; not a forecast model; real values depend on what changes."* (N = `n`) |
 | `notes` | Why something is missing (an older period has no projections; figures without a readable name were left out) | Small grey lines under the section |
 
@@ -393,8 +399,8 @@ Rules:
 - Any part may be empty: leave that part out (never "No insights").
 - Bold the `numbers[].text` substrings if you like; never change or recompute them.
 - `type` is for an icon only. Overall: `momentum`, `behind_on_many`, `best_on_many`,
-  `moves_together`, `against_parent`, `coverage`. Per indicator: `level`, `change`, `spread`,
-  `projection`, and the finding types of §6.2. New types may appear without notice.
+  `moves_together`, `against_parent`, `coverage`. Per indicator: `level`, `data_warning`, `change`,
+  `spread`, `projection`, and the finding types of §6.2. New types may appear without notice.
 - Don't show `score`, `slope`, `r2`, `n` except through the sentence and the footnote.
 - Figures whose name is still a raw id (a UUID or `field_…` from a website feed) are left out
   of insights and counted in `notes`; renaming them in Website tables brings them in.
@@ -641,11 +647,14 @@ One configuration per survey, shared by everyone who opens it.
 { "id": "KPI-01", "key": "KPI-01", "label": "Total Population", "group": "Census", "unit": "persons",
   "theme": "Demography", "direction": "neutral", "kind": "count",
   "how": { "label": "default", "direction": "dictionary", "theme": "dictionary", "kind": "dictionary" },
-  "base": null, "reported_only": false }
+  "base": null, "reported_only": false, "added": false }
 ```
 
 A table: Name (`label`) · Higher is (`direction`: better / worse / neither) · Theme · Kind ·
-Hidden. Next to each value a badge from `how`:
+Hidden. Figures added from a KPI suggestion (§22) carry `"added": true`, so the portal can
+show an **Added** badge beside them; they are opt-in (never put on default cards or as the
+headline automatically) and can be renamed or placed on cards here like any other figure.
+Next to each value a badge from `how`:
 
 | `how` | Badge |
 |---|---|
@@ -775,8 +784,10 @@ Dashboard shows for the same filters, including Configure's settings.
 │ Places:   [x] All India   [ ] All states                                  │
 │           State ▾ Bihar   District ▾ (optional)   [+ Add]                 │
 │           chips:  All India ×   Bihar ×   Patna, Bihar ×                  │
-│ Design:   (●) Blocks ■■■■   ( ) Radial Tiles ■■■■   ( ) Triangles ■■■■     │
-│           ( ) Mosaic ■■■■                                                 │
+│ Design:   ┌──────┐   ┌──────┐   ┌──────┐   ┌──────┐   (cover pictures;   │
+│           │cover │   │cover │   │cover │   │cover │    click = inside     │
+│           └──────┘   └──────┘   └──────┘   └──────┘    page too)         │
+│           (●)Blocks  ( )Radial  ( )Triangles ( )Mosaic                    │
 │ Survey name on cover: [ Maternal health review 2025 ]      [ Generate ]   │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ View                                                                      │
@@ -793,7 +804,7 @@ Dashboard shows for the same filters, including Configure's settings.
 | Call | Use |
 |---|---|
 | `GET /dashboards/{survey_id}/filters?…` | Period, level, theme and indicator options, and the states/districts for the places picker (§16) |
-| `GET /dashboard-report/designs` | The design picker |
+| `GET /dashboard-report/designs` | The design picker, with a picture of each design |
 | `POST /dashboard-report/reports` | Generate: starts the job, 202 (§17) |
 | `GET /dashboard-report/reports/{job_id}` | One job's progress and files (§18) |
 | `GET /dashboard-report/reports?survey_id=&limit=20` | The View list, newest first (§19) |
@@ -824,18 +835,53 @@ indicator when the theme changes; leave a control empty to get the default.
 **Design.** `GET /dashboard-report/designs`:
 
 ```json
-[{ "key": "radial_tiles", "label": "Radial Tiles", "colours": ["#26327D", "#2E6CB0", "#69BDD7", "#A53334"] },
- { "key": "triangles",    "label": "Triangles",    "colours": ["#26327D", "#364E9E", "#C95885", "#E7A8C2"] },
- { "key": "mosaic",       "label": "Mosaic",       "colours": ["#26327D", "#2E6CB0", "#69BDD7", "#BFE3EF"] },
- { "key": "blocks",       "label": "Blocks",       "colours": ["#26327D", "#A53334", "#69BDD7", "#F2C9D9"] }]
+[{ "key": "radial_tiles", "label": "Radial Tiles", "colours": ["#26327D", "#2E6CB0", "#69BDD7", "#A53334"],
+   "previews": { "cover": "https://surveypoint-images.s3.ap-south-1.amazonaws.com/nimbli-reports/designs/radial_tiles/cover-1a2b3c4d.png?X-Amz-…",
+                 "page":  "https://surveypoint-images.s3.ap-south-1.amazonaws.com/nimbli-reports/designs/radial_tiles/page-5e6f7a8b.png?X-Amz-…" },
+   "expires_at": "2026-12-09T06:10:00+00:00" },
+ { "key": "triangles",    "label": "Triangles",    "colours": ["#26327D", "#364E9E", "#C95885", "#E7A8C2"], "previews": {…}, "expires_at": "…" },
+ { "key": "mosaic",       "label": "Mosaic",       "colours": ["#26327D", "#2E6CB0", "#69BDD7", "#BFE3EF"], "previews": {…}, "expires_at": "…" },
+ { "key": "blocks",       "label": "Blocks",       "colours": ["#26327D", "#A53334", "#69BDD7", "#F2C9D9"], "previews": {…}, "expires_at": "…" }]
 ```
 
-Show `label` with its four `colours` as swatches. Pre-select the design of the newest entry
+Show each design as a picture card: `previews.cover` (the coloured front cover, portrait, 600 px
+wide) with `label` under it; on click or hover, show `previews.page` (the first inside page, "At a
+Glance") beside it so the admin sees the inside colours too. Both are pictures of a sample report
+("Sample survey · Bihar"), not of this survey.
+
+- The links are signed S3 links: load them straight in `<img src>` (no proxy route needed). They
+  work until `expires_at` (one hour); if the page stays open longer, call `/designs` again for
+  fresh links. The browser may cache the images: a changed picture gets a new name.
+- A preview can be `null` (picture not built, or S3 unreachable); then show the four `colours`
+  as swatches, as before. On a server without S3 the links point at our own
+  `GET /dashboard-report/designs/{key}/{cover|page}.png` and `expires_at` is `null`.
+
+A picture card, as a sketch (the radio's `value` is still `key`):
+
+```html
+<label class="design-card">
+  <input type="radio" name="design" value="blocks">
+  <img src="{previews.cover}" alt="Blocks: cover" loading="lazy" width="150">
+  <!-- previews.cover null → the four colours as swatches instead -->
+  <span>Blocks</span>
+  <a href="{previews.page}" target="_blank">See an inside page</a>
+</label>
+```
+
+Pre-select the design of the newest entry
 in the View list (§19); with none, leave it unselected and send no `design`: the backend
 uses the survey's last design, else `blocks`.
 
 **Survey name.** Send the portal's survey name as `survey_name` (max 120 characters); it is
 printed on the cover. The backend doesn't know survey names; without it the cover says "Survey 102".
+It is printed as sent, also in a Hindi report (send a Hindi name if the survey has one).
+
+**Language.** From `/filters` → `languages` (§5.1), sent as `language` (`"en"` default, `"hi"`).
+A Hindi report is the same report translated: headings in fixed Hindi, places in Devanagari,
+sentences, indicator names and notes translated by Google Translate (or Sarvam). Numbers are never translated: a
+translated sentence whose numbers differ from the English is printed in English instead, and
+the Notes page says how many texts stayed in English. The first Hindi report of new data takes
+longer (each new text is translated once, then reused).
 
 ## 17. Generate: `POST /dashboard-report/reports`
 
@@ -845,10 +891,11 @@ printed on the cover. The backend doesn't know survey names; without it the cove
   "places": [{ "state": "All India" }, { "state": "Bihar" }, { "state": "Bihar", "district": "Patna" }],
   "all_states": false,
   "design": "blocks",
-  "survey_name": "Maternal health review 2025" }
+  "survey_name": "Maternal health review 2025",
+  "language": "hi" }
 ```
 
-**202** `{"job_id": "5c1e…", "status": "queued", "design": "blocks"}`. Add a "queued" row
+**202** `{"job_id": "5c1e…", "status": "queued", "design": "blocks", "language": "hi"}`. Add a "queued" row
 to the top of the View list straight away and start polling (§18).
 
 Checked before the job starts (the answer comes at once, not after a failed job):
@@ -857,6 +904,7 @@ Checked before the job starts (the answer comes at once, not after a failed job)
 |---|---|---|
 | 422 `"Choose at least one place, or all states."` | no places and `all_states` false | `detail` by the button |
 | 422 `"Unknown design …"` | design not one of the four | `detail` |
+| 422 `"Unknown language …"` / `"Reports in Hindi need the translation service …"` | a code not in `languages`, or Hindi while the server has no translation key | `detail` by the Language control |
 | 422 (filter text, as on the Dashboard) | period, theme or indicator the survey doesn't have, or no values for the first place in that period | `detail` near the filters |
 | 422 (list `detail`) | the **old body**: `period`, `cards`, `headline` at top level, or `places` as plain strings (`["Bihar"]`) | Fix the request: filters go in `filters`, places are objects; cards and headline come from Configure |
 | 404 | the survey has nothing merged | "This survey has no merged data yet" |
@@ -877,7 +925,7 @@ Poll every 2–3 s while `status` is `queued` or `running`; stop at `succeeded` 
   "request": { …the POST body, with design filled in… },
   "files": [
     { "place": "All India", "state": null, "district": null, "slug": "all-india",
-      "status": "succeeded", "error": null, "design": "blocks", "layout": "themed",
+      "status": "succeeded", "error": null, "design": "blocks", "layout": "themed", "language": "en",
       "stored": "s3", "bytes": 812345, "pages": 9, "period": "2024-2025 · Full year (Apr–Mar)",
       "url": "/dashboard-report/reports/5c1e…/files/all-india.pdf",
       "presigned_url": "https://surveypoint-images.s3.ap-south-1.amazonaws.com/nimbli-reports/state/5c1e…/all-india.pdf?X-Amz-…",
@@ -900,6 +948,10 @@ Poll every 2–3 s while `status` is `queued` or `running`; stop at `succeeded` 
   browser (Chromium) installed; show a small "simple layout" tag. Districts can't be printed
   that way and fail with an install hint. Goes away once Chromium is installed on the server.
 - `zip_url` appears once any PDF is ready.
+- **Language:** each file has `language`; a non-English file's `slug` ends in `-hi`
+  (`bihar-hi.pdf`) and carries `kept_english` (texts left in English; 0 = all translated).
+  A place whose translation service failed is `failed` with the reason (e.g. "Google Translate:
+  the API key was refused…"). The View list entries (§19) carry `language` too.
 
 ## 19. The View list: `GET /dashboard-report/reports?survey_id=102`
 
@@ -996,7 +1048,8 @@ new PDFs simply get the new pages.
 
 - [ ] Filters from `/dashboards/{id}/filters` (no state/district), theme clears indicator
 - [ ] Places: All India, states, districts (via `/filters?state=`), All states, max 60
-- [ ] Design picker with swatches; pre-selected from the newest report
+- [ ] Design picker shows `previews.cover` per design (inside page `previews.page` on click/hover); swatches when a preview is `null`; pre-selected from the newest report
+- [ ] Preview `<img>` loads straight from the S3 link (no proxy); page open past `expires_at` → `/designs` fetched again
 - [ ] `survey_name` sent; 202 → row added and polled; 422/404 `detail` shown
 - [ ] Places appear as they finish; failed places show `error`; "simple layout" tag
 - [ ] View list on open and after each job, IST times, filters in words, running jobs polled
@@ -1014,3 +1067,114 @@ new PDFs simply get the new pages.
 | 102 | Meghalaya, any design | PDF from Website/live-feed figures; no change arrows (one snapshot) |
 | Any | Send the old body (`period`, `cards` at top level, `places: ["Bihar"]`) | 422 |
 | Any | Download, wait 10 minutes, Download again from the same list | Still opens (via `url`) |
+| Any | Open the Report page | Each design shows its cover picture; clicking shows the inside page; pictures are the sample report ("Sample survey · Bihar"), the same for every survey |
+| Any | Keep the Report page open over an hour, then open a design's picture | Fresh links after `/designs` is fetched again; no broken image |
+
+---
+
+# Part C: KPIs page — suggested indicators
+
+An admin can ask the backend for up to 10 ratio KPIs built from the survey's own merged data,
+and add them one at a time. An added KPI becomes a regular Dashboard figure: it appears on
+the KPIs page under `added`, in the Dashboard's **Indicator** drop-down, in **Configure** (with
+`"added": true`), and in maps, rankings, findings, and PDF reports.
+
+---
+
+## 22. Reading KPIs and added KPIs: `GET /kpi/dashboard?survey_id=`
+
+`GET /kpi/dashboard?survey_id=101` keeps its existing `kpis` list (the 28 fixed cards) and adds
+an `added` array:
+
+```json
+{
+  "survey_id": 101,
+  "places": 1440,
+  "summary": { "total": 28, "available": 24 },
+  "kpis": [ ... ],
+  "added": [
+    {
+      "id": "0a1b2c3d...",
+      "figure_id": "kpi_0a1b2c3d...",
+      "added": true,
+      "name": "Deliveries per 1,000 people",
+      "domain": "Maternal Health",
+      "aggregation": "ratio_of_sums",
+      "source_formula": "Total deliveries ÷ Total population × 1,000",
+      "meaning": "Recorded deliveries per 1,000 residents.",
+      "unit": "per 1,000",
+      "latest_snapshot": 18.4,
+      "value_text": "18.4",
+      "scope_text": "All India · 2019-2020 · Full year (Apr–Mar)",
+      "available": true,
+      "reason": null,
+      "data_quality_flag": null
+    }
+  ]
+}
+```
+
+- Show `added` in its own section under the 28 cards, with `value_text` (or `"—"` when
+  `available: false`), `scope_text`, `source_formula`, and a **Remove** button.
+- When a later merge drops one of its columns, `available` is `false` and `reason` says why
+  (the KPI is hidden from the Dashboard and PDFs until a merge brings the column back).
+- When a percentage is over 100%, `data_quality_flag` is set: show a small quality badge.
+
+---
+
+## 23. Suggesting indicators: `POST /kpi/suggestions` & `GET /kpi/suggestions`
+
+```
+KPIs › Dashboard KPIs                                    [ + Suggest indicators ]
+  KPI-01 Total Population ............ 121.09 Cr
+  …
+  Added
+  Deliveries per 1,000 people ........ 18.4      (All India · 2019-2020)  [Remove]
+
+┌ Suggested for this survey (8) ─────────────────────────────── [Suggest again] ┐
+│ Deliveries per 1,000 people   18.4   Total deliveries ÷ Total population × 1,000 │
+│   Shows how many births the health system records for its population.  [Add]   │
+│ Full ANC share                62.1%  ANC 4+ visits ÷ ANC registrations × 100    │
+│   …                                                                    [Add]   │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+1. **On page open:** call `GET /kpi/suggestions?survey_id=101`. If it returns items, show the
+   panel with them so reopening the page needs no new model call. If `[]`, keep the panel
+   closed until the admin clicks **+ Suggest indicators**.
+2. **Clicking "+ Suggest indicators" or "Suggest again":**
+   `POST /kpi/suggestions` `{ "survey_id": 101 }` → `202 { "job_id": "...", "status": "queued" }`.
+   Poll `GET /jobs/{job_id}` every 2 s until `status` is `"succeeded"` or `"failed"`.
+   - `result`: `{ "survey_id": 101, "suggestions": [...], "proposed": 14, "dropped": 6, "dropped_because": {...} }`.
+   - Each suggestion has `{ id, status, name, definition, why, formula, unit, direction, theme, value, value_text, scope_text, figure_id }`.
+   - A new run replaces the survey's unadded suggestions (never its added KPIs).
+
+---
+
+## 24. Adding and removing: `POST /kpi/added` & `DELETE /kpi/added/{id}`
+
+- **Add:** `POST /kpi/added` `{ "survey_id": 101, "suggestion_id": "<id>", "user_id": "<optional>" }` → `201` with the added KPI (`figure_id` set). Reload `GET /kpi/dashboard` and `GET /kpi/suggestions` (or remove it from the suggestions panel). Only a stored suggestion's `id` is accepted; there is no endpoint to type a custom formula.
+- **Remove:** `DELETE /kpi/added/{id}?survey_id=101` → `204`. Reload `GET /kpi/dashboard`. Removing deletes the figure from the Dashboard, Configure, Nima, and future PDFs.
+- **Configure tag:** on `GET /dashboards/{id}/figures`, added KPIs have `"added": true` (and `id` starting with `kpi_`). Show an **Added** tag beside them. They are opt-in: adding a KPI never changes default cards or the headline automatically.
+
+---
+
+## 25. States & errors to handle
+
+| Answer / state | When | Show |
+|---|---|---|
+| `POST /kpi/suggestions` → `409` | A suggestion run for this survey is already running; `detail.job_id` has its id | Poll `detail.job_id` instead of starting another |
+| Job `succeeded` with `suggestions: []` | No candidate pairs passed the checks (e.g. a survey with only 1 numeric column) | "No new ratio indicators could be suggested for this survey." |
+| `429` (on `POST /kpi/suggestions`, `POST /kpi/generate`, `POST /kpi`) | Daily shared model token limit reached | Show `detail` (same message as Nima) |
+| `503` (on any `/kpi/suggestions` or `/kpi/added` call) | `dash_kpis` migration not applied yet | Show `detail` ("apply the migration"); Dashboard itself is unaffected |
+| `POST /kpi/added` → `409` | Already added, same numerator/denominator already added, or 30 added KPIs reached | Show `detail` and refresh the list |
+| `POST /kpi/added` → `404` | Suggestion was replaced by a newer "Suggest again" run | Show `detail` and refresh suggestions |
+
+---
+
+## 26. Auto-generate & Ask with a prompt (background jobs)
+
+`POST /kpi/generate` and `POST /kpi` now use the same `gpt-oss` model as Nima and run as
+background jobs (`kpi_generate` and `kpi_prompt`), returning `202 { "job_id": "...", "status": "queued" }`
+instead of blocking the request. Poll `GET /jobs/{job_id}` until `succeeded` or `failed`;
+`job.result` has the same shape the endpoints previously returned directly.

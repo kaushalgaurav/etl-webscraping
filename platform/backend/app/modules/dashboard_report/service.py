@@ -8,6 +8,7 @@ import re
 from sqlalchemy.orm import Session
 
 from app.models import Dataset
+from app.modules.dashboard_report import added_kpis
 from app.modules.dashboard_report import figures as figs
 from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report import webinfo
@@ -36,6 +37,8 @@ def load_context(db: Session, survey_id: int) -> Context:
     kinds = state_dashboard.column_kinds(db, survey_id)
     info = webinfo.web_info(db, survey_id, columns)
     figures = figs.catalog(df, state_df, labels, kinds, info)
+    if df is not None:
+        figures += added_kpis.figures(db, survey_id, figures, set(df.columns[df.notna().any()]))
     if df is not None:
         slices = relabel_undated(fr.slices(df), figures, has_main=fr.has_hmis(df))
         sources, dims = fr.sources(df), fr.dimensions(df)

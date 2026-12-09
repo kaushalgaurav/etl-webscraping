@@ -4,20 +4,21 @@ Every handler gets the survey and partner from the request scope; the model
 only chooses what to look at within it.
 """
 import re
+from datetime import date
 from urllib.parse import urlparse
 
 import pandas as pd
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.models import MetricSnapshot, WorkflowRun, WorkflowStep
+from app.models import AgentDocument, MetricSnapshot, WorkflowRun, WorkflowStep
 from app.modules.agent import actions
 from app.modules.agent.capabilities.etl import figures as etl_figures
 from app.modules.agent.capabilities.etl import sample
 from app.modules.agent.capabilities.etl.indexing import column_list, ensure_columns
 from app.modules.agent.capabilities.etl.common import based_on, find_workflow, require_workflow
 from app.modules.agent.capability import Tool, ToolError
-from app.modules.agent.rag.store import get_store
+from app.modules.agent.rag.store import Doc, get_store
 from app.modules.agent.scope import AgentScope
 from app.modules.kpi import explorer
 from app.modules.kpi.service import KpiAggregateRequest, aggregate_for_survey
@@ -101,6 +102,49 @@ def query_history(db: Session, scope: AgentScope, args: dict) -> dict:
             "rows": rows}
 
 
+RUN_HITS = 10
+
+
+def _day(value, name: str):
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        raise ToolError(f"{name} must be a date like 2026-03-01.")
+
+
+def search_runs(db: Session, scope: AgentScope, args: dict) -> dict:
+    """Past refresh runs by words and/or dates, also ones older than list_runs shows."""
+    require_workflow(db, scope)
+    words = str(args.get("text") or "").strip()
+    since, until = _day(args.get("from_date"), "from_date"), _day(args.get("to_date"), "to_date")
+    if words:
+        docs = [h.doc for h in get_store(db).search(db, "runs", words, partner_id=scope.partner_id,
+                                                    survey_id=scope.survey_id, k=50)]
+    else:
+        rows = (db.query(AgentDocument)
+                .filter(AgentDocument.collection == "runs",
+                        AgentDocument.survey_id == scope.survey_id,
+                        AgentDocument.partner_id == scope.partner_id).all())
+        docs = sorted((Doc(r.collection, r.doc_key, r.text, r.meta or {}) for r in rows),
+                      key=lambda d: d.metadata.get("date") or "", reverse=True)
+    picked = []
+    for doc in docs:
+        when = _day(doc.metadata.get("date"), "date") if doc.metadata.get("date") else None
+        if (since and (when is None or when < since)) or (until and (when is None or when > until)):
+            continue
+        picked.append({"id": doc.doc_key, "date": doc.metadata.get("date"),
+                       "status": doc.metadata.get("status"), "text": doc.text[:600]})
+        if len(picked) == RUN_HITS:
+            break
+    span = " to ".join(str(d) for d in (since, until) if d)
+    return {"summary": f"Refresh runs matching '{words or 'any'}'" + (f", {span}" if span else ""),
+            "runs": picked,
+            "note": "get_run with a run id gives its steps and what changed." if picked else
+                    "No saved run matches; list_runs shows the latest ones."}
+
+
 def _survey_columns(db: Session, scope: AgentScope) -> set[str]:
     return get_store(db).keys(db, "columns", partner_id=scope.partner_id,
                               survey_id=scope.survey_id)
@@ -114,13 +158,17 @@ def list_columns(db: Session, scope: AgentScope, args: dict) -> dict:
     if not columns:
         raise ToolError("This survey has no merged data yet; merge its sources first.")
     figures = etl_figures.survey_figures(db, scope.survey_id)
-    columns = [dict(c) for c in columns] + [
-        {"column": f.id, "name": f.label, "source": "web"} for f in figures.values() if f.derived]
+    # The dashboard's ready-made figures first (Literacy Rate, Sex Ratio, derived rates…):
+    # with their formula, so the model uses them instead of building its own.
+    ready = [{"column": f.id, "name": f.label, "source": _source_of(f), "ready_made": True,
+              "formula": formula_text(f, figures)}
+             for f in figures.values() if ready_made(f)]
+    columns = ready + [dict(c) for c in columns]
     for c in columns:
         f = figures.get(c["column"])
         if f is not None:
-            c.update(name=f.label if f.group == "Website" else c["name"], kind=f.kind,
-                     direction=f.direction, period=f.period_text)
+            c.update(name=f.label if f.group == "Website" or c.get("ready_made") else c["name"],
+                     kind=f.kind, direction=f.direction, period=f.period_text)
     by_source: dict[str, int] = {}
     for c in columns:
         by_source[c["source"] or "other"] = by_source.get(c["source"] or "other", 0) + 1
@@ -130,26 +178,36 @@ def list_columns(db: Session, scope: AgentScope, args: dict) -> dict:
     stems = [w[:5] for w in re.findall(r"[a-z0-9]+", text)]
 
     def matches(c: dict) -> bool:
-        hay = f"{c['name']} {c['column']}".lower()
+        hay = f"{c['name']} {c['column']} {c.get('formula') or ''}".lower()
         return all(stem in hay for stem in stems)
 
     picked = [c for c in columns
               if (not source or (c["source"] or "") == source)
               and (not text or matches(c))
               and (text or not c["column"].endswith("_prev_hmis"))]  # previous-year copies only on request
-    shown = [{k: c[k] for k in ("column", "name", "source", "kind", "direction", "period") if c.get(k) is not None}
+    shown = [{k: c[k] for k in ("column", "name", "source", "kind", "direction", "period",
+                                "ready_made", "formula") if c.get(k) is not None}
              for c in picked[:LIST_LIMIT]]
     out = {"summary": f"{len(columns)} data column(s) in this survey; {len(picked)} match",
            "by_source": by_source, "columns": shown}
+    if any(c.get("ready_made") for c in shown):
+        out["use_first"] = ("Columns marked ready_made are the dashboard's own figures with their "
+                            "formula: use them (aggregate with that column, no denominator) rather "
+                            "than dividing raw counts yourself.")
     if len(picked) > LIST_LIMIT:
         out["more"] = (f"{len(picked) - LIST_LIMIT} more; narrow with source (census, hmis, web) "
                        "or text")
     return out
 
 
+def _source_of(figure) -> str:
+    return {"Census": "census", "HMIS": "hmis", "Website": "web"}.get(figure.group, "other")
+
+
 def find_indicator(db: Session, scope: AgentScope, args: dict) -> dict:
     query = str(args.get("text") or "")
     ensure_columns(db, scope.partner_id, scope.survey_id)
+    figures = etl_figures.survey_figures(db, scope.survey_id)
     store = get_store(db)
     columns = _survey_columns(db, scope)
     wf = find_workflow(db, scope)
@@ -167,6 +225,8 @@ def find_indicator(db: Session, scope: AgentScope, args: dict) -> dict:
         meta = hit.doc.metadata or {}
         key = hit.doc.doc_key
         if hit.doc.collection == "columns":
+            here, column = True, key
+        elif ready_made(figures.get(key)):  # a dashboard card this survey can calculate
             here, column = True, key
         elif meta.get("kind") == "hmis":
             column = f"{meta.get('variable')}_hmis"
@@ -186,20 +246,32 @@ def aggregate(db: Session, scope: AgentScope, args: dict) -> dict:
     figures = etl_figures.survey_figures(db, scope.survey_id)
     figure = figures.get(column)
     args = dict(args)
-    if figure is not None and not figure.derived and not args.get("denominator"):
+    recipe = _recipe(figure)
+    if recipe is not None:  # a ready-made figure: its own formula, never the model's
+        args.pop("denominator", None); args.pop("scale", None); args.pop("agg", None)
+    elif figure is not None and not args.get("denominator"):
         args["agg"] = "sum" if figure.kind == "count" else "mean"
-    out = _aggregate(db, scope, args, figure.spec if figure is not None and figure.derived else None)
-    out["groups"] = [_group_row(g, column) for g in out.get("groups") or []]
+    elif args.get("denominator"):
+        _refuse_if_ready_made(column, str(args["denominator"]), figures)
+    out = _aggregate(db, scope, args, recipe)
+    if recipe is None and args.get("denominator"):
+        _mark_home_made(out, column, args, figures)
+    rows = [_group_row(g, column) for g in out.get("groups") or []]
+    out.update(_ranked(rows, args, figure))
     if figure is not None:
         out.update(name=figure.label, kind=figure.kind, direction=figure.direction)
-        if figure.derived:
+        if figure.derived or figure.added:
             out["based_on"] = figure.note
+        elif recipe is not None:
+            out["based_on"] = formula_text(figure, figures)
         if figure.period_text:
             out["period"] = figure.period_text
             out["summary"] = out["summary"].rsplit(", ", 1)[0] + f", {figure.period_text}"
         for fid in sorted(figures, key=len, reverse=True):  # readable names, never column ids
             if fid in out["summary"]:
                 out["summary"] = out["summary"].replace(fid, figures[fid].label)
+    for prepared, words in PREPARED_NAMES.items():
+        out["summary"] = out["summary"].replace(prepared, words)
         if figure.kind == "rate" and args.get("state") and out["groups"]:
             # Each place against the state's own value, so the answer can quote it, not compute it.
             state_value = ((out.get("overall") or {}).get(column) or {}).get("value")
@@ -218,6 +290,124 @@ def aggregate(db: Session, scope: AgentScope, args: dict) -> dict:
             out["compare_with"] = {"column": rate.id, "name": rate.label, "based_on": rate.note,
                                    "why": f"{rate.label} is the fairer way to compare places than the raw "
                                           f"{figure.label.lower()}, which mostly reflects each place's size."}
+    return out
+
+
+GROUP_LIMIT = 50
+ORDERS = {"highest": True, "lowest": False}
+# Readable names of the columns the report adds itself (`dashboard_report/frame.prepare`).
+PREPARED_NAMES = {"__rpt_pop7_both_census": "population aged 7 and above",
+                  "__rpt_pop7_females_census": "females aged 7 and above",
+                  "__rpt_pop7_males_census": "males aged 7 and above"}
+
+
+def ready_made(figure) -> bool:
+    """A figure the dashboard calculates by its own formula (a dashboard card such as
+    Literacy Rate, or a rate built from two figures): Nima must use it as it is."""
+    spec = (figure.spec or {}) if figure is not None else {}
+    return (figure is not None and bool(spec) and not figure.difference
+            and (figure.named or figure.derived or spec.get("aggregation") == "ratio_of_sums"))
+
+
+def _recipe(figure) -> dict | None:
+    return dict(figure.spec) if ready_made(figure) else None
+
+
+def _readable(column: str, figures: dict) -> str:
+    if column in PREPARED_NAMES:
+        return PREPARED_NAMES[column]
+    if column.startswith("__rpt_") and column.endswith("_num_hmis"):  # a two-count numerator
+        from app.constants import hmis_pct_formulas
+        parts = hmis_pct_formulas.FORMULAS.get(column[len("__rpt_"):-len("_num_hmis")], ((), ""))[0]
+        if parts:
+            return " + ".join(_readable(p + "_hmis", figures) for p in parts)
+    f = figures.get(column)
+    return (f.label if f is not None else re.sub(r"_+", " ", column.removesuffix("_census")
+                                                 .removesuffix("_hmis")).strip()).lower()
+
+
+def formula_text(figure, figures: dict) -> str:
+    spec = figure.spec or {}
+    if spec.get("aggregation") == "ratio_of_sums":
+        scale = float(spec.get("scale") or 1)
+        per = "%" if scale == 100 and figure.unit == "%" else f"per {scale:,.0f}"
+        return (f"{_readable(spec['numerator'], figures)} ÷ {_readable(spec['denominator'], figures)}"
+                f" ({per})")
+    how = "sum" if spec.get("aggregation") == "sum" else "average"
+    return f"{how} of {_readable(spec.get('numerator', figure.id), figures)}"
+
+
+def _refuse_if_ready_made(column: str, denominator: str, figures: dict) -> None:
+    """The model building its own rate when the dashboard has one for the same count
+    (literate ÷ illiterate instead of Literacy Rate, 2026-12-08) is refused."""
+    same = [f for f in figures.values() if ready_made(f)
+            and (f.spec or {}).get("aggregation") == "ratio_of_sums"
+            and (f.spec or {}).get("numerator") == column]
+    # Only when one ready-made rate uses this count: a count shared by several (institutional
+    # deliveries ÷ total deliveries, ÷ ANC registrations) can't tell which was meant.
+    for f in same if len(same) == 1 else []:
+        if (f.spec or {}).get("denominator") != denominator:
+            raise ToolError(
+                f"The dashboard has a ready-made figure for this: '{f.label}' "
+                f"({formula_text(f, figures)}). Call aggregate with column '{f.id}' and no "
+                "denominator, so the answer matches the dashboard.")
+
+
+def _mark_home_made(out: dict, column: str, args: dict, figures: dict) -> None:
+    """Say plainly that the assistant built this rate, and that a value over 100 at
+    scale 100 is not a percentage."""
+    scale = float(args.get("scale") or 100)
+    formula = (f"{_readable(column, figures)} ÷ {_readable(str(args['denominator']), figures)}"
+               f" × {scale:,.0f}")
+    out["based_on"] = f"{formula} (built by the assistant, not a dashboard figure)"
+    values = [((out.get("overall") or {}).get(column) or {}).get("value")]
+    values += [((g.get("kpis") or {}).get(column) or {}).get("value") for g in out.get("groups") or []]
+    if scale == 100 and any(v is not None and v > 100 for v in values):
+        out["warning"] = ("Values are above 100, so this is not a percentage of anything: the two "
+                          "columns don't fit together as a share. Do not present it as %; pick a "
+                          "ready-made figure from list_columns or other columns.")
+
+
+def _not_ranked(value, figure) -> str | None:
+    """Why a value is left out of a ranking, as the dashboard does (`dashboard/trust.py`)."""
+    if figure is None or value is None:
+        return None
+    if getattr(figure, "unit", None) == "%" and value > 100:
+        return "over 100%"
+    if figure.kind == "count" and value < 0:
+        return "negative count"
+    return None
+
+
+def _ranked(rows: list[dict], args: dict, figure) -> dict:
+    """Every place sorted by the code, ranked, then cut to `limit`: the model only reads
+    the list out. Ranking itself (or reading the first rows of an unsorted list) gave a
+    wrong top 10 (2026-12-08). Places with no value or a value the dashboard doesn't
+    rank come last, without a rank."""
+    order = str(args.get("order") or "highest").lower()
+    if order not in ORDERS:
+        raise ToolError("order must be highest or lowest.")
+    try:
+        limit = max(1, min(int(args.get("limit") or GROUP_LIMIT), GROUP_LIMIT))
+    except (TypeError, ValueError):
+        raise ToolError("limit must be a whole number from 1 to 50.")
+    usable = [r for r in rows if r.get("value") is not None and not _not_ranked(r["value"], figure)]
+    picked = {id(r) for r in usable}
+    rest = [r for r in rows if id(r) not in picked]
+    usable.sort(key=lambda r: (-r["value"] if ORDERS[order] else r["value"], str(r.get("name"))))
+    for rank, row in enumerate(usable, 1):
+        row["rank"] = rank
+    for row in rest:
+        reason = _not_ranked(row.get("value"), figure)
+        row["rank"] = None
+        row["not_ranked"] = reason or "no value"
+    ordered = usable + rest
+    out = {"groups": ordered[:limit], "groups_total": len(rows)}
+    if rows:
+        out["order"] = f"{order} first"
+        out["shown"] = (f"The {min(limit, len(usable))} {order} of {len(usable)} ranked places"
+                        + (f" ({len(rest)} without a usable value, listed last)" if rest else "")
+                        + ". Read the rows in this order; do not re-sort them.")
     return out
 
 
@@ -241,21 +431,26 @@ def _group_row(g: dict, column: str) -> dict:
     return row
 
 
-def _aggregate(db: Session, scope: AgentScope, args: dict, derived: dict | None) -> dict:
+def _aggregate(db: Session, scope: AgentScope, args: dict, recipe: dict | None) -> dict:
+    """`recipe`: a ready-made figure's own formula (explorer KPI spec), used as it is."""
     column = str(args.get("column") or "")
     agg = args.get("agg") or "sum"
     group = args.get("group_by") or "none"
     denominator = str(args.get("denominator") or "") or None
     scale = float(args.get("scale") or (100 if denominator else 1))
-    if derived is not None:  # a rate built from two figures: its own numerator and base
-        denominator, scale = derived["denominator"], float(derived["scale"])
+    if recipe is not None:
+        if recipe.get("aggregation") == "ratio_of_sums":
+            denominator, scale = recipe["denominator"], float(recipe.get("scale") or 1)
+        else:
+            agg, denominator = recipe.get("aggregation") or "sum", None
     if agg not in ("sum", "mean") or group not in ("none", "state", "district"):
         raise ToolError("agg must be sum or mean; group_by none, state or district.")
     try:
         df = survey.load_dashboard(db, scope.survey_id)
     except survey.SurveyMergeError as exc:
         raise ToolError(str(exc))
-    data_column = derived["numerator"] if derived is not None else column
+    data_column = recipe["numerator"] if recipe is not None else column
+    df = _with_prepared(df, (data_column, denominator))
     for name in (data_column, denominator):
         if name and name not in df.columns:
             raise ToolError(f"Column '{name}' is not in this survey's data; use find_indicator.")
@@ -280,6 +475,8 @@ def _aggregate(db: Session, scope: AgentScope, args: dict, derived: dict | None)
                 raise ToolError(f"Unknown period '{period}'. Known: {', '.join(s[0] for s in slices)}")
             year, _, name = period.partition(" ")
             time = {year_col: year, period_col: name}
+    if all(_census_column(c) for c in (data_column, denominator) if c):
+        period = CENSUS_PERIOD  # Census figures are from 2011, whatever HMIS year is chosen
     state_names = [c for c in ("state_name_census", "state_name_hmis", "web_state_name")
                    if c in df.columns]
     district_names = [c for c in ("district_name_census", "district_name_hmis", "web_district_name")
@@ -320,10 +517,11 @@ def _aggregate(db: Session, scope: AgentScope, args: dict, derived: dict | None)
         group_by=[group] if group != "none" else (["state"] if "state" in filters and not place else []),
         labels={"name": district_names} if group == "district" and district_names else {})
     try:
-        result = aggregate_for_survey(db, body)
+        result = aggregate_for_survey(db, body, frame=df)
     except explorer.ExplorerError as exc:
         raise ToolError(str(exc))
-    what = (f"{column} per {scale:g} {denominator}" if denominator else f"{agg} of {column}")
+    what = (column if recipe is not None  # a ready-made figure is named by itself
+            else f"{column} per {scale:g} {denominator}" if denominator else f"{agg} of {column}")
     where = place or (filters["state"][0] if "state" in filters else None)
     summary = what + (f" by {group}" if group != "none" else "") + (f" in {where}" if where else "") \
         + f", {period}"
@@ -333,22 +531,44 @@ def _aggregate(db: Session, scope: AgentScope, args: dict, derived: dict | None)
         note = f"the source's own state figures for {own.get('year')}"
         groups = own.get("groups")
         if groups is None:
-            return {"summary": summary, "period": period, "overall": {}, "groups": [],
+            return {"summary": summary, "place": where, "period": period, "overall": {}, "groups": [],
                     "groups_total": 0, "note": own.get("note") or "state level only"}
         if "state" in filters:
             hit = next((g for g in groups if g["state_name"].lower() == filters["state"][0].lower()), None)
-            return {"summary": summary, "period": own.get("year") or period,
+            return {"summary": summary, "place": where, "period": own.get("year") or period,
                     "overall": {column: {"value": hit["value"] if hit else None}},
                     "groups": [], "groups_total": 0, "note": note.replace("figures", "figure")}
         rows = [{"state": g["state_name"], "value": g["value"]} for g in groups]
-        return {"summary": summary, "period": own.get("year") or period,
+        return {"summary": summary, "place": where, "period": own.get("year") or period,
                 "overall": {column: {"value": (own.get("overall") or {}).get("value"),
                                      "note": (own.get("overall") or {}).get("note")}},
-                "groups": rows[:50] if group == "state" else [],
+                "groups": rows if group == "state" else [],
                 "groups_total": len(rows) if group == "state" else 0, "note": note}
     groups = result.get("groups") or [] if group != "none" else []
-    return {"summary": summary, "period": period, "overall": result.get("overall"),
-            "groups": groups[:50], "groups_total": len(groups)}
+    return {"summary": summary, "place": where, "period": period, "overall": result.get("overall"),
+            "groups": groups, "groups_total": len(groups)}
+
+
+CENSUS_PERIOD = "Census 2011"
+
+
+def _census_column(column: str) -> bool:
+    return column.endswith("_census")
+
+
+def _with_prepared(df: pd.DataFrame, columns) -> pd.DataFrame:
+    """Add the columns the report adds itself (population aged 7+) when a formula needs
+    them, computed exactly as the report does."""
+    from app.constants import hmis_pct_formulas
+    from app.modules.dashboard_report.frame import LITERACY_BASES
+    hmis_pct_formulas.add_numerators(df, wanted={c for c in columns if c})
+    for name in columns:
+        if name in LITERACY_BASES and name not in df.columns:
+            total, young = LITERACY_BASES[name]
+            if total in df.columns and young in df.columns:
+                df[name] = (pd.to_numeric(df[total], errors="coerce")
+                            - pd.to_numeric(df[young], errors="coerce"))
+    return df
 
 
 KNOWN_HOSTS = [
@@ -481,7 +701,9 @@ def propose_add_source(db: Session, scope: AgentScope, args: dict) -> dict:
     except ValidationError as exc:
         raise ToolError(_error_text(exc))
     try:
-        preview = sample.sample_fetch(db, scope.survey_id, source)
+        preview = sample.sample_within(scope.survey_id, source, sample.seconds_left(scope))
+    except sample.SampleTooSlow as exc:
+        raise ToolError(str(exc))
     except Exception as exc:  # noqa: BLE001 — the reason goes back to the user
         db.rollback()
         raise ToolError(f"Trying a sample of this source failed: {exc}")
@@ -550,13 +772,20 @@ def _obj(properties: dict, required: list[str] | None = None) -> dict:
     return out
 
 
-TOOLS = (
+_ALL = (
     Tool("get_refresh_setup", "This survey's automatic refresh: sources, schedule, last run.",
          NO_ARGS, get_refresh_setup),
     Tool("list_runs", "Recent refresh runs with a one-line summary each.",
          _obj({"limit": {"type": "integer", "minimum": 1, "maximum": 20}}), list_runs),
     Tool("get_run", "One refresh run: steps, findings and what changed. run_id or 'latest'.",
          _obj({"run_id": {"type": "string"}}), get_run),
+    Tool("search_runs", "Only for questions about refresh runs (what a refresh found, flagged or "
+         "changed, or why it failed): search past runs by words (a place, an indicator, 'failed') "
+         "and/or dates (YYYY-MM-DD), also runs older than list_runs shows. Use it for "
+         "'why did the March refresh flag Bihar?'; then get_run for the details. Never to find "
+         "data or figures: that is describe_data.",
+         _obj({"text": {"type": "string"}, "from_date": {"type": "string"},
+               "to_date": {"type": "string"}}), search_runs),
     Tool("query_history", "Stored KPI values over time. group_level: india, state or district. "
          "Periods look like '2024-2025 UpToMarch'; HMIS periods are cumulative within a year.",
          _obj({"metric_key": {"type": "string"}, "group_level": {"type": "string"},
@@ -572,7 +801,9 @@ TOOLS = (
          "survey has them.", _obj({"text": {"type": "string"}}, ["text"]), find_indicator),
     Tool("aggregate", "Sum or average one data column of this survey, or a rate (column per "
          "denominator), overall or by state or district, for one period (default: the latest). "
-         "Website figures (web_...) are per year: period is a year like '2026-2027'.",
+         "Website figures (web_...) are per year: period is a year like '2026-2027'. With "
+         "group_by, places come back already sorted and ranked: for a top or bottom N pass "
+         "order (highest/lowest) and limit=N, and read the rows as given, never re-sorted.",
          _obj({"column": {"type": "string"}, "agg": {"type": "string", "enum": ["sum", "mean"]},
                "group_by": {"type": "string", "enum": ["none", "state", "district"]},
                "state": {"type": "string", "description": "Only this state, e.g. Meghalaya."},
@@ -581,7 +812,12 @@ TOOLS = (
                                "by (sums divided), e.g. live births for infant deaths."},
                "scale": {"type": "number", "description": "With denominator: 100 for %, 1000 "
                          "for per 1,000, 100000 for per 100,000."},
-               "period": {"type": "string"}}, ["column"]), aggregate),
+               "period": {"type": "string"},
+               "order": {"type": "string", "enum": ["highest", "lowest"],
+                         "description": "With group_by: highest first (default) or lowest first."},
+               "limit": {"type": "integer", "minimum": 1, "maximum": 50,
+                         "description": "With group_by: how many places to return (10 for a top 10)."}},
+         ["column"]), aggregate),
     Tool("find_source", "Find a data source to add (registered sources and known sites).",
          _obj({"text": {"type": "string"}}, ["text"]), find_source),
     Tool("propose_setup_refresh", "Propose an automatic refresh built from this survey's past "
@@ -607,3 +843,35 @@ TOOLS = (
     Tool("propose_run_now", "Propose refreshing the dashboard now.", NO_ARGS, propose_run_now,
          kind="propose"),
 )
+
+
+DATA_LOOKUP_NAMES = {"list_columns", "find_indicator", "aggregate"}
+DATA_LOOKUPS = tuple(t for t in _ALL if t.name in DATA_LOOKUP_NAMES)
+OTHER = tuple(t for t in _ALL if t.name not in DATA_LOOKUP_NAMES)
+
+
+def query_mode() -> bool:
+    from app.core.config import settings
+    return settings.agent_data_tools == "query"
+
+
+# words that only mean refreshes or runs ("fail", "error" also come in data questions: REC-03)
+_ABOUT_RUNS = re.compile(r"\b(?:runs?|ran|refresh\w*|updat\w*|fetch\w*|sync\w*|schedul\w*|jobs?|"
+                         r"workflows?)\b", re.IGNORECASE)
+
+
+def tools_now(message: str | None = None) -> tuple[Tool, ...]:
+    """Data questions by lookups (today) or by query (PLATFORM_AGENT_DATA_TOOLS=query). In query
+    mode the run-history search is offered only when the message is about refreshes or runs: it
+    was used to look for data (2026-12-09: "pentavalent", "tubectomy"), a wasted step each time."""
+    from app.modules.agent.capabilities.etl.query_tools import QUERY_TOOLS
+    if not query_mode():
+        return OTHER + DATA_LOOKUPS
+    other = OTHER if message is None or _ABOUT_RUNS.search(message) else \
+        tuple(t for t in OTHER if t.name != "search_runs")
+    return other + QUERY_TOOLS
+
+
+def all_tools() -> tuple[Tool, ...]:
+    from app.modules.agent.capabilities.etl.query_tools import QUERY_TOOLS
+    return _ALL + QUERY_TOOLS

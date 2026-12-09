@@ -41,6 +41,11 @@ def init_db() -> None:
     from app.modules.jobs.service import reap_orphaned_jobs
     from app.modules.sources.service import seed_sources
 
+    # A district list where two districts share an id would make every merge join
+    # them as one place: stop here instead.
+    from app.constants.district_crosswalk import check_unique_ids
+    check_unique_ids()
+
     db = SessionLocal()
     try:
         seed_sources(db)
@@ -52,5 +57,20 @@ def init_db() -> None:
         from app.modules.scraping import service as scraping_service
 
         scraping_service.startup_cleanup(db)
+        _reap_agent_actions(db)
     finally:
         db.close()
+
+
+def _reap_agent_actions(db) -> None:
+    """Nima: a change cut off by a restart is marked failed, never left "applying"."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.modules.agent.actions import reap_interrupted
+    try:
+        stuck = reap_interrupted(db)
+    except SQLAlchemyError:  # the agent tables' migration isn't applied yet
+        db.rollback()
+        return
+    if stuck:
+        print(f"[startup] marked {stuck} interrupted assistant change(s) as failed")

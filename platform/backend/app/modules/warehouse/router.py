@@ -16,6 +16,7 @@ from app.crud import warehouse_survey as survey
 from app.core.api_docs import errors, example
 from app.db.session import get_db
 from app.modules.census_warehouse import schema as census_schema
+from app.modules.cleaning import quality
 from app.modules.census_warehouse import service as census_service
 from app.modules.hmis_warehouse import schema as hmis_schema
 from app.modules.hmis_warehouse import service as hmis_service
@@ -76,6 +77,8 @@ def web_tables(survey_id: int = Query(..., description="The survey whose Website
                db: Session = Depends(get_db)) -> list[dict]:
     """A survey's saved Website tables: status, match summary, and whether Merge can use them.
     Used by Fetched Data → Website tables and by the Merge screen's tick boxes.
+
+    `quality`: the table's latest data quality score (as in the Clean reply), `null` until cleaned.
 
     Columns to show: Name, Page (`page_url`), Year (for `kind: "feed"`: "latest copy" +
     `latest_as_of`), State (for feeds: `levels`, e.g. `state + district`), Values, Status,
@@ -197,6 +200,16 @@ def warehouse_clean(
 
     With `survey_id`, only that survey's rows are rebuilt.
 
+    **Data quality score**: the reply carries `quality` (Census, HMIS) or
+    `tables[].quality` (Website, one per table), the score before and after this Clean:
+    `{before, after, change, rows_before, rows_after, checks: {filled, numbers, unique, places}}`.
+    Scores are 0-100; each check is `{label, before, after}` in % (`null` = doesn't apply, left
+    out of the score), `unique` adds `removed` (copies removed), `places` adds `unrecognised`
+    (places not in the district list after cleaning). Show e.g. "Data quality 62 → 91 (+29)" with
+    the four lines under it. It is also saved (when the Clean is for one survey; Website tables
+    always): read it later with `GET /warehouse/{connector}/quality`. A live feed with nothing
+    new to clean gets `quality: null` and keeps its last score.
+
     **Website tables** (`connector = web`): call `clean`, then `master`, per table
     (`table=<web_table_id>`) or for all of the survey's tables (omit `table`). Both return a
     summary (`{"rows": …, …}`); then reload `GET /warehouse/web/tables`, where the table should
@@ -207,6 +220,46 @@ def warehouse_clean(
         return _service(connector).build_clean(db, operations, survey_id=survey_id, **extra)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+_QUALITY_EXAMPLE = {
+    "connector": "census", "survey_id": 7,
+    "latest": {"connector": "census", "survey_id": 7, "web_table_id": None,
+               "cleaned_at": "2026-12-08T10:20:00+05:30", "before": 62, "after": 91, "change": 29,
+               "rows_before": 654, "rows_after": 640, "checks": {
+                   "filled": {"label": "Filled-in cells", "before": 78.0, "after": 96.0},
+                   "numbers": {"label": "Numbers readable", "before": 70.0, "after": 99.0},
+                   "unique": {"label": "Unique rows", "before": 97.9, "after": 100.0, "removed": 14},
+                   "places": {"label": "Places recognised", "before": 97.0, "after": 97.0,
+                              "unrecognised": 19}}},
+    "history": ["… the same, newest first"]}
+
+
+@router.get("/{connector}/quality", summary="Data quality score before and after Clean",
+            responses={200: example(_QUALITY_EXAMPLE), **errors(e404="No such Website table.")})
+def warehouse_quality(connector: Connector = ConnectorParam,
+                      survey_id: int = Query(..., description="The survey whose Clean scores to read."),
+                      table: str | None = TableParam,
+                      limit: int = Query(default=10, ge=1, le=100, description="How many past Cleans."),
+                      db: Session = Depends(get_db)) -> dict:
+    """The saved data quality scores of this survey's Cleans, newest first.
+
+    For Fetched Data's Cleaning column: show `latest` as "cleaned <date> · quality 62 → 91",
+    and its `checks` on click (fields as in the Clean reply). `latest` is `null` when the
+    source hasn't been cleaned since scores were added. Website tables: pass `table` for one
+    table (each entry has `web_table_id`); `GET /warehouse/web/tables` also gives each table's
+    latest score as `quality`.
+    """
+    web_table_id = None
+    if table is not None:
+        _table_kwargs(connector, table)
+        found = web_service.select_tables_or_none(db, survey_id, table)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No such Website table.")
+        web_table_id = found.id
+    rows = quality.history(db, connector.value, survey_id, web_table_id=web_table_id, limit=limit)
+    return {"connector": connector.value, "survey_id": survey_id,
+            "latest": rows[0] if rows else None, "history": rows}
 
 
 @router.post("/{connector}/master")

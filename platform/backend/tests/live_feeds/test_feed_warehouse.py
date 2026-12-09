@@ -68,3 +68,47 @@ def test_list_tables_reports_levels(db):
     row = next(r for r in service.list_tables(db, t.survey_id) if r["name"] == "ABHA")
     assert row["kind"] == "feed" and row["levels"] == ["state"] and row["mergeable"] is True
     assert row["latest_as_of"].startswith("2026-11-20")
+
+
+# ---- 2026-12-09: a source splits one 2011 district into parts (Jaipur + Jaipur (Gramin)) ----
+
+def test_parts_of_one_district_are_added_up_for_a_count(db):
+    # the master kept whichever part came last: Jaipur showed 131 cards instead of 1,408,810
+    t = feed_table(db, next(_surveys))
+    raw(db, t, 1, "Gaya", "Bihar", "district", 1408679, T1)
+    raw(db, t, 2, "Gaya (Gramin)", "Bihar", "district", 131, T1)
+    raw(db, t, 3, "Patna", "Bihar", "district", 50, T1)
+    db.commit()
+    service.build_clean(db, survey_id=t.survey_id)
+    service.build_master(db, survey_id=t.survey_id)
+    values = {m.district_name: m.value for m in db.query(WebMaster).filter_by(web_table_id=t.id, level="district")}
+    assert values["Gaya"] == 1408810 and values["Patna"] == 50
+
+
+def test_parts_of_one_district_keep_the_district_s_own_value_for_a_rate(db):
+    t = feed_table(db, next(_surveys))
+    t.indicator_meta = {"value": {"name": "ABHA accounts", "kind": "rate"}}
+    db.commit()
+    raw(db, t, 1, "Gaya (Gramin)", "Bihar", "district", 40.0, T1)
+    raw(db, t, 2, "Gaya", "Bihar", "district", 60.0, T1)
+    raw(db, t, 3, "Nalanda (Gramin)", "Bihar", "district", 10.0, T1)
+    raw(db, t, 4, "Nalanda (Shahar)", "Bihar", "district", 20.0, T1)
+    db.commit()
+    service.build_clean(db, survey_id=t.survey_id)
+    service.build_master(db, survey_id=t.survey_id)
+    values = {m.district_name: m.value for m in db.query(WebMaster).filter_by(web_table_id=t.id, level="district")}
+    assert values["Gaya"] == 60.0
+    assert "Nalanda" not in values   # two parts, neither the district itself: a rate is never guessed
+
+
+def test_a_later_snapshot_still_replaces_an_earlier_one(db):
+    t = feed_table(db, next(_surveys))
+    raw(db, t, 1, "Gaya", "Bihar", "district", 100, T1)
+    raw(db, t, 2, "Gaya (Gramin)", "Bihar", "district", 5, T1)
+    raw(db, t, 3, "Gaya", "Bihar", "district", 120, T2)
+    raw(db, t, 4, "Gaya (Gramin)", "Bihar", "district", 7, T2)
+    db.commit()
+    service.build_clean(db, survey_id=t.survey_id)
+    service.build_master(db, survey_id=t.survey_id)
+    values = {m.district_name: m.value for m in db.query(WebMaster).filter_by(web_table_id=t.id, level="district")}
+    assert values["Gaya"] == 127

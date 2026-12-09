@@ -20,7 +20,7 @@ INSTALL = "python -m playwright install --with-deps chromium"
 _LOCK = threading.Lock()
 CONTENT_WIDTH_PX = 672   # (210 - 2 x 16) mm at 96 px per inch
 _TYPES = {"html": "text/html; charset=utf-8", "js": "application/javascript", "css": "text/css",
-          "svg": "image/svg+xml", "woff2": "font/woff2", "png": "image/png", "jpg": "image/jpeg",
+          "svg": "image/svg+xml", "woff2": "font/woff2", "ttf": "font/ttf", "png": "image/png", "jpg": "image/jpeg",
           "txt": "text/plain"}
 
 

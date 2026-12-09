@@ -72,12 +72,28 @@ def _is_flagged_scalar(c: fd.Candidate, value: float | None, place: str | None =
     return False
 
 
+def _flagged_value_warning(c: fd.Candidate, val: float, scope: Scope) -> Insight:
+    """The place's own value is flagged (over 100% / negative count): say so, state nothing about it."""
+    t = fd._Text()
+    shown = t.value(val, c.figure.unit, scope.name)
+    if c.figure.unit == "%" and val > trust.OVER:
+        why = f"above {t.num('100%', 100.0, 'limit')}"
+    elif val < 0:
+        why = "below zero"
+    else:
+        why = "flagged in the source data"
+    sentence = f"{shown} in {scope.name} is {why}: kept as reported, not compared or ranked."
+    return Insight("data_warning", sentence, t.numbers, 1.0, [c.fid])
+
+
 def _level_insight(c: fd.Candidate, scope: Scope) -> Insight | None:
     val = rules.scope_value(c.values, scope, c.fid)
     if not stats.is_number(val):
         return None
     t = fd._Text()
     flagged = _is_flagged_scalar(c, val, scope.district if scope.district else None)
+    if flagged:
+        return _flagged_value_warning(c, val, scope)
     sentence = f"{t.value(val, c.figure.unit, scope.name)} in {scope.name}"
 
     if scope.district:
@@ -270,7 +286,8 @@ def indicator_block(c: fd.Candidate, scope: Scope, trend: list[tuple[str, str, f
         if item is not None:
             others.append(item)
     others.extend(_detector_insights(c, scope))
-    proj_res = _projection_data(c, trend, latest=latest)
+    flagged_own = level is not None and level.type == "data_warning"
+    proj_res = None if flagged_own else _projection_data(c, trend, latest=latest)
     proj_dict = None
     if proj_res is not None:
         proj_insight, proj_dict = proj_res
@@ -638,13 +655,13 @@ def _focus_places_and_district(cands: list[fd.Candidate], scope: Scope,
             "score": round(score, 4),
             "behind": behind,
             "of": of,
-            "worse": worse,
+            "worse": worse if with_prev else None,
             "sentence": sentence + ".",
             "numbers": t.numbers,
             "filter": rules.filter_for_place(directed[0].values, scope.state, p),
         })
 
-    items.sort(key=lambda it: (-round(it["score"], 9), -it["behind"], -it["worse"], it["place"]))
+    items.sort(key=lambda it: (-round(it["score"], 9), -it["behind"], -(it["worse"] or 0), it["place"]))
     return items[:FOCUS_PLACES], None
 
 
@@ -727,6 +744,16 @@ def focus(cands: list[fd.Candidate], scope: Scope, previous_label: str | None) -
 PROJECTIONS_MAX = 4
 
 
+def _without_duplicates(cands: list[fd.Candidate]) -> list[fd.Candidate]:
+    """Drop a figure built on the same column or concept as an earlier one (a card and its HMIS
+    column are one indicator): it would repeat the block and pair with itself in `overall`."""
+    kept: list[fd.Candidate] = []
+    for c in cands:
+        if not any(fd.near_duplicate(k, c, None) for k in kept):
+            kept.append(c)
+    return kept
+
+
 def build(cands: list[fd.Candidate], scope: Scope,
           trends: dict[str, list[tuple[str, str, float | None]]], *,
           latest: bool, previous_label: str | None, dismissed: set[str],
@@ -734,6 +761,7 @@ def build(cands: list[fd.Candidate], scope: Scope,
     """Build the opt-in `insights` section of `dashboard.service.view()`."""
     readable_cands = [c for c in cands if readable(c.label)]
     unnamed = len(cands) - len(readable_cands)
+    readable_cands = _without_duplicates(readable_cands)
 
     blocks: list[dict] = []
     projs: list[dict] = []

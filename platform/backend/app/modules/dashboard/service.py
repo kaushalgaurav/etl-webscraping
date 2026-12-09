@@ -27,6 +27,7 @@ from app.modules.dashboard.scope import FilterError, Filters, Scope, resolve
 from app.modules.dashboard_report import figures as figs
 from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report import geo
+from app.modules.dashboard_report import languages as report_languages
 from app.modules.dashboard_report.summary import IST, Context, ScopeValues, scope_values
 
 SECTIONS = ("findings", "cards", "act", "explore", "notes")
@@ -79,8 +80,10 @@ def filters(db: Session, survey_id: int, flt: Filters) -> dict:
     ctx = get_context(db, survey_id)
     ms = meaning.load(db, survey_id, ctx.figures)
     shown = _visible(ctx, load_config(db, survey_id, ctx.figures))
-    return filter_options.options(ctx, flt, themes=meaning.themes(ms), figures=shown,
-                                  labels={f.id: ms[f.id].label for f in shown})
+    out = filter_options.options(ctx, flt, themes=meaning.themes(ms), figures=shown,
+                                 labels={f.id: ms[f.id].label for f in shown})
+    out["languages"] = report_languages.public()
+    return out
 
 
 def _visible(ctx: Context, config: dict) -> list[figs.Figure]:

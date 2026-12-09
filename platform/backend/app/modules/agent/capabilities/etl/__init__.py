@@ -6,7 +6,8 @@ CAPABILITY = Capability(
     name="etl",
     description=("Questions about this survey's dashboard data, its refreshes and history; "
                  "adding or removing data sources; refresh schedule."),
-    tools=tools.TOOLS,
+    tools=tools.all_tools(),
+    tools_now=tools.tools_now,
     action_handlers=actions.HANDLERS,
     context=prompt.context,
     available=lambda scope: scope.survey_id is not None,

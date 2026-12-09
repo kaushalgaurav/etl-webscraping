@@ -47,6 +47,8 @@ class Meaning:
 
 def stable_key(figure: Figure, web_tables: dict[str, str]) -> str:
     """`web_tables`: merged column -> "<table external id>:<field>"."""
+    if figure.added:
+        return figure.id   # kpi_<external id>: stable on its own
     if figure.derived and figure.columns and figure.columns[0] in web_tables:
         external = web_tables[figure.columns[0]].split(":", 1)[0]
         return f"rate:{figure.concept}:{external}"

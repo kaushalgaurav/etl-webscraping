@@ -36,3 +36,16 @@ def test_assets_vendored_and_no_remote_fonts():
     for p in (designs.TEMPLATES_DIR / "designs").rglob("*"):
         if p.is_file():
             assert "fonts.googleapis" not in p.read_text(errors="ignore")
+
+
+def test_preview_pictures_built():
+    """scripts/build_design_previews.py: a cover and an inside page per design, portrait PNGs."""
+    from PIL import Image
+
+    for key in designs.DESIGNS:
+        for which in designs.PREVIEWS:
+            path = designs.preview_path(key, which)
+            assert path is not None, f"{key}/{which}: run scripts/build_design_previews.py"
+            with Image.open(path) as image:
+                assert image.format == "PNG" and 560 <= image.width <= 640 and image.height > image.width
+    assert designs.preview_path("blocks", "back") is None and designs.preview_path("nope", "cover") is None

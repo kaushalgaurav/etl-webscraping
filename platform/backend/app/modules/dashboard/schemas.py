@@ -30,6 +30,12 @@ class FilterValues(BaseModel):
     indicator: str | None = None
 
 
+class LanguageOption(BaseModel):
+    code: str           # send back as `language` in POST /dashboard-report/reports
+    name: str           # in its own script ("हिन्दी")
+    english_name: str
+
+
 class FilterOptions(BaseModel):
     periods: list[PeriodOption]
     states: list[NamedCount]
@@ -37,6 +43,7 @@ class FilterOptions(BaseModel):
     levels: list[str]
     themes: list[NamedCount]
     indicators: list[IndicatorOption]
+    languages: list[LanguageOption]   # report languages: English, plus Hindi when translation is set up
     defaults: FilterValues
 
 

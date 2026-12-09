@@ -2,7 +2,7 @@
 
 Six states, 2-3 districts each, except Bihar with six (state-level district maps
 need five or more areas). Ids and names are real, from district_crosswalk.tsv;
-ids that two states share (e.g. 322, 111) are avoided on purpose.
+every id is unique (check_unique_ids enforces it since 2026-12-08).
 """
 import pandas as pd
 

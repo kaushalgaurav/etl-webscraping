@@ -1,7 +1,8 @@
 """A small cache of loaded surveys, so filter changes don't re-read the database.
 
 Keyed by the survey's latest merge (the newest dashboard_master / dashboard_state
-record card), so a new merge is picked up on the next request. A Website table
+record card) and the KPIs an admin added, so a new merge or an added / removed KPI is
+picked up on the next request. A Website table
 renamed since keeps its merged column until the next merge, so a rename alone
 doesn't reload. Dataset ids are random, so "latest" is by time, never max(id).
 """
@@ -13,6 +14,7 @@ from collections import OrderedDict
 from sqlalchemy.orm import Session
 
 from app.models import Dataset
+from app.modules.dashboard_report import added_kpis
 from app.modules.dashboard_report import service as report_service
 from app.modules.dashboard_report.summary import Context
 from app.modules.merging.schema import LAYERS
@@ -31,7 +33,8 @@ def latest_merge(db: Session, survey_id: int) -> str | None:
 
 
 def cache_key(db: Session, survey_id: int) -> tuple:
-    return (survey_id, latest_merge(db, survey_id))
+    """Survey + newest merge + the KPIs an admin added (adding or removing one reloads)."""
+    return (survey_id, latest_merge(db, survey_id), added_kpis.version(db, survey_id))
 
 
 def get_context(db: Session, survey_id: int) -> Context:

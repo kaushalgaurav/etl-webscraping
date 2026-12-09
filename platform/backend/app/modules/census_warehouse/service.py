@@ -18,6 +18,7 @@ from app.crud.dataset import widen_numeric_dtypes, _sql_type, safe_column_names,
 from app.helpers.dataframe import snake_case
 from app.models import Dataset
 from app.modules.census_warehouse import schema as S
+from app.modules.cleaning import quality
 from app.modules.cleaning import service as cleaning
 
 
@@ -153,6 +154,11 @@ def _resolve_geography(df: pd.DataFrame) -> pd.DataFrame:
     return df.merge(pd.DataFrame(resolved), on=on, how="left")
 
 
+def _places(df: pd.DataFrame) -> dict:
+    """Census rows' places for the Clean score: state, and district where there is one."""
+    return quality.district_places(df, "state_name", "district_name")
+
+
 def build_clean(db: Session, operations: list[str] | None = None,
                 survey_id: int | None = None) -> dict:
     """census_raw -> census_clean, via the standard cleaning operations.
@@ -182,13 +188,17 @@ def build_clean(db: Session, operations: list[str] | None = None,
 
     parts: list[pd.DataFrame] = []
     report: list[str] = []
+    before, after = quality.Counts(), quality.Counts()
     for (dataset_id, level), group in df.groupby([S.DATASET_COL, S.LEVEL_COL], dropna=False):
         ingested = group[S.INGESTED_COL].iloc[0]
         survey_of = group[S.SURVEY_COL].iloc[0] if S.SURVEY_COL in group else None
+        raw = group.drop(columns=list(S.META_COLUMNS), errors="ignore")
+        before.add(quality.measure(raw, _places))
         cleaned, notes = cleaning.clean_dataframe(
-            group.drop(columns=list(S.META_COLUMNS), errors="ignore"),
-            operations or list(cleaning.WAREHOUSE_OPERATIONS),
+            raw, operations or list(cleaning.WAREHOUSE_OPERATIONS),
         )
+        # Measured before the crosswalk ids are added: they aren't in the raw rows.
+        after.add(quality.measure(cleaned, _places))
         cleaned = _resolve_geography(cleaned)
         cleaned[S.DATASET_COL] = dataset_id
         cleaned[S.LEVEL_COL] = level
@@ -204,9 +214,11 @@ def build_clean(db: Session, operations: list[str] | None = None,
         survey.clear(conn, S.CLEAN, survey_id)
         _append(conn, S.CLEAN, _ordered(out))
     db.commit()
+    score = quality.score(before, after)
+    quality.record(db, "census", survey_id, score)
     return {"table": S.CLEAN, "survey_id": survey_id, "rows": int(out.shape[0]),
             "columns": int(out.shape[1]), "rows_in": int(df.shape[0]),
-            "operations": report}
+            "operations": report, "quality": score}
 
 
 def build_master(db: Session, survey_id: int | None = None) -> dict:

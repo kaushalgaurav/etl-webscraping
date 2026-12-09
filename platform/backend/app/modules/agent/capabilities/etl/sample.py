@@ -4,6 +4,10 @@ Census: one state. HMIS: the first folder, one file. CSV / API / web page
 table: the connector's own read, public addresses only. Website: no live scan
 (see `_web`).
 """
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+
 import pandas as pd
 from sqlalchemy.orm import Session
 
@@ -41,6 +45,42 @@ def check_public_url(url: str) -> None:
         raise ValueError(PUBLIC_ONLY) from exc
 DEFAULT_CENSUS_STATE = 10  # Bihar
 
+# A sample is tried while the user waits for the reply, so it gets what is left
+# of the reply's time minus what the model needs to answer, at most SAMPLE_SECONDS.
+SAMPLE_SECONDS = 25
+ANSWER_RESERVE_SECONDS = 12
+MIN_SAMPLE_SECONDS = 5
+# A sample that runs out of time can't be stopped (a fetch has no cancel); it
+# finishes in the background, at most two at a time, and its result is dropped.
+_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="agent-sample")
+
+
+class SampleTooSlow(Exception):
+    """The sample didn't finish in the reply's time; nothing was proposed."""
+
+
+def seconds_left(scope) -> float:
+    """Time this reply can give a sample (`deadline` is put in the scope by the chat turn)."""
+    deadline = (scope.extras or {}).get("deadline")
+    if deadline is None:
+        return SAMPLE_SECONDS
+    return min(SAMPLE_SECONDS, deadline - time.monotonic() - ANSWER_RESERVE_SECONDS)
+
+
+def sample_within(survey_id: int, source, seconds: float) -> dict:
+    """`sample_fetch` with a time limit. The sample reads no database, so it runs
+    without the request's session (a session must not be shared between threads)."""
+    if seconds < MIN_SAMPLE_SECONDS:
+        raise SampleTooSlow("There is not enough time left in this reply to try a sample of "
+                            "the source. Ask to add it again, on its own.")
+    future = _pool.submit(sample_fetch, None, survey_id, source)
+    try:
+        return future.result(timeout=seconds)
+    except FutureTimeout:
+        raise SampleTooSlow(f"Trying a sample of this source took longer than {seconds:.0f} "
+                            "seconds, so nothing was proposed. The site may be slow right "
+                            "now; try again later.") from None
+
 
 def _result(df: pd.DataFrame | None, warnings: list[str] | None = None) -> dict:
     df = df if df is not None else pd.DataFrame()
@@ -48,7 +88,7 @@ def _result(df: pd.DataFrame | None, warnings: list[str] | None = None) -> dict:
             "preview": json_safe_records(df.head(PREVIEW_ROWS)), "warnings": warnings or []}
 
 
-def _web(db: Session, source: WebSource) -> dict:
+def _web(db: Session | None, source: WebSource) -> dict:
     """No live scan here: a scan can take minutes (and a browser), far too long
     for a chat request. The tables were chosen from a Website-tab scan already;
     the first refresh reads the page and reports any table it can't find."""
@@ -83,7 +123,7 @@ def _first_hmis_folder(path: str, report_type: str | None, max_depth: int = 8) -
     return []
 
 
-def sample_fetch(db: Session, survey_id: int, source: FetchSource | WebSource) -> dict:
+def sample_fetch(db: Session | None, survey_id: int, source: FetchSource | WebSource) -> dict:
     if isinstance(source, WebSource):
         return _web(db, source)
     request = source.request

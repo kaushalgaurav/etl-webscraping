@@ -21,7 +21,7 @@ def _filled(db, survey_id, n):
 
 def test_history_order_and_window(db):
     convo = _filled(db, 1701, 20)
-    msgs = conversations.history(db, convo, last_n=12)
+    msgs = conversations.history(db, convo, turns=6)  # the last 6 questions and their answers
     assert [m["content"] for m in msgs] == [f"m{i}" for i in range(8, 20)]
     assert msgs[0]["role"] == "user"
 
@@ -34,18 +34,53 @@ def test_history_starts_with_summary_when_present(db):
     assert msgs[0] == {"role": "system", "content": "Earlier in this conversation: They asked about HMIS."}
 
 
-def test_history_never_starts_with_tool_message(db):
+def _turn(db, convo, question, lookups, answer):
+    conversations.append(db, convo, "user", question)
+    for n in range(lookups):
+        cid = f"{question}-{n}"
+        conversations.append(db, convo, "assistant", "", tool_calls=[
+            {"id": cid, "type": "function", "function": {"name": "aggregate", "arguments": "{}"}}])
+        conversations.append(db, convo, "tool", f'{{"value": {n + 100}}}', tool_name="aggregate",
+                             tool_call_id=cid)
+    conversations.append(db, convo, "assistant", answer)
+
+
+def test_history_keeps_lookups_of_the_latest_question_only(db):
     convo = conversations.get_or_create(db, _scope(1703))
+    _turn(db, convo, "q1", 1, "a1")
+    _turn(db, convo, "q2", 1, "a2")
+    msgs = conversations.history(db, convo)
+    assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant", "tool", "assistant"]
+    assert [m["content"] for m in msgs if m["role"] == "user"] == ["q1", "q2"]
+    assert msgs[3]["tool_calls"][0]["id"] == "q2-0"
+    assert msgs[4] == {"role": "tool", "tool_call_id": "q2-0", "content": '{"value": 100}'}
+
+
+def test_many_lookups_do_not_push_out_the_previous_question(db):
+    """A question that needed 8 lookups used to fill the whole window (12 messages)."""
+    convo = conversations.get_or_create(db, _scope(1709))
+    _turn(db, convo, "Deliveries in Bihar?", 1, "Bihar: 18,45,230.")
+    _turn(db, convo, "Compare its districts", 8, "Patna is highest.")
+    msgs = conversations.history(db, convo)
+    assert msgs[0] == {"role": "user", "content": "Deliveries in Bihar?"}
+    assert sum(1 for m in msgs if m["role"] == "tool") == 8
+
+
+def test_recent_tool_results_cover_every_question_in_the_window(db):
+    convo = conversations.get_or_create(db, _scope(1710))
+    _turn(db, convo, "q1", 1, "a1")
+    _turn(db, convo, "q2", 2, "a2")
+    assert conversations.recent_tool_results(db, convo) == [
+        '{"value": 100}', '{"value": 100}', '{"value": 101}']
+    assert conversations.recent_tool_results(db, convo, turns=1) == ['{"value": 100}', '{"value": 101}']
+
+
+def test_history_never_starts_with_tool_message(db):
+    convo = conversations.get_or_create(db, _scope(1711))
+    conversations.append(db, convo, "tool", '{"runs": []}', tool_name="list_runs", tool_call_id="c0")
     conversations.append(db, convo, "user", "q")
-    conversations.append(db, convo, "assistant", "", tool_calls=[
-        {"id": "c1", "type": "function", "function": {"name": "list_runs", "arguments": "{}"}}])
-    conversations.append(db, convo, "tool", '{"runs": []}', tool_name="list_runs", tool_call_id="c1")
     conversations.append(db, convo, "assistant", "No runs yet.")
-    msgs = conversations.history(db, convo, last_n=2)
-    assert [m["role"] for m in msgs] == ["assistant"]
-    full = conversations.history(db, convo, last_n=12)
-    assert full[1]["tool_calls"][0]["id"] == "c1"
-    assert full[2] == {"role": "tool", "tool_call_id": "c1", "content": '{"runs": []}'}
+    assert [m["role"] for m in conversations.history(db, convo)] == ["user", "assistant"]
 
 
 def test_unknown_or_foreign_conversation_id_starts_a_fresh_one(db):
@@ -107,3 +142,34 @@ def test_summarise_skips_when_model_down_or_short(db):
     conversations.maybe_summarise(db, long, FakeLlm([LlmUnavailable("down")]))
     db.refresh(long)
     assert long.summary is None and long.summarised_count == 0
+
+
+def test_summarise_twice_at_once_folds_once(db):
+    """The summary runs after the reply; two quick messages can start it twice."""
+    from app.db.session import SessionLocal
+    convo = _filled(db, 1712, 30)
+    other = SessionLocal()  # the second run, in its own session, read the chat first
+    try:
+        stale = other.get(type(convo), convo.id)
+        assert stale.summarised_count == 0
+        conversations.maybe_summarise(db, convo, FakeLlm([LlmReply(content="First.")]))
+        conversations.maybe_summarise(other, stale, FakeLlm([LlmReply(content="Second.")]))
+    finally:
+        other.close()
+    db.refresh(convo)
+    assert (convo.summary, convo.summarised_count) == ("First.", 18)
+
+
+def test_summarise_later_uses_its_own_session_and_never_raises(db):
+    from app.llm import client as llm_client
+    convo = _filled(db, 1713, 30)
+    llm_client.set_client(FakeLlm([LlmReply(content="Folded.")]))
+    try:
+        conversations.summarise_later(convo.id)
+        llm_client.set_client(FakeLlm([RuntimeError("boom")]))
+        conversations.summarise_later(convo.id)  # nothing left to fold: no call, no error
+        conversations.summarise_later("missing")
+    finally:
+        llm_client.set_client(None)
+    db.refresh(convo)
+    assert convo.summary == "Folded."

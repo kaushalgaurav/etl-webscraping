@@ -110,6 +110,8 @@ def _run(job_id: str, payload: dict | None = None) -> None:
                 _run_state_reports_job(db, job, payload or {})
             elif job.job_type == "dashboard_prepare":
                 _run_dashboard_prepare_job(db, job, payload or {})
+            elif job.job_type in KPI_JOBS:
+                _run_kpi_job(db, job, payload or {})
             else:
                 raise ValueError(f"Unknown job type '{job.job_type}'")
         except Exception as exc:
@@ -364,6 +366,27 @@ def _run_dashboard_prepare_job(db: Session, job: Job, payload: dict) -> None:
     summary = run(db, int(survey_id), job_id=job.id)
     _update(db, job, status="succeeded", result={"request": payload, **summary},
             progress=f"Done: {summary['pending']} figure(s) still neutral", finished_at=_now())
+
+
+KPI_JOBS = ("kpi_prompt", "kpi_generate", "kpi_suggest")
+
+
+def _run_kpi_job(db: Session, job: Job, payload: dict) -> None:
+    """The KPIs page's model calls (kpi/jobs.py): Ask, Auto-generate, Suggest indicators."""
+    from app.modules.kpi import jobs as kpi_jobs
+
+    def progress(message: str) -> None:
+        with _lock:
+            _update(db, job, progress=message)
+
+    if job.job_type == "kpi_prompt":
+        result = kpi_jobs.run_prompt(db, payload)
+    elif job.job_type == "kpi_generate":
+        result = kpi_jobs.run_generate(db, payload)
+    else:
+        result = kpi_jobs.run_suggest(db, payload, job_id=job.id, progress=progress)
+    _update(db, job, status="succeeded", result={"request": payload, **result},
+            progress="Done", finished_at=_now())
 
 
 def _run_merge_clean_job(db: Session, job: Job, payload: dict) -> None:

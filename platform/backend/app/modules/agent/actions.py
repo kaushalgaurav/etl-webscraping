@@ -1,7 +1,9 @@
 """Pending actions: changes the agent proposed, applied only when a person approves.
 
 Approval is claimed with a conditional UPDATE (pending → applying), so
-pressing Approve twice, or from two tabs, runs the handler once.
+pressing Approve twice, or from two tabs, runs the handler once. A restart while
+a change is being applied leaves it "applying"; startup marks those failed
+(`reap_interrupted`), so the card never stays stuck.
 """
 from sqlalchemy import update
 from sqlalchemy.orm import Session
@@ -88,6 +90,19 @@ def approve(db: Session, action_id: str, scope: AgentScope) -> AgentAction:
         return action
     _decide(db, action, scope, "approved", result=result)
     return action
+
+
+INTERRUPTED = ("The server restarted while this change was being applied, so it may be only "
+               "partly done. Check the Auto refresh screen, then ask Nima again if needed.")
+
+
+def reap_interrupted(db: Session) -> int:
+    """Mark changes cut off by a restart as failed; returns how many."""
+    count = (db.query(AgentAction).filter(AgentAction.status == "applying")
+             .update({"status": "failed", "error": INTERRUPTED, "decided_at": utcnow()},
+                     synchronize_session=False))
+    db.commit()
+    return count
 
 
 def reject(db: Session, action_id: str, scope: AgentScope) -> AgentAction:

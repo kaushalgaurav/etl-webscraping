@@ -37,6 +37,19 @@ DESIGNS: dict[str, Design] = {d.key: d for d in (
 DEFAULT = "blocks"
 
 
+# Pictures of each design for the picker (`preview-<which>.png` beside its art), made by
+# scripts/build_design_previews.py: the coloured cover and the first inside page.
+PREVIEWS = ("cover", "page")
+
+
+def preview_path(key: str, which: str) -> Path | None:
+    """A design's preview picture, or None for an unknown design/picture or a file not built yet."""
+    if key not in DESIGNS or which not in PREVIEWS:
+        return None
+    path = TEMPLATES_DIR / "designs" / key / f"preview-{which}.png"
+    return path if path.is_file() else None
+
+
 def public() -> list[dict]:
     return [{"key": d.key, "label": d.label, "colours": list(d.swatches)} for d in DESIGNS.values()]
 

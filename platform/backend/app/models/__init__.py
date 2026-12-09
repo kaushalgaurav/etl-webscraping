@@ -1,10 +1,12 @@
 from app.models.agent import (AgentAction, AgentConversation, AgentDocument, AgentMessage,
                               LlmCall)
-from app.models.dashboard import DashConfig, DashFigureMeta, DashPrepareRun, DashColumnKeys
+from app.models.clean_score import CleanScore
+from app.models.dashboard import DashConfig, DashFigureMeta, DashKpi, DashPrepareRun, DashColumnKeys
 from app.models.common import dataset_table_name, new_id, utcnow
 from app.models.dataset import Dataset, Profile
 from app.models.job import Job
 from app.models.kpi import KpiRequest
+from app.models.report_translation import ReportTranslation
 from app.models.scrape import ScrapeFinding, ScrapeScan
 from app.models.source import Source
 from app.models.web_warehouse import WebClean, WebMaster, WebRaw, WebTable
@@ -16,12 +18,15 @@ __all__ = [
     "AgentDocument",
     "AgentMessage",
     "LlmCall",
+    "CleanScore",
     "DashConfig",
     "DashFigureMeta",
     "DashPrepareRun",
     "DashColumnKeys",
+    "DashKpi",
     "Dataset",
     "Profile",
+    "ReportTranslation",
     "Job",
     "KpiRequest",
     "MetricSnapshot",

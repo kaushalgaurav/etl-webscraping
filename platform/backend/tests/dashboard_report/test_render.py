@@ -150,3 +150,13 @@ def test_looking_ahead_only_with_projections(db, ctx):
     v = service.view(db, 1, Filters(state="Bihar"), list(service.SECTIONS) + ["insights"])
     v["insights"]["projections"] = []
     assert "Looking ahead" not in render.html(v, design="blocks", survey_name="S", maps={})
+
+
+def test_worse_on_is_a_dash_without_an_earlier_period(db, ctx):
+    v = service.view(db, 1, Filters(), list(service.SECTIONS) + ["insights"])
+    assert v["insights"]["focus"]["places"]
+    for p in v["insights"]["focus"]["places"]:
+        p["worse"] = None
+    out = render.html(v, design="blocks", survey_name="S", maps={})
+    table = out.split("Where to focus", 1)[1].split("</table>", 1)[0]
+    assert "<td>—</td>" in table and "None" not in table

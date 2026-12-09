@@ -137,6 +137,8 @@ def run(db: Session, survey_id: int, job_id: str | None = None) -> dict:
     missing = gaps(meanings)
     ask = []
     for fid in missing:
+        if by_id[fid].added:
+            continue      # an added KPI brings its own name, direction and theme
         row = rows.get(meanings[fid].key)
         if row is not None and row.fingerprint == fingerprint(by_id[fid], tables.get(fid)):
             continue      # asked before about this same figure

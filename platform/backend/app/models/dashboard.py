@@ -5,13 +5,16 @@ dash_figure_meta   what a figure means for one survey (label, direction, theme,
                    person | assistant (dictionary values are never stored).
 dash_config        one dashboard config per survey (pins, hidden panels...).
 dash_prepare_runs  each `dashboard_prepare` job after a merge.
+dash_kpis          KPIs suggested for a survey, and the ones an admin added.
 dash_column_keys   per survey, the merged Website columns of its latest merge ->
                    "<table external id>:<field>", recorded right after the merge so a
                    table renamed before the next merge keeps its settings.
 
 `partner_id` as in the workflow tables: required, defaults to Nimbli's row.
 """
-from sqlalchemy import JSON, Integer, String, Text, UniqueConstraint
+from datetime import datetime
+
+from sqlalchemy import JSON, DateTime, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.partner import default_partner_id
@@ -73,3 +76,38 @@ class DashColumnKeys(WebTableBase, Base):
     survey_id: Mapped[int] = mapped_column(Integer, unique=True)
     merged_dataset_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
     keys: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class DashKpi(WebTableBase, Base):
+    """A KPI suggested for a survey (`suggested`), or one an admin added (`added`).
+
+    numerator ÷ denominator × scale, both parts figures the survey merged. The parts
+    are kept by stable key too (`web:<table external id>:<field>` for Website figures),
+    so a renamed Website table keeps its added KPIs. Spec:
+    docs/superpowers/specs/2026-12-09-kpi-suggestions-design.md
+    """
+    __tablename__ = "dash_kpis"
+
+    partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
+                                            default=default_partner_id)
+    survey_id: Mapped[int] = mapped_column(Integer, index=True)
+    status: Mapped[str] = mapped_column(String(16))           # suggested | added
+    job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    name: Mapped[str] = mapped_column(String(120))
+    definition: Mapped[str] = mapped_column(Text)
+    why: Mapped[str | None] = mapped_column(Text, nullable=True)
+    numerator: Mapped[str] = mapped_column(Text)
+    denominator: Mapped[str] = mapped_column(Text)
+    numerator_key: Mapped[str] = mapped_column(Text)
+    denominator_key: Mapped[str] = mapped_column(Text)
+    numerator_label: Mapped[str] = mapped_column(Text)
+    denominator_label: Mapped[str] = mapped_column(Text)
+    scale: Mapped[int] = mapped_column(Integer)
+    unit: Mapped[str] = mapped_column(String(40))
+    direction: Mapped[str] = mapped_column(String(16))
+    theme: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    value_text: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    scope_text: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    added_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    added_by: Mapped[str | None] = mapped_column(String(64), nullable=True)

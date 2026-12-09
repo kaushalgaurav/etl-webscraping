@@ -2,18 +2,21 @@
 
 GET  /dashboard-report/options        what a survey can report on (periods, places, figures)
 POST /dashboard-report/summary        cards, trend, per-place values, movers, insights (JSON)
-GET  /dashboard-report/designs        the four report designs (for the picker)
+GET  /dashboard-report/designs        the four report designs (for the picker), with preview pictures
+GET  /dashboard-report/designs/{key}/{cover|page}.png   a preview picture (servers without S3)
 POST /dashboard-report/reports        one PDF per place from the Dashboard's filters, background job (202)
 GET  /dashboard-report/reports        a survey's reports, newest first (the View list)
 GET  /dashboard-report/reports/{id}   job status and one entry per place
 GET  /dashboard-report/reports/{id}/files/{slug}.pdf   opens the PDF (S3: 302 to a presigned link)
 GET  /dashboard-report/reports/{id}/all.zip
+GET  /dashboard-report/translations         stored report translations (to check / correct)
+PATCH /dashboard-report/translations/{id}   a person's wording, used from the next report on
 """
 import io
 import zipfile
 from inspect import cleandoc
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
@@ -23,7 +26,7 @@ from app.db.session import get_db
 from app.models import Job
 from app.modules.dashboard import service as dashboard
 from app.modules.dashboard.scope import FilterError, Filters
-from app.modules.dashboard_report import designs, reports, service, storage
+from app.modules.dashboard_report import designs, languages, previews, reports, service, storage, translations
 from app.modules.dashboard_report.summary import SummaryError
 from app.modules.jobs import service as jobs
 from app.modules.kpi.explorer import ExplorerError
@@ -92,6 +95,14 @@ class ReportsRequest(BaseModel):
         "radial_tiles | triangles | mosaic | blocks; default = this survey's last report's design, else blocks."))
     survey_name: str | None = Field(default=None, max_length=120,
                                     description="Printed on the cover; default 'Survey <id>'.")
+    language: str = Field(default="en", max_length=8, description=(
+        "A `code` from `GET /dashboards/{id}/filters` → `languages`: `en` (default) or `hi`. "
+        "Hindi is translated by Google Translate or Sarvam (every number checked) and needs "
+        "GOOGLE_TRANSLATE_API_KEY or SARVAM_API_KEY on the server."))
+
+
+class TranslationPatch(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
 
 
 def _context(db: Session, survey_id: int):
@@ -146,21 +157,47 @@ def report_summary(body: SummaryRequest, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.get("/designs", summary="The four report designs")
-def report_designs() -> list[dict]:
-    """`colours` = four swatches to show in the picker."""
-    return designs.public()
+@router.get("/designs", summary="The four report designs, with preview pictures",
+            responses={200: example([{
+                "key": "blocks", "label": "Blocks", "colours": ["#26327D", "#A53334", "#69BDD7", "#F2C9D9"],
+                "previews": {"cover": "https://…s3…/nimbli-reports/designs/blocks/cover-1a2b3c4d.png?X-Amz-…",
+                             "page": "https://…s3…/nimbli-reports/designs/blocks/page-5e6f7a8b.png?X-Amz-…"},
+                "expires_at": "2026-12-09T06:10:00+00:00"}], "The picker's designs.")})
+def report_designs(request: Request) -> list[dict]:
+    """`colours` = four swatches. `previews.cover` / `previews.page` = pictures of the coloured
+    cover and the first inside page: signed S3 links valid until `expires_at` (fetch the list
+    again after that), or this server's own picture route when no bucket is set (`expires_at`
+    null). A preview that isn't available is null: show the swatches instead."""
+    pictures = previews.links(
+        lambda key, which: str(request.url_for("design_preview", key=key, which=which)))
+    return [{**d, **pictures[d["key"]]} for d in designs.public()]
+
+
+@router.get("/designs/{key}/{which}.png", name="design_preview", summary="One design preview picture",
+            response_class=FileResponse, responses={404: {"description": "No such design or picture."}})
+def design_preview(key: str, which: str) -> FileResponse:
+    """The picture itself, for servers without an S3 bucket (with one, `/designs` links to S3)."""
+    path = designs.preview_path(key, which)
+    if path is None:
+        raise HTTPException(status_code=404, detail="No such design preview.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.post("/reports", status_code=202, summary="Make one PDF per place (background job)",
-             responses={202: example({"job_id": "…", "status": "queued", "design": "blocks"}, "Job started."),
+             responses={202: example({"job_id": "…", "status": "queued", "design": "blocks", "language": "en"},
+                                     "Job started."),
                         **errors(e404="The survey has no merged data to report on.",
-                                 e422="No place, unknown design, or a filter the survey doesn't have.")})
+                                 e422="No place, unknown design or language, a language not set up on the "
+                                      "server, or a filter the survey doesn't have.")})
 def create_reports(body: ReportsRequest, db: Session = Depends(get_db)) -> dict:
     """Each place is printed from `POST /dashboards/{id}/view` with these filters, so the PDF
     matches the Dashboard. Poll `GET /dashboard-report/reports/{job_id}`."""
     if not body.places and not body.all_states:
         raise HTTPException(status_code=422, detail="Choose at least one place, or all states.")
+    try:
+        language = languages.check(body.language)
+    except languages.LanguageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if body.design is not None and body.design not in designs.DESIGNS:
         raise HTTPException(status_code=422, detail=(
             f"Unknown design {body.design!r}; choose radial_tiles, triangles, mosaic or blocks."))
@@ -176,8 +213,9 @@ def create_reports(body: ReportsRequest, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     payload = body.model_dump()
     payload["design"] = body.design or reports.last_design(db, body.survey_id)
+    payload["language"] = language.code
     job = jobs.enqueue(db, JOB_TYPE, payload=payload)
-    return {"job_id": job.id, "status": job.status, "design": payload["design"]}
+    return {"job_id": job.id, "status": job.status, "design": payload["design"], "language": language.code}
 
 
 @router.get("/reports", summary="A survey's reports, newest first")
@@ -253,3 +291,28 @@ def report_zip(job_id: str, db: Session = Depends(get_db)) -> Response:
                 archive.writestr(f"{f['slug']}.pdf", data)
     return Response(buffer.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="reports_{job_id[:8]}.zip"'})
+
+
+@router.get("/translations", summary="Stored report translations")
+def list_translations(language: str = Query("hi"), kind: str | None = Query(None, pattern="^(sentence|label|place)$"),
+                      q: str | None = Query(None, max_length=200), limit: int = Query(100, ge=1, le=500),
+                      db: Session = Depends(get_db)) -> dict:
+    """Every text a report was translated into (`origin`: `google`, `sarvam` or `person`), to check and
+    correct. `q` searches the English and the translation."""
+    return {"translations": translations.entries(db, language, kind, q, limit)}
+
+
+@router.patch("/translations/{translation_id}", summary="Correct one stored translation",
+              responses={**errors(e404="No such translation.",
+                                  e422="Empty, or a number of the English text is missing or changed.")})
+def correct_translation(translation_id: str, body: TranslationPatch, db: Session = Depends(get_db)) -> dict:
+    """The new wording is used from the next report on and never replaced by the service
+    (`origin` becomes `person`). Keep every number of the English text."""
+    if not body.text.strip():
+        raise HTTPException(status_code=422, detail="The translation is empty.")
+    try:
+        return translations.correct(db, translation_id, body.text)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

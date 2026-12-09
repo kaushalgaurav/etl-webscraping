@@ -71,3 +71,22 @@ def test_client_reused_and_short_timeouts(s3, monkeypatch):
     cfg = made[0]["config"]
     tries = cfg.retries.get("total_max_attempts", cfg.retries.get("max_attempts", 99) + 1)  # botocore renames it
     assert cfg.connect_timeout <= 10 and cfg.read_timeout <= 30 and tries <= 3
+
+
+def test_put_object_sets_type_and_cache(s3):
+    storage.put_object("nimbli-reports/designs/blocks/cover-abc.png", b"\x89PNG", "image/png",
+                       cache_control="public, max-age=31536000, immutable")
+    obj = s3.get_object(Bucket="test-bucket", Key="nimbli-reports/designs/blocks/cover-abc.png")
+    assert obj["ContentType"] == "image/png" and obj["Body"].read() == b"\x89PNG"
+    assert obj["CacheControl"] == "public, max-age=31536000, immutable"
+
+
+def test_has_object(s3):
+    assert storage.has_object("nimbli-reports/designs/x.png") is False
+    storage.put_object("nimbli-reports/designs/x.png", b"\x89PNG", "image/png")
+    assert storage.has_object("nimbli-reports/designs/x.png") is True
+
+
+def test_presign_plain_get(s3):
+    url = storage.presign("nimbli-reports/designs/blocks/cover-abc.png", 3600)
+    assert "nimbli-reports/designs/blocks/cover-abc.png" in url and "X-Amz-Expires=3600" in url

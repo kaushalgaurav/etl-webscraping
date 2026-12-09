@@ -23,6 +23,7 @@ from app.core.config import EXPORTS_DIR
 from app.helpers.dataframe import snake_case
 from app.models import WebClean, WebMaster, WebRaw, WebTable
 from app.models.web_base import bulk_insert, parse_key
+from app.modules.cleaning import quality
 from app.modules.cleaning import service as cleaning
 from app.modules.scraping.scoring import parse_number
 from app.modules.web_warehouse import schema as S
@@ -53,6 +54,14 @@ def select_tables(db: Session, survey_id: int | None, table: str | None) -> list
         raise ValueError("No Website tables found." if survey_id is None
                          else f"No Website tables found for survey {survey_id}.")
     return found
+
+
+def select_tables_or_none(db: Session, survey_id: int | None, table: str) -> WebTable | None:
+    """The one Website table `table` (of `survey_id` when given), or None."""
+    try:
+        return select_tables(db, survey_id, table)[0]
+    except ValueError:
+        return None
 
 
 # A Website table's own total rows. Not districts: matching them would fail
@@ -146,11 +155,27 @@ def _check_operations(operations: list[str]) -> None:
                          f"Available: {', '.join(cleaning.OPERATIONS)}")
 
 
-def _clean_feed_table(db: Session, table: WebTable) -> int:
+def _feed_frame(raws: list[WebRaw], value) -> pd.DataFrame:
+    """A feed's rows as a frame for the Clean score: the place (a state row's
+    place is its state), the figure, the moment and the value."""
+    return pd.DataFrame(
+        [{"state": r.place_text if r.level == "state" else r.state_text,
+          "district": None if r.level == "state" else r.place_text,
+          "indicator": r.column_name, "as_of": r.as_of, "value": value(r.value_text)}
+         for r in raws], columns=["state", "district", "indicator", "as_of", "value"])
+
+
+def _feed_places(df: pd.DataFrame) -> dict:
+    return quality.district_places(df, "state", "district")
+
+
+def _clean_feed_table(db: Session, table: WebTable) -> tuple[int, dict | None]:
     """A live feed's raw rows are already one value each, with their level, place,
     state and moment; cleaning matches the place at its level (states by name,
     districts within their state) and parses the value. The Clean pop-up's
-    operations don't apply (there is no table shape to tidy)."""
+    operations don't apply (there is no table shape to tidy).
+
+    Returns (rows written, Clean score of the new rows, None when nothing was new)."""
     # Snapshots only ever get added, so only rows newer than the last cleaned one
     # are read: each refresh costs one snapshot, not the whole history.
     done = (db.query(func.max(WebClean.raw_id))
@@ -183,23 +208,45 @@ def _clean_feed_table(db: Session, table: WebTable) -> int:
     if out:
         bulk_insert(db.connection(), WebClean, out)
     table.status = "cleaned"
-    if not out and table.match_summary:  # nothing new: keep the last summary
+    if not out and table.match_summary:  # nothing new: keep the last summary (and score)
         db.commit()
-        return 0
+        return 0, None
     table.match_summary = {
         "matched": sum(places.values()), "total": len(places),
         "unmatched": [name for name, ok in places.items() if not ok][:LIST_LIMIT],
         "year_unrecognised": [], "duplicate_places": [],
         **unmatched.carried(table)}
     db.commit()
-    return len(out)
+    if not raws:
+        return len(out), None
+    score = quality.score(quality.measure(_feed_frame(raws, lambda v: v), _feed_places),
+                          quality.measure(_feed_frame(raws, parse_number), _feed_places))
+    quality.record(db, "web", table.survey_id, score, web_table_id=table.id)
+    return len(out), score
 
 
-def _clean_table(db: Session, table: WebTable, operations: list[str]) -> int:
+def _as_number(value):
+    """The value as web_clean stores it when it is a number; other text unchanged."""
+    number = parse_number(value)
+    return value if number is None else number
+
+
+def _table_places(table: WebTable) -> quality.PlaceFinder:
+    """A Website table's places for the Clean score: its district column, in the
+    state column's state or the table's state; total rows aren't places."""
+    return lambda df: quality.district_places(
+        df, STATE if table.state_column else None, DISTRICT, default_state=table.state_name,
+        state_rows=False, skip=is_total_row)
+
+
+def _clean_table(db: Session, table: WebTable, operations: list[str]) -> tuple[int, dict | None]:
+    """Returns (rows written to web_clean, Clean score)."""
     if table.kind == "feed":
         return _clean_feed_table(db, table)
     frame, slots, raw_ids, repeated = _rebuild(db, table)
     indicators = _indicators(list(slots.values()))
+    find_places = _table_places(table)
+    before = quality.measure(frame.drop(columns=[ROW]), find_places)
     frame = _clean_frame(frame, operations)
 
     out: list[dict] = []
@@ -245,6 +292,13 @@ def _clean_table(db: Session, table: WebTable, operations: list[str]) -> int:
 
     duplicates = list(dict.fromkeys(
         [name for (_u, _y, name), n in seen_rows.items() if n > 1] + [p for p in repeated if p]))
+    # After = what web_clean holds: total rows gone, number values parsed (text stays text,
+    # so a column of names isn't scored as emptied).
+    stored = frame.drop(columns=[ROW])
+    if DISTRICT in stored.columns:
+        stored = stored[~stored[DISTRICT].map(lambda d: not _blank(d) and is_total_row(str(d).strip()))]
+    stored = stored.assign(**{c: stored[c].map(_as_number) for c in stored.columns if c in slots})
+    after = quality.measure(stored, find_places)
     db.query(WebClean).filter(WebClean.web_table_id == table.id).delete(synchronize_session=False)
     bulk_insert(db.connection(), WebClean, out)
     table.status = "cleaned"
@@ -257,7 +311,9 @@ def _clean_table(db: Session, table: WebTable, operations: list[str]) -> int:
         **unmatched.carried(table),
     }
     db.commit()
-    return len(out)
+    score = quality.score(before, after)
+    quality.record(db, "web", table.survey_id, score, web_table_id=table.id)
+    return len(out), score
 
 
 def build_clean(db: Session, operations: list[str] | None = None, survey_id: int | None = None,
@@ -267,9 +323,9 @@ def build_clean(db: Session, operations: list[str] | None = None, survey_id: int
     _check_operations(ops)
     results = []
     for web_table in select_tables(db, survey_id, table):
-        rows = _clean_table(db, web_table, ops)
+        rows, score = _clean_table(db, web_table, ops)
         results.append({"web_table_id": web_table.key, "name": web_table.name, "rows": rows,
-                        "match_summary": web_table.match_summary})
+                        "match_summary": web_table.match_summary, "quality": score})
     return {"table": S.CLEAN, "survey_id": survey_id, "rows": sum(r["rows"] for r in results),
             "tables": results}
 
@@ -287,22 +343,48 @@ def _feed_master_rows(db: Session, table: WebTable) -> list[dict]:
                      func.max(WebClean.as_of).label("as_of"))
               .where(*usable)
               .group_by(WebClean.level, uid, sid, WebClean.year, WebClean.indicator).subquery())
-    rows = (db.query(WebClean)
+    rows = (db.query(WebClean, WebRaw.place_text)
+            .outerjoin(WebRaw, WebRaw.id == WebClean.raw_id)
             .join(newest, and_(WebClean.level == newest.c.level, uid == newest.c.uid,
                                sid == newest.c.sid, WebClean.year == newest.c.year,
                                WebClean.indicator == newest.c.indicator,
                                WebClean.as_of == newest.c.as_of))
             .filter(*usable).order_by(WebClean.id).all())
-    latest: dict[tuple, dict] = {}
-    for c in rows:
+    parts: dict[tuple, list] = {}
+    for c, place in rows:
         place_key = f"s:{c.state_id}" if c.level == "state" else f"d:{c.unique_id}"
-        latest[(place_key, c.year, c.indicator)] = {
+        parts.setdefault((place_key, c.year, c.indicator), []).append((c, place))
+    kinds = {str(m.get("name")): m.get("kind") for m in (table.indicator_meta or {}).values()
+             if isinstance(m, dict)}
+    out = []
+    for (place_key, _year, indicator), found in parts.items():
+        c, value = found[-1][0], found[-1][0].value
+        if len(found) > 1 and c.level == "district":
+            value = _parts_value(found, kinds.get(indicator))
+            if value is None:
+                continue
+        out.append({
             "survey_id": table.survey_id, "web_table_id": table.id,
             "state_name": c.state_name, "state_id": c.state_id,
             "district_name": c.district_name, "district_id": c.district_id,
             "unique_id": c.unique_id, "year": c.year, "indicator": c.indicator,
-            "value": c.value, "place_key": place_key, "level": c.level, "as_of": c.as_of}
-    return list(latest.values())
+            "value": value, "place_key": place_key, "level": c.level, "as_of": c.as_of})
+    return out
+
+
+def _same_name(a: str | None, b: str | None) -> bool:
+    return " ".join((a or "").lower().split()) == " ".join((b or "").lower().split())
+
+
+def _parts_value(found: list, kind: str | None) -> float | None:
+    """One snapshot's places that all match one district: parts of it the source lists
+    separately since 2011 (2026-12-09: "Jaipur" 1,408,679 + "Jaipur (Gramin)" 131 cards; the
+    master kept whichever came last). A count is their sum; a rate can't be added, so it is
+    the place named as the district itself, else none (never guessed)."""
+    if kind == "count":
+        return float(sum(c.value for c, _ in found))
+    own = [c.value for c, place in found if _same_name(place, c.district_name)]
+    return own[0] if len(own) == 1 else None
 
 
 def _master_rows(db: Session, table: WebTable) -> list[dict]:
@@ -334,7 +416,7 @@ def build_master(db: Session, survey_id: int | None = None, table: str | None = 
     results, skipped = [], []
     for web_table in select_tables(db, survey_id, table):
         if web_table.kind == "feed" and web_table.status != "cleaned":
-            _clean_feed_table(db, web_table)
+            _clean_feed_table(db, web_table)  # its score is saved there
         db.query(WebMaster).filter(WebMaster.web_table_id == web_table.id).delete(
             synchronize_session=False)
         if web_table.status != "cleaned":
@@ -399,6 +481,7 @@ def list_tables(db: Session, survey_id: int) -> list[dict]:
     matched = _matched_counts(db, ids, with_year=False)
     with_year = _matched_counts(db, ids, with_year=True)
     levels = _feed_levels(db, ids)
+    scores = quality.latest_per_table(db, ids)
     latest = dict(db.query(WebRaw.web_table_id, func.max(WebRaw.as_of))
                   .filter(WebRaw.web_table_id.in_(ids)).group_by(WebRaw.web_table_id).all()) if ids else {}
     out = []
@@ -416,6 +499,7 @@ def list_tables(db: Session, survey_id: int) -> list[dict]:
             "match_summary": t.match_summary, "mergeable": reason is None, "reason": reason,
             "kind": t.kind, "levels": levels.get(t.id, []), "indicators": t.indicator_meta,
             "latest_as_of": latest[t.id].isoformat() if latest.get(t.id) else None,
+            "quality": scores.get(t.id),
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         })

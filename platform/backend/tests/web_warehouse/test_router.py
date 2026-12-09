@@ -37,3 +37,23 @@ def test_router_web_tables_and_years(db):
     years = client.get("/warehouse/web/years").json()
     assert years[0] == "2005-2006" and years[-1] == financial_years()[-1]
     assert client.post("/warehouse/web/clean?survey_id=99999999").status_code == 400
+
+
+def test_router_quality_after_clean(db):
+    s = new_survey()
+    t = saved_table(db, s, ["District", "Beds"], [["Patna", "1,000"], ["Gaya", "NA"]])
+    assert client.get(f"/warehouse/web/quality?survey_id={s}").json()["latest"] is None
+    cleaned = client.post(f"/warehouse/web/clean?survey_id={s}&table={t.key}").json()
+    q = cleaned["tables"][0]["quality"]
+    body = client.get(f"/warehouse/web/quality?survey_id={s}&table={t.key}").json()
+    assert body["latest"]["after"] == q["after"] and body["latest"]["web_table_id"] == t.key
+    assert body["latest"]["checks"]["numbers"]["after"] == 100.0 and len(body["history"]) == 1
+    listed = client.get(f"/warehouse/web/tables?survey_id={s}").json()[0]["quality"]
+    assert listed["after"] == q["after"]
+
+
+def test_router_quality_unknown_table_and_census_table_param():
+    assert client.get(f"/warehouse/web/quality?survey_id=1&table=nope").status_code == 404
+    assert client.get("/warehouse/census/quality?survey_id=1&table=abc").status_code == 400
+    assert client.get("/warehouse/census/quality?survey_id=424242").json() == {
+        "connector": "census", "survey_id": 424242, "latest": None, "history": []}

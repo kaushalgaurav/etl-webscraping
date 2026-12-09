@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.api_docs import APP_DESCRIPTION, OPENAPI_TAGS
 from app.db.init_db import init_db
+from app.modules.agent.rag.indexer import start_background_indexing
 from app.modules.jobs.service import shutdown as shutdown_jobs
 from app.modules.workflows import lifecycle as workflows
 from app.routes import api_router
@@ -19,6 +20,7 @@ from app.routes import api_router
 async def lifespan(app: FastAPI):
     init_db()
     workflows.start()
+    start_background_indexing()  # Nima's shared search lists, when missing or out of date
     yield
     workflows.stop()
     shutdown_jobs()
