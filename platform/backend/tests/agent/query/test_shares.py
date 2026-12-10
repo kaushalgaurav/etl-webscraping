@@ -70,3 +70,12 @@ def test_nothing_is_paired_without_a_vs_title():
     groups = {c: ("Health workforce", f) for c, (_, f) in GROUPS.items()}
     assert not any(f.label == TITLE for f in _view(groups).figures)
     assert not any(f.label == TITLE for f in _view(None).figures)
+
+
+def test_states_without_a_base_come_with_their_count():
+    assert "Manipur (5,298 Verified Healthcare Professionals)" in _share(_view()).caution
+
+
+def test_states_without_a_base_come_with_india_for_comparison():
+    india = (69968 + 49394) / (118663 + 170902) * 100
+    assert f"India: {india:.1f}%" in _share(_view()).caution

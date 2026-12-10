@@ -250,3 +250,24 @@ def test_the_district_sum_says_how_many_districts_the_source_lists(live_view):
     said = _cautions(f"SELECT (SELECT value FROM state_figures WHERE figure = '{cards}' AND state = 'Bihar') "
                      f"AS state_value, SUM({cards}) AS districts_sum FROM web WHERE state = 'Bihar'")
     assert "2 districts" in said and "3" in said and "Bihar" in said and "rounding" in said
+
+
+def test_the_listed_districts_note_gives_the_gap_and_its_reason(live_view):
+    # "only 25 of 26 districts" alone made Nima blame the whole gap on one small district
+    cards = _cards(live_view)
+    said = _cautions(f"SELECT (SELECT value FROM state_figures WHERE figure = '{cards}' AND state = 'Bihar') "
+                     f"AS state_value, SUM({cards}) AS districts_sum FROM web WHERE state = 'Bihar'")
+    districts = live_view.tables["web"]
+    listed = districts.loc[districts["state"] == "Bihar", cards].sum()
+    assert f"{999 - listed:,.0f}" in said and "created since 2011" in said
+
+
+def test_an_empty_result_from_a_condition_is_not_missing_data(view):
+    # Rajasthan: "no district far from the typical one" was read as "no district data"
+    home = _fig(view, "home_del_hmis").name
+    out = query_tools.run_query(None, SCOPE, {"sql": f"SELECT district, {home} FROM hmis WHERE {WHEN} "
+                                                     f"AND {home} > 1000000", "explain": "outliers"})
+    assert out["rows"] == [] and "met" in out["note"] and "not missing data" in out["note"]
+    out = query_tools.run_query(None, SCOPE, {"sql": f"SELECT district, {home} FROM hmis WHERE {WHEN} "
+                                                     "AND district = 'Nowhere'", "explain": "one place"})
+    assert "not missing data" not in out["note"]

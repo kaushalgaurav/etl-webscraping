@@ -548,9 +548,9 @@ def flagged_inside(view: SurveyView, sql: str, rows: list[dict]) -> list[str]:
             names = ", ".join(f"{d} ({v:,.1f})" for d, v in zip(bad["district"], bad[f.name]))
             without = (f" Without it, {row['state']} is {rest[num].sum() / rest[den].sum() * scale:,.1f}."
                        if rest[den].sum() else "")
-            out.append(f"{f.label}: {row['state']}'s value includes {names}, a district value the dashboard "
-                       f"flags (over 100% is not possible as a share of its base).{without} Say so beside "
-                       f"{row['state']}.")
+            out.append(f"{f.label}: {row['state']}'s value includes {names}, a district whose own value is "
+                       f"over 100%, which is not possible as a share of its base.{without} Say so beside "
+                       f"{row['state']}, in those words.")
     return out
 
 
@@ -575,12 +575,21 @@ def listed_districts(view: SurveyView, sql: str, rows: list[dict]) -> list[str]:
     for f in view.figures:
         if f.name.lower() not in summed or f.name not in web.columns:
             continue
+        own = view.tables.get("state_figures")
         for state in sorted(states)[:5]:
-            listed = web.loc[(web["state"] == state) & web[f.name].notna(), "district"].nunique()
+            rows_ = web[(web["state"] == state) & web[f.name].notna()]
+            listed, total = rows_["district"].nunique(), float(rows_[f.name].sum())
             census = places.loc[places["state"] == state, "district"].nunique() if places is not None else 0
+            value = None
+            if own is not None and not own.empty:
+                mine = own[(own["figure"] == f.name) & (own["state"] == state)]
+                if not mine.empty:
+                    value = float(mine.sort_values("year")["value"].iloc[-1])
+            gap = (f" The state's own value is {value - total:,.0f} more than its districts' sum: that is "
+                   "what the source doesn't put under a listed district, mostly districts created since "
+                   "2011 (they have no row of their own) or entries not linked to a district."
+                   if value is not None and value > total else "")
             out.append(f"{f.label}, {state}: the source lists {listed} districts with a value (Census 2011 "
-                       f"has {census}; districts made since 2011 have no row of their own). A gap between "
-                       "the districts' sum and the state's own value is what the source doesn't put under "
-                       "a listed district. Give that as the reason; don't add others the data doesn't show "
-                       "(timing, rounding, corrections).")
+                       f"has {census}).{gap} Give that as the reason; don't add others the data doesn't "
+                       "show (timing, rounding, corrections), and don't blame it on one missing district.")
     return out

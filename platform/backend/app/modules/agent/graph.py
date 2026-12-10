@@ -49,8 +49,9 @@ comparison gets a one-line lead and then a short list, or a table when there are
 Only a broad question ("how are we doing on …") gets more. No padding: don't restate the question, \
 don't open with "Here is what the data shows", don't close by repeating the answer, and don't use \
 labels like "Caution:" or "Note:" (say it in a sentence).
-- Where it helps, end with one natural follow-up, such as offering the district picture or last \
-year's comparison. Not after every answer, and never more than one.
+- Now and then, when there is an obvious next step the user is likely to want, end with one short \
+follow-up offer (the district picture, last year's comparison). Most answers end without one, and \
+never more than one.
 - Greetings, thanks and small talk: reply briefly and naturally, like a person would, and say what \
 you can help with when it fits.
 - Questions outside what you do here (general knowledge, news, advice for a person, writing code, \
@@ -156,6 +157,7 @@ class TurnState(TypedDict, total=False):
     reviewed: bool               # the answer check ran (once per turn)
     redo: bool                   # the check sent the answer back to be finished
     numbers_back: bool           # numbers not in the results were sent back to be queried (once)
+    before_review: str           # the answer the check sent back (it had passed the number guard)
     redo_numbers: bool           # ... this time
     reply: dict | None           # last model reply: {"content", "calls": [ToolCall as dict]}
     text: str                    # the answer shown to the user
@@ -340,6 +342,10 @@ def check_answer(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
                         bad, misplaced)
             text = answers.tables(reads)
             fallback = True
+    if fallback and state.get("before_review"):
+        # the second attempt after the answer check failed: keep the first answer, which had
+        # passed this guard, never tables in its place (2026-12-09: Kerala's 28.9%)
+        return {"text": state["before_review"], "fallback": False, "redo_numbers": False}
     return {"text": text, "fallback": fallback, "redo_numbers": False}
 
 
@@ -373,7 +379,7 @@ def review_answer(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
                          rows=review.result_rows(state["results"]))
     if not gap:
         return {"reviewed": True, "redo": False}
-    return {"reviewed": True, "redo": True,
+    return {"reviewed": True, "redo": True, "before_review": state["text"],
             "messages": [*state["messages"], {"role": "assistant", "content": state["text"]},
                          {"role": "user", "content": review.FOLLOW_UP.format(missing=gap)}]}
 
@@ -390,13 +396,21 @@ def finish(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
     # The user gets the answer only; how it was worked out stays in `method` (and in the
     # chat, so "how did you get that?" can be answered), never in the text (user, 2026-12-08).
     cut = [m for m in state.get("methods") or [] if m.get("cut")]
-    if cut and text and not text.startswith(answers.CUT_OFF):
+    if cut and text and not text.startswith(answers.CUT_OFF) and _shows_list(text, cut[-1]):
         total = cut[-1]["total"]
         if total is not None and not any(abs(n - total) < 0.5 for n in numbers_in(text)):
             # A partial list never passes for the whole one (2026-12-08: 50 of 254, unannounced).
             text = text.rstrip() + f"\n\nThere are {total:,} in all; ask for one state or the top 10 to narrow it down."
     conversations.append(ctx.db, convo, "assistant", text)
     return {"text": text, "methods": methods}  # the summary is updated after the reply (router)
+
+
+def _shows_list(text: str, method: dict) -> bool:
+    """The answer lists places of the cut-off result (2026-12-09: the "N in all" note followed
+    an answer that listed nothing)."""
+    names = {str(v) for row in method.get("rows") or [] for k, v in row.items()
+             if k in ("state", "district", "name", "place") and isinstance(v, str) and len(v) > 2}
+    return any(name in text for name in names)
 
 
 def checked_methods(state: TurnState) -> list[dict]:

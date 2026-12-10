@@ -59,6 +59,9 @@ How the data combines:
   over 0.5 strong) and that a link is not a cause.
 - Parts of a whole (causes of death, types of operation): say what share of the whole the parts
   listed cover, so a reader doesn't take them for all of it.
+- A group's complement (non-workers, not vaccinated) is its own figure when the data has one: use
+  it. 100 minus another part only when the two together make the whole (main workers + marginal
+  workers + non-workers = everyone, so non-workers are not 100 - main workers).
 - Fields like ingested_at, dataset_id or survey_id are the platform's bookkeeping, not health
   figures, and are not in these tables: say so if asked.
 - Join tables on district_id. Use state and district names as they are in the data.

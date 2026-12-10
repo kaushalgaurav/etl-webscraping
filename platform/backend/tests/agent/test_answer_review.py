@@ -291,3 +291,31 @@ def test_result_rows_for_the_reviewer_are_short():
     results = [{"rows": [{"state": f"S{i}", "value": i} for i in range(200)]}]
     text = review.result_rows(results)
     assert "S0" in text and "S199" not in text and len(text) <= review.ROWS_CHARS + 50
+
+
+def test_internal_table_words_are_caught_unless_the_user_used_them():
+    from app.modules.agent import review
+    found = review.internal_names("The state figures table says 53 million; the web table sums 47 million.",
+                                  "Compare Gujarat's ABHA accounts", [])
+    assert found
+    assert not review.internal_names("The state figures table says 53 million.",
+                                     "Compare ABHA across both tables", [])
+
+
+# ---- 2026-12-09: a second attempt after the check never ends worse than the first ----
+
+def test_a_failed_second_attempt_keeps_the_first_checked_answer(db, view):
+    # Kerala: a right 28.9% answer was sent back, the redo wandered, the user got raw tables
+    llm = FakeLlm([_query("c1", _change(view, "home_del_hmis")),
+                   LlmReply(content="Home deliveries fell 9.09%."),
+                   LlmReply(content='{"complete": false, "missing": "something"}'),
+                   LlmReply(content="Home deliveries fell 77.7%."),     # not in the results
+                   LlmReply(content="Home deliveries fell 77.7%."),     # still not, after being sent back
+                   LlmReply(content="Home deliveries fell 77.7%.")])    # the rewrite fails too
+    reply = handle_message(db, SCOPE, "By what % did home deliveries change?", client=llm)
+    assert reply.text.startswith("Home deliveries fell 9.09%.") and "Here are the numbers" not in reply.text
+
+
+def test_the_check_only_flags_clear_failures():
+    from app.modules.agent import review
+    assert "when unsure" in review.REVIEW.lower()

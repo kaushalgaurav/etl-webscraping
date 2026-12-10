@@ -100,7 +100,15 @@ def _compared_places(sql: str) -> list[str]:
     return out
 
 
+_CONDITION = re.compile(r"[<>]|\bHAVING\b|\bBETWEEN\b", re.IGNORECASE)
+
+
 def _empty_note(view: SurveyView, sql: str) -> str:
+    if _CONDITION.search(sql):
+        # 2026-12-09: "no district far from the typical one" was told as "no district data"
+        return ("No rows met the query's conditions. That is not missing data: it is the answer to the "
+                "condition (e.g. no place above that level). Say it that way; if unsure the figure has "
+                "values, query it without the condition.")
     note = "No data for this: the query returned nothing (the figure has no value for that place or period)."
     hints = []
     known = _place_names(view)
