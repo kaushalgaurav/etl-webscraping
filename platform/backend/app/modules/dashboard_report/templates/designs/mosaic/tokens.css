@@ -23,5 +23,5 @@
   --cover-text-left: 472px;
   --cover-text-top: 600px;
   --cover-text-width: 262px;
-  --cover-logo-left: 130px;
+  --cover-logo-left: 472px;   /* over the dark blue, above the title: at 130px the white logo sat on white tiles */
 }
