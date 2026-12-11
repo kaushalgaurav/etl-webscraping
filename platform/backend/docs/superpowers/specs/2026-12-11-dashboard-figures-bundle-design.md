@@ -86,8 +86,8 @@ and then (only buys time).
 |---|---|---|
 | `id` | BIGINT, primary key | new; the tables had none |
 | `survey_id` | INTEGER, indexed | |
-| `_dataset_id` | VARCHAR(16), indexed | the merge record card, as today |
-| `_ingested_at` | TEXT | as today |
+| `_dataset_id` | TEXT, indexed | the merge record card, as today |
+| `_ingested_at` | TIMESTAMP | as today |
 | `unique_id` | DOUBLE PRECISION, nullable | district key, as today (written as float by `widen_numeric_dtypes`) |
 | `year` | TEXT, nullable | as today |
 | `figures` | JSONB on Postgres, JSON elsewhere | `{name: value}`; empty values left out |
@@ -96,7 +96,8 @@ and then (only buys time).
 `state_id`, `state_name`, `year`, `figures`; same rules.
 
 - Every other column of today's tables goes in `figures`, text ones included (`state_name_census`,
-  `period_hmis`, `level_census`, …): JSON keeps a number a number and text text.
+  `period_hmis`, `level_census`, …): JSON keeps a number a number and text text. A date figure (`ingested_at_hmis`) is stored, and
+  read back, as ISO text: JSON has no date type, and nothing reads that figure as a date.
 - Names stay exactly as today: the frame passes through `safe_column_names` before packing, so the
   63-byte cut and its `_1` suffixes give the same names readers know.
 - Non-finite numbers (NaN, ±inf) are left out like empty values (JSON can't hold them; today NaN
@@ -110,7 +111,8 @@ A new module **`app/modules/merging/store.py`** owns both tables:
   + `figures`), bulk insert. No `ALTER TABLE`, no `widen_numeric_dtypes`.
 - `read(conn, table, *, survey_id=None, dataset_ids=None) -> DataFrame`: rows → one column per
   figure. Numbers come back as float (as today), text as text. A frame holds **only the figures its
-  rows carry** (§9). Column order: address columns, then figures in the order they were written.
+  rows carry** (§9). Column order: address columns, then figures in a fixed order (`store.figure_order`: Census, HMIS,
+  Website, the rest, each by name); JSONB keeps no key order, and this is the order a merge writes.
 - `page(conn, table, *, filters, order_by, limit, offset, dataset_ids, count) -> dict`: one page
   for the row readers (§8), same answer shape as `warehouse_rows.read_rows`.
 - `figure_names(conn, table, *, survey_id=None, filters=None) -> list[str]`: every figure name in
