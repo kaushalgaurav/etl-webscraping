@@ -188,3 +188,16 @@ def test_compare_finds_missing_column():
 
 def test_compare_finds_missing_row():
     assert store.compare(_old(), _new().head(1))
+
+
+def test_compare_empty_text_equal():
+    old = pd.DataFrame({"survey_id": [1, 1], "year": ["2019-2020", None], "flag_web": [True, None]})
+    assert store.compare(old, old.copy()) == []
+
+
+def test_aware_ingested_at_kept_as_utc_clock_time(conn):
+    df = frame(16).head(1)
+    df["_ingested_at"] = pd.Timestamp("2026-12-01 10:00", tz="Asia/Kolkata").to_pydatetime()
+    store.write(conn, MASTER, df)
+    got = store.read(conn, MASTER, survey_id=16)
+    assert got["_ingested_at"][0] == pd.Timestamp("2026-12-01 04:30")

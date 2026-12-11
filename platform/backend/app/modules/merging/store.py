@@ -15,7 +15,7 @@ from collections.abc import Iterable
 
 import pandas as pd
 from sqlalchemy import (JSON, BigInteger, Column, DateTime, Float, Index, MetaData, Table, Text,
-                        inspect, select)
+                        inspect, select, text)
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.models.web_base import BIGINT_ID
@@ -169,8 +169,15 @@ def _address_value(column: str, value):
         except (TypeError, ValueError):
             raise StoreError(f"{column} {value!r} is not a number.") from None
     if column == "_ingested_at":
-        return pd.Timestamp(value).to_pydatetime()
+        return _utc_clock(value).to_pydatetime()
     return str(value)
+
+
+def _utc_clock(value) -> pd.Timestamp:
+    """A time as its UTC clock time, without a zone, as a TIMESTAMP column has always held it
+    (Postgres would otherwise shift an aware time into the session's zone)."""
+    stamp = pd.Timestamp(value)
+    return stamp.tz_convert("UTC").tz_localize(None) if stamp.tzinfo is not None else stamp
 
 
 def _rows(name: str, df: pd.DataFrame) -> list[dict]:
@@ -249,6 +256,158 @@ def read(conn, name: str, *, survey_id: int | None = None,
     return unpack(name, conn.execute(stmt).all())
 
 
+# ---- paging (Merged Data view, layer exports) ----------------------------------------------
+
+MAX_LIMIT = 1000
+_DEFAULT_ORDER = {
+    MASTER: ("_dataset_id", "unique_id", "year", "id"),
+    STATE: ("_dataset_id", "state_id", "year", "id"),
+}
+
+
+class StoreReadError(Exception):
+    """A page request naming something the table doesn't hold (shown to the caller as a 400)."""
+
+
+def _figure_sql(conn, param: str, *, as_text: bool) -> str:
+    """One figure of each row, its name bound as `:param` (never pasted into the SQL).
+
+    As text for filters (values compare as text, as query strings do); as the JSON value for
+    sorting, so numbers sort as numbers."""
+    if conn.dialect.name == "postgresql":
+        return f"(t.{FIGURES_COL} {'->>' if as_text else '->'} :{param})"
+    value = f"(SELECT j.value FROM json_each(t.{FIGURES_COL}) AS j WHERE j.key = :{param})"
+    return f"CAST({value} AS TEXT)" if as_text else value
+
+
+def _spellings(value) -> list[str]:
+    """A filter value, plus the way JSON spells it as a number ("5" also matches a stored 5.0)."""
+    text_value = str(value)
+    try:
+        number = repr(float(text_value))
+    except ValueError:
+        return [text_value]
+    return [text_value] if number == text_value else [text_value, number]
+
+
+def _address_param(column: str, value):
+    if column == SURVEY_COL or column in _NUMBER_ADDRESS:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise StoreReadError(f"Column '{column}' needs a number.") from None
+        return int(number) if column == SURVEY_COL else number
+    return str(value)
+
+
+def _has_figure(conn, quoted: str, figure: str) -> bool:
+    sql = f"SELECT 1 FROM {quoted} AS t WHERE {_figure_sql(conn, 'k', as_text=True)} IS NOT NULL LIMIT 1"
+    return conn.execute(text(sql), {"k": figure}).first() is not None
+
+
+def _where(conn, name: str, quoted: str, *, survey_id=None, dataset_ids=None,
+           filters=None) -> tuple[str, dict]:
+    quote = conn.dialect.identifier_preparer.quote
+    address = ADDRESS[name]
+    clauses, params = [], {}
+    if survey_id is not None:
+        clauses.append("t.survey_id = :_survey")
+        params["_survey"] = int(survey_id)
+    if dataset_ids is not None:
+        if not dataset_ids:
+            clauses.append("1 = 0")
+        else:
+            names = ", ".join(f":_d{i}" for i in range(len(dataset_ids)))
+            clauses.append(f"t._dataset_id IN ({names})")
+            params |= {f"_d{i}": v for i, v in enumerate(dataset_ids)}
+    for i, (key, value) in enumerate((filters or {}).items()):
+        if key in address:
+            clauses.append(f"t.{quote(key)} = :_f{i}")
+            params[f"_f{i}"] = _address_param(key, value)
+            continue
+        if not _has_figure(conn, quoted, key):
+            raise StoreReadError(f"Unknown column '{key}'. Available: {', '.join(address)} "
+                                 "and the figures this table holds.")
+        options = _spellings(value)
+        names = ", ".join(f":_f{i}_{j}" for j in range(len(options)))
+        clauses.append(f"{_figure_sql(conn, f'_k{i}', as_text=True)} IN ({names})")
+        params[f"_k{i}"] = key
+        params |= {f"_f{i}_{j}": v for j, v in enumerate(options)}
+    return (f" WHERE {' AND '.join(clauses)}" if clauses else ""), params
+
+
+def figure_names(conn, name: str, *, survey_id: int | None = None,
+                 dataset_ids: list[str] | None = None, filters: dict | None = None) -> list[str]:
+    """Every figure name the rows in scope carry, in `figure_order`."""
+    table_for(name)
+    if not check_shape(conn, name):
+        return []
+    quoted = conn.dialect.identifier_preparer.quote(name)
+    where, params = _where(conn, name, quoted, survey_id=survey_id, dataset_ids=dataset_ids,
+                           filters=filters)
+    if conn.dialect.name == "postgresql":
+        sql = f"SELECT DISTINCT jsonb_object_keys(t.{FIGURES_COL}) FROM {quoted} AS t{where}"
+    else:
+        sql = f"SELECT DISTINCT j.key FROM {quoted} AS t, json_each(t.{FIGURES_COL}) AS j{where}"
+    return figure_order(r[0] for r in conn.execute(text(sql), params))
+
+
+def page(conn, name: str, *, limit: int = 50, offset: int = 0,
+         dataset_ids: list[str] | None = None, filters: dict | None = None,
+         count: bool = True, order_by: list[str] | None = None) -> dict:
+    """One page of rows, one column per figure: the answer `warehouse_rows.read_rows` gives.
+
+    Paged in SQL. `columns` lists every figure of the whole query, so it is the same on every
+    page and a CSV written page by page keeps one header."""
+    table_for(name)
+    if not check_shape(conn, name):
+        raise StoreReadError(f"{name} does not exist yet — build it first.")
+    quote = conn.dialect.identifier_preparer.quote
+    quoted = quote(name)
+    address = ADDRESS[name]
+    limit = max(1, min(int(limit), MAX_LIMIT))
+    offset = max(0, int(offset))
+
+    where, params = _where(conn, name, quoted, dataset_ids=dataset_ids, filters=filters)
+
+    sort = []
+    if order_by:
+        unknown = [c for c in order_by
+                   if c not in (*address, "id") and not _has_figure(conn, quoted, c)]
+        if unknown:
+            raise StoreReadError(f"Cannot order by unknown column(s): {', '.join(unknown)}.")
+        for i, column in enumerate(order_by):
+            if column in (*address, "id"):
+                sort.append(f"t.{quote(column)}")
+            else:
+                sort.append(_figure_sql(conn, f"_o{i}", as_text=False))
+                params[f"_o{i}"] = column
+    else:
+        sort = [f"t.{quote(c)}" for c in _DEFAULT_ORDER[name]]
+
+    total = None
+    if count:
+        total = int(conn.execute(text(f"SELECT count(*) FROM {quoted} AS t{where}"), params).scalar_one())
+
+    selected = ", ".join(f"t.{quote(c)}" for c in address)
+    rows = conn.execute(text(
+        f"SELECT {selected}, t.{FIGURES_COL} FROM {quoted} AS t{where} "
+        f"ORDER BY {', '.join(sort)} LIMIT :_limit OFFSET :_offset"
+    ), {**params, "_limit": limit, "_offset": offset}).all()
+
+    columns = list(address) + figure_names(conn, name, dataset_ids=dataset_ids, filters=filters)
+    frame = unpack(name, rows).reindex(columns=columns)
+    return {
+        "layer": name,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "returned": int(frame.shape[0]),
+        "columns": columns,
+        "rows": frame.astype(object).where(pd.notnull(frame), None).to_dict(orient="records"),
+    }
+
+
 # ---- parity --------------------------------------------------------------------------------
 
 def _normalised(df: pd.DataFrame) -> pd.DataFrame:
@@ -258,8 +417,7 @@ def _normalised(df: pd.DataFrame) -> pd.DataFrame:
         if column in _NUMBER_ADDRESS:
             out[column] = pd.to_numeric(series, errors="coerce")
         elif column == "_ingested_at" or pd.api.types.is_datetime64_any_dtype(series):
-            stamps = pd.to_datetime(series, errors="coerce")
-            out[column] = stamps.map(lambda v: None if pd.isna(v) else v.isoformat())
+            out[column] = series.map(lambda v: None if _missing(v) else _utc_clock(v).isoformat())
     return out
 
 
@@ -269,8 +427,8 @@ def _same(a: pd.Series, b: pd.Series) -> pd.Series:
     if numeric:
         a, b = a.astype("float64"), b.astype("float64")
         return (a == b) | (a.isna() & b.isna())
-    as_text = lambda v: None if _missing(v) else str(v)  # noqa: E731
-    return a.map(as_text) == b.map(as_text)
+    a_missing, b_missing = a.map(_missing), b.map(_missing)
+    return (a_missing & b_missing) | (~a_missing & ~b_missing & (a.astype(str) == b.astype(str)))
 
 
 def compare(old: pd.DataFrame, new: pd.DataFrame) -> list[str]:
