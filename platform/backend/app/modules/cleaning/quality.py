@@ -28,7 +28,7 @@ from sqlalchemy import func, inspect
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.constants import district_crosswalk
-from app.models import CleanScore, WebTable
+from app.models import CleanScore, UploadTable, WebTable
 from app.modules.cleaning.service import NULL_LIKE
 
 log = logging.getLogger(__name__)
@@ -244,8 +244,8 @@ TABLE = "clean_scores"
 
 
 def record(db, connector: str, survey_id: int | None, quality: dict,
-           web_table_id: int | None = None) -> bool:
-    """Save one Clean's score; True when saved.
+           web_table_id: int | None = None, upload_table_id: int | None = None) -> bool:
+    """Save one Clean's score (of one Website or uploaded table, when given); True when saved.
 
     Not saved when the Clean wasn't for one survey, or when the clean_scores
     table doesn't exist yet (migration not applied): Clean must still work, and
@@ -257,6 +257,7 @@ def record(db, connector: str, survey_id: int | None, quality: dict,
             log.warning("%s table missing (migration not applied): Clean score not saved.", TABLE)
             return False
         db.add(CleanScore(survey_id=int(survey_id), connector=connector, web_table_id=web_table_id,
+                          upload_table_id=upload_table_id,
                           score_before=quality["before"], score_after=quality["after"],
                           rows_before=quality["rows_before"], rows_after=quality["rows_after"],
                           checks=quality["checks"]))
@@ -268,8 +269,19 @@ def record(db, connector: str, survey_id: int | None, quality: dict,
         return False
 
 
+# Which saved tables a connector's scores belong to: (model, clean_scores column).
+_TABLES = {"upload": (UploadTable, "upload_table_id")}
+_DEFAULT_TABLES = (WebTable, "web_table_id")
+
+
+def _tables_of(connector: str) -> tuple[type, str]:
+    return _TABLES.get(connector, _DEFAULT_TABLES)
+
+
 def public(row, table_key: str | None = None) -> dict:
-    return {"connector": row.connector, "survey_id": row.survey_id, "web_table_id": table_key,
+    """A saved score as the API shows it; the table is named under its own id key."""
+    id_key = _tables_of(row.connector)[1]
+    return {"connector": row.connector, "survey_id": row.survey_id, id_key: table_key,
             "cleaned_at": row.created_at.isoformat() if row.created_at else None,
             "before": row.score_before, "after": row.score_after,
             "change": (None if row.score_before is None or row.score_after is None
@@ -278,25 +290,29 @@ def public(row, table_key: str | None = None) -> dict:
 
 
 def history(db, connector: str, survey_id: int, web_table_id: int | None = None,
-            limit: int = 10) -> list[dict]:
-    """Saved scores, newest first; [] when the table doesn't exist yet."""
+            limit: int = 10, upload_table_id: int | None = None) -> list[dict]:
+    """Saved scores, newest first; [] when the table doesn't exist yet. `web_table_id` /
+    `upload_table_id` narrow them to one saved table."""
     if not inspect(db.connection()).has_table(TABLE):
         return []
-    q = (db.query(CleanScore, WebTable.external_id)
-         .outerjoin(WebTable, WebTable.id == CleanScore.web_table_id)
+    model, column = _tables_of(connector)
+    own = getattr(CleanScore, column)
+    q = (db.query(CleanScore, model.external_id)
+         .outerjoin(model, model.id == own)
          .filter(CleanScore.connector == connector, CleanScore.survey_id == survey_id))
-    if web_table_id is not None:
-        q = q.filter(CleanScore.web_table_id == web_table_id)
+    table_id = upload_table_id if column == "upload_table_id" else web_table_id
+    if table_id is not None:
+        q = q.filter(own == table_id)
     rows = q.order_by(CleanScore.created_at.desc(), CleanScore.id.desc()).limit(limit).all()
     return [public(r, str(key) if key else None) for r, key in rows]
 
 
-def latest_per_table(db, web_table_ids: list[int]) -> dict[int, dict]:
-    """The newest saved score of each Website table (internal id -> score)."""
-    if not web_table_ids or not inspect(db.connection()).has_table(TABLE):
+def latest_per_table(db, table_ids: list[int], column: str = "web_table_id") -> dict[int, dict]:
+    """The newest saved score of each saved table (internal id -> score); `column` is
+    `web_table_id` (Website tables) or `upload_table_id` (uploaded tables)."""
+    if not table_ids or not inspect(db.connection()).has_table(TABLE):
         return {}
-    newest = (db.query(func.max(CleanScore.id))
-              .filter(CleanScore.web_table_id.in_(web_table_ids))
-              .group_by(CleanScore.web_table_id))
+    own = getattr(CleanScore, column)
+    newest = db.query(func.max(CleanScore.id)).filter(own.in_(table_ids)).group_by(own)
     rows = db.query(CleanScore).filter(CleanScore.id.in_(newest)).all()
-    return {r.web_table_id: public(r) for r in rows}
+    return {getattr(r, column): public(r) for r in rows}
