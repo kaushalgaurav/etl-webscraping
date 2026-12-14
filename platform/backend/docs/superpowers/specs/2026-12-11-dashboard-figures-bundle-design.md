@@ -1,6 +1,6 @@
 # Merged tables stop growing: figures in one bundle column (design)
 
-Date: 2026-12-11. Status: draft for approval.
+Date: 2026-12-11. Status: approved; built (plan `docs/superpowers/plans/2026-12-11-dashboard-figures-bundle.md`).
 
 ## 1. Why
 
@@ -193,31 +193,34 @@ These examples go in `docs/` (a short "Reading the merged tables" note) and in C
 
 ## 11. Moving existing data
 
-1. **Migration (hand-written; Alembic's autogenerate ignores `dashboard_*`):** rename
-   `dashboard_master` → `dashboard_master_wide_old` and `dashboard_state` →
-   `dashboard_state_wide_old` (when they exist); create the two new tables (§6). Downgrade: drop the
-   new tables, rename the old ones back. The user applies it.
-2. **Script `scripts/pack_dashboard_tables.py`:** report by default (surveys, rows, figures per
-   survey); `--apply` copies each survey's rows from the old tables into the new ones, one survey
-   per transaction, skipping a survey already copied. After each survey it runs the parity check
-   (§12) and stops at the first mismatch, leaving that survey uncopied.
-3. Old tables stay until the user drops them by hand.
-4. **Undo:** run the downgrade. Both tables are *built* data (Merge rebuilds any survey from the
-   Census, HMIS and Website master tables, which this change doesn't touch), so a merge made after
-   the move is not lost by undoing: re-run that survey's Merge.
-5. **Production, in one short planned stop** (*my call; the user can choose otherwise*): stop the
-   server and Auto refresh → deploy the code → apply the migration → run the script with
-   `--apply` → start the server. Locally it is seconds; nothing can merge halfway.
-6. **New code against the old shape** (migration not applied yet): the store checks the table's
-   shape once per process and refuses with a clear message ("apply migration <id> and run
-   scripts/pack_dashboard_tables.py") instead of reading wrong data. No dual-read code.
-7. `migrate_sqlite_to_postgres.py`: copies the two tables like any other; `store.read` accepts
-   `figures` stored as JSON text as well as JSONB, so a copied table still reads.
+The move happens inside the migration itself (user, 2026-12-11: "I won't remember what needs to be
+made on server"), so `alembic upgrade head` is the only step on any server.
+
+1. **Migration `d7a3c51e9f20` (hand-written; Alembic's autogenerate ignores `dashboard_*`):**
+   - checks every `unique_id` / `state_id` in the old tables is a number (production holds them
+     as text, `"101.0"`); a value that isn't stops the migration before anything is touched;
+   - renames each old table to `<table>_wide_old` and creates the new one (§6);
+   - copies survey by survey (rows without a `survey_id` are skipped and counted: no screen can
+     show them), reads each survey back and compares it with the old rows (§12), printing one
+     line per survey;
+   - drops the old tables once every survey matched.
+   Any problem raises, and Alembic's one transaction (Postgres DDL included) leaves the database
+   exactly as it was. The packing rules are copied into the migration, not imported, so later
+   changes to the app can't change what it does.
+2. **Undo:** `alembic downgrade -1` rebuilds the wide tables from the bundle the same way
+   (checked per survey; refused past 1,590 figures, Postgres's limit less the address columns).
+3. **Production:** deploy the code, then `alembic upgrade head`, as for every migration. Stopping
+   the server first is advised; a merge started during the move waits on the table lock.
+4. **New code against the old shape** (migration not applied yet): the store checks the table's
+   shape once per process and refuses with "apply migration d7a3c51e9f20: alembic upgrade head"
+   instead of reading wrong data. No dual-read code.
+5. `migrate_sqlite_to_postgres.py`: unchanged. It copies the app's own tables and `ds_*` tables
+   only, and never copied `dashboard_*` (nor `census_*` / `hmis_*`), so the bundle doesn't touch it.
 
 ## 12. Tests and checks
 
 - **Parity (the main check):** for every survey, the old table's rows (empty columns dropped)
-  equal `store.read`'s frame: same columns, same values, same types. Run by the move script and as
+  equal `store.read`'s frame: same columns, same values, same types. Run by the migration and as
   a unit test on a hand-made frame with numbers, text, empty cells, NaN and a 63-byte name.
 - **Same answers before and after** for a test survey with Census + HMIS + Website and one with
   Website only: `/dashboard-report/summary`, `POST /dashboards/{id}/view`, `/kpi/aggregate`,
@@ -233,5 +236,5 @@ These examples go in `docs/` (a short "Reading the merged tables" note) and in C
 ## 13. Left to the builder
 
 Exact function signatures, JSON-vs-JSONB per dialect, extra indexes (a GIN index on `figures` is
-not needed at today's sizes), the move script's batching, the bulk insert method, and how the
+not needed at today's sizes), the migration's batching, the bulk insert method, and how the
 shape check is cached.
