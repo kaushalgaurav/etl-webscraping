@@ -252,8 +252,11 @@ def create_dataset_shell(
     source_ref: str | None,
     table_name: str | None = None,
     survey_id: int | None = None,
+    commit: bool = True,
 ) -> Dataset:
     """Register an empty Dataset whose table is filled later by append_dataframe().
+    With `commit=False` it is only flushed, so it commits (or rolls back) with the caller's
+    other changes.
 
     Used for chunked ingests too large to hold in memory as one DataFrame.
     `table_name` overrides the default `ds_<id>` so several datasets can share
@@ -267,8 +270,9 @@ def create_dataset_shell(
     db.add(dataset)
     db.flush()
     dataset.table_name = table_name or dataset_table_name(dataset.id)
-    db.commit()
-    db.refresh(dataset)
+    if commit:
+        db.commit()
+        db.refresh(dataset)
     return dataset
 
 

@@ -323,9 +323,13 @@ def original(db: Session, upload_id: str, file_id: str) -> UploadFile:
 # Deleting unsaved batches (never S3) --------------------------------------------------------
 
 def has_saved_tables(db: Session, batch: UploadBatch) -> bool:
-    return db.query(UploadFinding.id).filter(
-        UploadFinding.batch_id == batch.id,
-        UploadFinding.imported_table_id.is_not(None)).first() is not None
+    """True once a table was saved from this batch: it is then the record of where that
+    table came from (its findings say so, and a saved table points at one of its files)."""
+    saved_finding = db.query(UploadFinding.id).filter(
+        UploadFinding.batch_id == batch.id, UploadFinding.imported_table_id.is_not(None))
+    file_in_use = (db.query(UploadTable.id).join(UploadFile, UploadFile.id == UploadTable.file_id)
+                   .filter(UploadFile.batch_id == batch.id))
+    return saved_finding.first() is not None or file_in_use.first() is not None
 
 
 def _delete_rows(db: Session, batch: UploadBatch) -> None:

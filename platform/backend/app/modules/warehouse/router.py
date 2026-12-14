@@ -25,6 +25,7 @@ from app.modules.upload_warehouse import schema as upload_schema
 from app.modules.upload_warehouse import service as upload_service
 from app.modules.web_warehouse import schema as web_schema
 from app.modules.web_warehouse import service as web_service
+from app.modules.web_warehouse.family import UPLOAD, WEB
 from app.modules.web_warehouse.years import financial_years
 
 router = APIRouter(prefix="/warehouse", tags=["warehouse"])
@@ -46,7 +47,8 @@ _CONNECTORS: dict[Connector, tuple[ModuleType, ModuleType]] = {
 }
 # Connectors made of saved tables (one value per row): `table` picks one, rows are scoped by
 # the table, and Clean scores are kept per table.
-_TABLE_CONNECTORS = (Connector.web, Connector.upload)
+_FAMILIES = {Connector.web: WEB, Connector.upload: UPLOAD}
+_TABLE_CONNECTORS = tuple(_FAMILIES)
 
 ConnectorParam = Path(..., description="Which source's warehouse to act on.")
 SurveyParam = Query(
@@ -307,7 +309,7 @@ def warehouse_quality(connector: Connector = ConnectorParam,
         _table_kwargs(connector, table)
         found = _service(connector).select_tables_or_none(db, survey_id, table)
         if found is None:
-            raise HTTPException(status_code=404, detail="No such table.")
+            raise HTTPException(status_code=404, detail=f"No such {_FAMILIES[connector].noun}.")
         one_table = {_schema(connector).DATASET_COL: found.id}
     rows = quality.history(db, connector.value, survey_id, limit=limit, **one_table)
     return {"connector": connector.value, "survey_id": survey_id,

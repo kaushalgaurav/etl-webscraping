@@ -4,15 +4,36 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.core.config import settings
 from app.crud import dataset as dataset_crud
 from app.main import app
-from app.models import Dataset
+from app.db.session import SessionLocal
+from app.models import Dataset, Profile
 from app.modules.ingestion import service as ingestion_service
 
 client = TestClient(app)
 CSV = b"District,Beds\nPatna,10\nGaya,12\n"
+
+
+@pytest.fixture(autouse=True)
+def drop_new_datasets():
+    """The old endpoint makes a ds_<id> dataset per upload; other tests count those, so each
+    test removes its own (rows, profile and table)."""
+    db = SessionLocal()
+    before = {d.id for d in db.query(Dataset.id)}
+    db.close()
+    yield
+    db = SessionLocal()
+    try:
+        for dataset in db.query(Dataset).filter(Dataset.id.not_in(before)).all():
+            db.query(Profile).filter(Profile.dataset_id == dataset.id).delete()
+            db.execute(text(f'DROP TABLE IF EXISTS "{dataset.table_name}"'))
+            db.delete(dataset)
+        db.commit()
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize("sent,kept", [("../../evil.csv", "evil.csv"), ("/tmp/evil2.csv", "evil2.csv")])

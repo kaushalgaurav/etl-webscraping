@@ -228,3 +228,60 @@ def test_restart_mid_save_returns_the_batch(db):
     db.expire_all()
     assert service.get_batch(db, upload_id).status == "done"
     assert db.query(UploadBatch).count() == 1
+
+
+def test_a_failed_replace_keeps_the_old_table(db, monkeypatch):
+    """Final review 1: a re-Save that fails part-way leaves the earlier table whole, and the
+    failed batch can still expire without breaking new uploads."""
+    from datetime import timedelta
+
+    from app.models.common import utcnow
+    from app.modules.uploads import saving
+
+    first = read_upload(db)
+    save(first, beds_item(db, first))
+    db.expire_all()
+    table = db.query(UploadTable).filter_by(survey_id=SURVEY).one()
+    good_file, good_card = table.file_id, table.dataset_id
+
+    second = read_upload(db)
+    item = beds_item(db, second)
+
+    def no_room(*_args, **_kwargs):
+        raise MemoryError("no room")
+
+    monkeypatch.setattr(saving, "bulk_insert", no_room)
+    saving.claim_for_import(db, second, [item])
+    with pytest.raises(MemoryError):
+        saving.run_import(db, second, SURVEY, [item], lambda _m: None)
+    monkeypatch.undo()
+
+    db.expire_all()
+    table = db.get(UploadTable, table.id)
+    assert table.file_id == good_file and table.dataset_id == good_card
+    assert db.query(UploadRaw).filter_by(upload_table_id=table.id).count() == 2
+    assert db.get(Dataset, good_card) is not None
+
+    batch = service.get_batch(db, second)
+    assert batch.status == "done"
+    batch.expires_at = utcnow() - timedelta(minutes=1)
+    db.commit()
+    assert service.purge_expired(db) == 1
+    assert client.post("/uploads", json={"files": [{"name": "c.csv", "size": 5}]}).status_code == 201
+
+
+def test_a_batch_a_table_points_at_is_never_purged(db):
+    """Belt and braces: a saved table's file keeps its batch, whatever the findings say."""
+    from datetime import timedelta
+
+    from app.models.common import utcnow
+
+    upload_id = read_upload(db)
+    save(upload_id, beds_item(db, upload_id))
+    db.expire_all()
+    batch = service.get_batch(db, upload_id)
+    db.query(UploadFinding).filter_by(batch_id=batch.id).update({UploadFinding.imported_table_id: None})
+    batch.status, batch.expires_at = "done", utcnow() - timedelta(minutes=1)
+    db.commit()
+    assert service.has_saved_tables(db, batch)
+    assert service.purge_expired(db) == 0

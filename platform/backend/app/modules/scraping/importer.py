@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.modules.web_warehouse import unmatched
 from app.constants import district_crosswalk
 from app.crud import dataset as dataset_crud
-from app.models import Dataset, Profile, ScrapeFinding, ScrapeScan, WebClean, WebMaster, WebRaw, WebTable
+from app.models import Dataset, Profile, ScrapeFinding, ScrapeScan, WebRaw, WebTable
 from app.core.config import settings
 from app.models.common import utcnow
 from app.models.web_base import bulk_insert
@@ -44,6 +44,7 @@ from app.modules.scraping.service import (
 )
 from app.modules.web_warehouse import schema as web_schema
 from app.modules.web_warehouse import service as web_service
+from app.modules.web_warehouse.family import WEB, TableFamily
 from app.modules.web_warehouse.years import financial_years
 
 # datasets.name is VARCHAR(255).
@@ -172,17 +173,20 @@ def _text(value) -> str | None:
     return str(value)
 
 
-def _same_table(db: Session, survey_id: int, page_url: str, locator: dict,
-                year: str | None) -> WebTable | None:
-    candidates = db.query(WebTable).filter(
-        WebTable.survey_id == survey_id, WebTable.page_url == page_url,
-        WebTable.year.is_(None) if year is None else WebTable.year == year)
+def same_table(db: Session, family: TableFamily, survey_id: int, year: str | None,
+               locator: dict, **where):
+    """The family's saved table a new Save replaces: same survey, year, place in the source
+    (`locator`) and source (`where`: page_url=… for Website tables, file_name=… for uploads)."""
+    model = family.table
+    candidates = db.query(model).filter_by(survey_id=survey_id, **where).filter(
+        model.year.is_(None) if year is None else model.year == year)
     return next((t for t in candidates if feeds.locator_matches(t.source_locator, locator)), None)
 
 
-def _clear_rows(db: Session, table: WebTable) -> None:
-    for model in (WebMaster, WebClean, WebRaw):
-        db.query(model).filter(model.web_table_id == table.id).delete(synchronize_session=False)
+def clear_rows(db: Session, table, family: TableFamily) -> None:
+    """Delete a saved table's rows from every layer (before its re-Save)."""
+    for model in (family.master, family.clean, family.raw):
+        db.query(model).filter(family.table_id(model) == table.id).delete(synchronize_session=False)
 
 
 def _value_name(indicator: str | None, column: str, several: bool) -> str:
@@ -238,7 +242,7 @@ def _save_feed(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict
     meta = {f: {"name": (m.get("name") or f).strip() or f, "kind": m.get("kind") or detected.get(f)}
             for f, m in wanted.items() if f in detected and m.get("keep", True)}
 
-    table = _same_table(db, survey_id, page_url, finding.locator, None)
+    table = same_table(db, WEB, survey_id, None, finding.locator, page_url=page_url)
     replaced = table is not None
     if table is None:
         table = WebTable(survey_id=survey_id, page_url=page_url,
@@ -300,7 +304,7 @@ def _save_one(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
     place, state = place_column(finding, item), state_column(finding, item)
     values = value_columns(finding, item)
 
-    table = _same_table(db, survey_id, page_url, finding.locator, year)
+    table = same_table(db, WEB, survey_id, year, finding.locator, page_url=page_url)
     replaced = table is not None
     old_card = table.dataset_id if replaced else None
     if table is None:
@@ -308,7 +312,7 @@ def _save_one(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
                          source_locator=finding.locator or {}, year=year)
         db.add(table)
     else:
-        _clear_rows(db, table)
+        clear_rows(db, table, WEB)
     table.name = name
     table.finding_id = finding.id
     table.place_column = place

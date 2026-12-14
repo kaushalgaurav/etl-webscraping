@@ -138,3 +138,10 @@ def test_web_tables_list_unchanged(db):
         "web_table_id", "name", "page_url", "state_name", "state_column", "year", "year_column",
         "indicator_column", "status", "rows", "values", "match_summary", "mergeable", "reason",
         "kind", "levels", "indicators", "latest_as_of", "quality", "created_at", "updated_at"}
+
+
+def test_unknown_table_names_its_kind(db):
+    web = client.get("/warehouse/web/quality?survey_id=1&table=nope")
+    assert web.status_code == 404 and web.json()["detail"] == "No such Website table."
+    upload = client.get("/warehouse/upload/quality?survey_id=1&table=nope")
+    assert upload.status_code == 404 and upload.json()["detail"] == "No such uploaded table."

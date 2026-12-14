@@ -20,14 +20,14 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.crud import dataset as dataset_crud
-from app.models import (UploadBatch, UploadClean, UploadFile, UploadFinding, UploadMaster,
-                        UploadRaw, UploadTable)
+from app.models import UploadBatch, UploadFile, UploadFinding, UploadRaw, UploadTable
 from app.models.web_base import bulk_insert, parse_key
-from app.modules.scraping import feeds, importer, store
+from app.modules.scraping import importer, store
 from app.modules.scraping.service import ScanRequestError
 from app.modules.upload_warehouse import schema as upload_schema
 from app.modules.uploads import service
 from app.modules.uploads.service import UploadConflict, UploadRequestError
+from app.modules.web_warehouse.family import UPLOAD
 
 CONNECTOR = "upload_file"
 ID_COLUMN = "upload_table_id"
@@ -87,19 +87,6 @@ def claim_for_import(db: Session, upload_id: str, items: list[dict]) -> None:
 
 # Saving one table ---------------------------------------------------------------------------
 
-def _same_table(db: Session, survey_id: int, file_name: str, locator: dict,
-                year: str | None) -> UploadTable | None:
-    candidates = db.query(UploadTable).filter(
-        UploadTable.survey_id == survey_id, UploadTable.file_name == file_name,
-        UploadTable.year.is_(None) if year is None else UploadTable.year == year)
-    return next((t for t in candidates if feeds.locator_matches(t.source_locator, locator)), None)
-
-
-def _clear_rows(db: Session, table: UploadTable) -> None:
-    for model in (UploadMaster, UploadClean, UploadRaw):
-        db.query(model).filter(model.upload_table_id == table.id).delete(synchronize_session=False)
-
-
 def _source_ref(file: UploadFile, finding: UploadFinding) -> str:
     extra = ", ".join(f"{k}={v}" for k, v in (finding.locator or {}).items()
                       if k not in ("source", "file_url"))
@@ -110,7 +97,7 @@ def _record_card(db: Session, batch: UploadBatch, file: UploadFile, finding: Upl
                  name: str, survey_id: int, shape: tuple[int, int]):
     card = dataset_crud.create_dataset_shell(
         db, name=name, stage="raw", connector=CONNECTOR, source_ref=_source_ref(file, finding),
-        table_name=upload_schema.RAW, survey_id=survey_id)
+        table_name=upload_schema.RAW, survey_id=survey_id, commit=False)
     card.row_count, card.column_count = shape
     card.notes = (f"Upload {batch.key}, file {file.name}, finding {finding.key} ({finding.kind}), "
                   f"{finding.rows} rows x {finding.columns} columns")
@@ -119,12 +106,14 @@ def _record_card(db: Session, batch: UploadBatch, file: UploadFile, finding: Upl
 
 def _save_one(db: Session, batch: UploadBatch, finding: UploadFinding, item: dict,
               survey_id: int) -> dict:
+    """Save one table in one commit: on any failure nothing of it is kept, and a table it
+    would have replaced keeps its rows, file and card."""
     file = db.get(UploadFile, finding.file_id)
     name = ((item.get("name") or "").strip() or finding.title)[:importer.MAX_NAME]
     year = item.get("year") or None
     place, state = importer.place_column(finding, item), importer.state_column(finding, item)
 
-    table = _same_table(db, survey_id, file.name, finding.locator, year)
+    table = importer.same_table(db, UPLOAD, survey_id, year, finding.locator, file_name=file.name)
     replaced = table is not None
     old_card = table.dataset_id if replaced else None
     if table is None:
@@ -132,7 +121,7 @@ def _save_one(db: Session, batch: UploadBatch, finding: UploadFinding, item: dic
                             source_locator=finding.locator or {}, year=year)
         db.add(table)
     else:
-        _clear_rows(db, table)
+        importer.clear_rows(db, table, UPLOAD)
     table.file_id, table.finding_id, table.name = file.id, finding.id, name
     table.place_column, table.state_column = place, state
     table.state_name = item.get("state_name") or None
