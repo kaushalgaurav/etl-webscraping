@@ -65,7 +65,9 @@ def describe_data(db: Session, scope: AgentScope, args: dict) -> dict:
     view = _view(db, scope)
     text = str(args.get("text") or "").strip()
     found = _matches(view, text)
-    tables = [{"name": name, "rows": int(len(frame)), "columns": int(len(frame.columns))}
+    descriptions = {"uploads": "figures from uploaded files"}
+    tables = [{"name": name, "rows": int(len(frame)), "columns": int(len(frame.columns)),
+               **({"description": descriptions[name]} if name in descriptions else {})}
               for name, frame in view.tables.items()]
     out = {"summary": f"Survey data: {len(view.figures)} figures"
                       + (f"; {len(found)} match '{text}'" if text else ""),
@@ -163,7 +165,7 @@ def run_query(db: Session, scope: AgentScope, args: dict) -> dict:
 
 DESCRIBE_DATA = Tool(
     "describe_data",
-    "What this survey's data holds: the tables (places, hmis, web, state_figures), HMIS periods, and "
+    "What this survey's data holds: the tables (places, hmis, web, uploads, state_figures), HMIS periods, and "
     "the figures matching `text` with their column name, table, unit and how they combine across "
     "places. Call it before writing a query.",
     {"type": "object", "properties": {"text": {"type": "string", "description": "Words the figure's "

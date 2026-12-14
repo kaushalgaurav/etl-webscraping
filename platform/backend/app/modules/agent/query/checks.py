@@ -23,7 +23,7 @@ import re
 import pandas as pd
 
 from app.modules.agent.query.engine import QueryRefused, nodes, parse
-from app.modules.agent.query.view import SurveyView
+from app.modules.agent.query.view import SurveyView, TABLE_FIGURE_TABLES
 
 TOTALLING = {"avg", "mean", "sum", "fsum", "sumkahan"}        # make one value for a group
 TYPICAL = {"median", "quantile_cont", "quantile_disc"}         # describe the spread of its places
@@ -209,10 +209,29 @@ def _cases_fix_years(view: SurveyView, q: _Query, select: dict, pinned: dict, gr
 
 
 def _check_periods(view: SurveyView, q: _Query) -> None:
-    if "hmis" not in q.tables or not any(True for s_ in q.selects for _ in q.functions(s_, AGGREGATES)):
+    if not any(True for s_ in q.selects for _ in q.functions(s_, AGGREGATES)):
+        return
+    grouped = set().union(*(q.grouped_by(s_) for s_ in q.selects))
+    for table in TABLE_FIGURE_TABLES:
+        if table not in q.tables or table not in view.tables:
+            continue
+        frame = view.tables[table]
+        years = sorted(frame["year"].dropna().astype(str).unique()) if "year" in frame.columns else []
+        if len(years) <= 1:
+            continue
+        for select in q.selects:
+            if table not in _own_tables(select) or not any(True for _ in q.functions(select, AGGREGATES)):
+                continue
+            pinned = _pinned(select.get("where_clause"))
+            year = next(iter(pinned["year"])) if "year" in pinned else None
+            if year is None and "year" not in grouped and not _cases_fix_years(view, q, select, pinned, grouped):
+                raise QueryRefused(
+                    f"{table} holds several years ({', '.join(years)}); adding or counting across them mixes "
+                    "years. Pick one: WHERE year = '…' (with AND), GROUP BY year, or for a change between "
+                    "years SUM(CASE WHEN year = '…' THEN <figure> END) for each year.")
+    if "hmis" not in q.tables:
         return
     years = sorted(view.hmis_periods)
-    grouped = set().union(*(q.grouped_by(s_) for s_ in q.selects))
     for select in q.selects:
         if "hmis" not in _own_tables(select):
             continue
@@ -324,7 +343,7 @@ def _check_state_rates(view: SurveyView, q: _Query) -> None:
                                "states. List it per state instead.")
 
 
-DISTRICT_TABLES = {"places", "hmis", "web"}
+DISTRICT_TABLES = {"places", "hmis", *TABLE_FIGURE_TABLES}
 
 
 def _check_state_joins(q: _Query) -> None:

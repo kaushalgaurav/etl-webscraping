@@ -49,6 +49,8 @@ Tables:
 """ + PLACES_LINE + HMIS_LINE + """\
 - web: one row per district per year with Website figures, one column per figure (no name/value
   columns: read a figure by its column name).
+- uploads: one row per district per year with figures from uploaded files, one column per figure
+  (same shape as web).
 - state_figures (state, year, figure, kind, unit, value): live feeds' own state values.
 - figures: the catalogue (name, table, label, unit, kind, combine, years, definition, caution).
 
@@ -241,7 +243,7 @@ def data_line(view) -> str:
         extra = ""
         if name == "hmis" and view.hmis_periods:
             extra = "; periods " + "; ".join(f"{y}: {', '.join(p)}" for y, p in sorted(view.hmis_periods.items()))
-        if name in ("web", "state_figures") and "year" in frame.columns and not frame.empty:
+        if name in ("web", "uploads", "state_figures") and "year" in frame.columns and not frame.empty:
             extra = "; years " + ", ".join(sorted(set(frame["year"].dropna().astype(str))))
         parts.append(f"- {name}: {len(frame)} rows{extra}")
     missing = not_in_survey(view)

@@ -155,7 +155,7 @@ def _explain_error(exc: Exception, tables: dict) -> QueryRefused:
                                 "drop that condition.")
         close = difflib.get_close_matches(wrong, columns, n=5, cutoff=0.4)
         if not close:  # an original id ("inst_del_hmis") shares words, not spelling
-            words = set(re.findall(r"[a-z]+", wrong.lower())) - {"hmis", "census", "web", "pct"}
+            words = set(re.findall(r"[a-z]+", wrong.lower())) - {"hmis", "census", "web", "upload", "uploads", "pct"}
             close = [c for c in columns if words & set(re.findall(r"[a-z]+", c))][:5]
         hint = f" Did you mean: {', '.join(close)}?" if close else ""
         return QueryRefused(f"Unknown column '{wrong}'.{hint} {FIND_NAMES}")

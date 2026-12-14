@@ -105,7 +105,7 @@ def coverage_caution(f, tables: dict[str, pd.DataFrame]) -> str | None:
     """'In 2019-2020, only 121 of 609 districts report a value' for a mostly empty figure."""
     from app.modules.agent.query.breaks import FULL, _ORDER
     frame = tables.get(f.table)
-    if f.table not in ("hmis", "web") or frame is None or f.name not in frame.columns:
+    if f.table not in ("hmis", "web", "uploads") or frame is None or f.name not in frame.columns:
         return None
     years = frame.loc[frame[f.name].notna(), "year"].dropna().astype(str)
     if years.empty:

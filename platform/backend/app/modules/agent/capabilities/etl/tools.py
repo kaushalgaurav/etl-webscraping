@@ -167,7 +167,7 @@ def list_columns(db: Session, scope: AgentScope, args: dict) -> dict:
     for c in columns:
         f = figures.get(c["column"])
         if f is not None:
-            c.update(name=f.label if f.group == "Website" or c.get("ready_made") else c["name"],
+            c.update(name=f.label if figure_kinds.is_table_group(f.group) or c.get("ready_made") else c["name"],
                      kind=f.kind, direction=f.direction, period=f.period_text)
     by_source: dict[str, int] = {}
     for c in columns:
@@ -201,7 +201,10 @@ def list_columns(db: Session, scope: AgentScope, args: dict) -> dict:
 
 
 def _source_of(figure) -> str:
-    return {"Census": "census", "HMIS": "hmis", "Website": "web"}.get(figure.group, "other")
+    kind = figure_kinds.kind_of_group(figure.group)
+    if kind is not None:
+        return kind.key
+    return {"Census": "census", "HMIS": "hmis"}.get(figure.group, "other")
 
 
 def find_indicator(db: Session, scope: AgentScope, args: dict) -> dict:

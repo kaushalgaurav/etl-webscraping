@@ -20,7 +20,7 @@ def data_line(db: Session, scope: AgentScope) -> str:
         counts[c["source"] or "other"] = counts.get(c["source"] or "other", 0) + 1
     parts = ", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
     return (f"Merged data: {len(columns)} column(s) ({parts}); list_columns names them all. "
-            "Website (web_...) figures are per district per year. For an analysis of a state, "
+            "Website (web_...) and uploaded (upload_...) figures are per district per year. For an analysis of a state, "
             "call list_columns, then aggregate the relevant figures with state=<that state> "
             "(a column marked ready_made is the dashboard's own figure, e.g. Literacy Rate: "
             "always use it rather than dividing raw counts yourself) "
