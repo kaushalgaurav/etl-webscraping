@@ -11,6 +11,7 @@ from types import ModuleType
 
 from app.models import (UploadClean, UploadMaster, UploadRaw, UploadTable, WebClean, WebMaster,
                         WebRaw, WebTable)
+from app.modules.merging.figure_kinds import TableKind, UPLOAD_KIND, WEB_KIND
 from app.modules.upload_warehouse import schema as upload_schema
 from app.modules.web_warehouse import schema as web_schema
 
@@ -26,6 +27,7 @@ class TableFamily:
     id_column: str      # the layers' column naming their table, also the answers' key
     schema: ModuleType  # RAW / CLEAN / MASTER / LAYERS names
     export_folder: str  # data/exports/<folder>/ for layer CSVs (by how the data was got)
+    figures: TableKind  # figure prefix, group, place columns, stable-key kind
     feeds: bool = False  # live feeds (kind "feed") exist only among Website tables
 
     def table_id(self, model: type):
@@ -42,6 +44,6 @@ class TableFamily:
 
 
 WEB = TableFamily("web", "Website table", WebTable, WebRaw, WebClean, WebMaster, "web_table_id",
-                  web_schema, "web", feeds=True)
+                  web_schema, "web", WEB_KIND, feeds=True)
 UPLOAD = TableFamily("upload", "uploaded table", UploadTable, UploadRaw, UploadClean, UploadMaster,
-                     "upload_table_id", upload_schema, "file")
+                     "upload_table_id", upload_schema, "file", UPLOAD_KIND)

@@ -20,11 +20,13 @@ from sqlalchemy.orm import Session
 from app.helpers.dataframe import snake_case
 from app.models import WebMaster, WebTable
 from app.models.web_base import parse_key
+from app.modules.merging import figure_kinds
+from app.modules.merging.figure_kinds import WEB_KIND
 from app.modules.web_warehouse import schema as web_schema
 
 KEY = "unique_id"
 YEAR = web_schema.YEAR_COL
-MAX_NAME = 63  # Postgres identifier limit
+MAX_NAME = figure_kinds.MAX_NAME
 
 
 class WebMergeError(ValueError):
@@ -33,22 +35,17 @@ class WebMergeError(ValueError):
 
 def _slug(name: str) -> str:
     """snake_case of the table name; a name with no Latin letters gets a stable hash."""
-    if not re.search(r"[A-Za-z0-9]", name):
-        return "t" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
-    return snake_case(name)
+    return figure_kinds.slug(name)
 
 
 def web_column(table_name: str, indicator: str) -> str:
     """`web_<table>_<indicator>`, cut to 63 characters with a hash keeping it unique."""
-    full = f"{web_schema.COLUMN_PREFIX}{_slug(table_name)}_{indicator}"
-    if len(full) <= MAX_NAME:
-        return full
-    return f"{full[:56]}_{hashlib.sha1(full.encode('utf-8')).hexdigest()[:6]}"
+    return figure_kinds.table_column(WEB_KIND, table_name, indicator)
 
 
 def merged_column(table_name: str, indicator: str) -> str:
     """The column a figure gets in the merged tables (dashboard_master, dashboard_state)."""
-    return snake_case(web_column(table_name, indicator))
+    return figure_kinds.merged_column(WEB_KIND, table_name, indicator)
 
 
 def column_labels(db: Session, survey_id: int, columns) -> dict[str, str]:
