@@ -3,7 +3,8 @@
 Before the bundle, reading a survey from dashboard_master also brought every other survey's
 columns, empty. A reader that leaned on such an empty column by accident would now change its
 answer. "Today" mode pads each read with every Census/HMIS name the code mentions (and other
-surveys' Website columns), all empty; "new" mode is the plain store. The answers must match.
+surveys' Website and uploaded-table columns), all empty; "new" mode is the plain store. The
+answers must match.
 """
 import csv
 import importlib
@@ -61,12 +62,14 @@ def _padding() -> list[str]:
     with (ROOT / "app/constants/hmis_indicators.tsv").open() as f:
         found |= {r["variable"] + end for r in csv.DictReader(f, delimiter="\t")
                   for end in ("_hmis", "_prev_hmis")}
-    return sorted(found) + [f"web_other_table_{n}" for n in range(50)]
+    return (sorted(found) + [f"web_other_table_{n}" for n in range(50)]
+            + [f"upload_other_table_{n}" for n in range(50)])
 
 
 PADDING = _padding()
 STATE_PADDING = [f"web_other_state_{n}" for n in range(20)]
 WEB = "web_deliveries_home_deliveries"
+UPLOAD = "upload_district_data_beds"
 VOLATILE = {"generated_at", "created_at", "cached_at"}
 
 
@@ -96,7 +99,18 @@ def _website_survey(db):
         {"year": "2019-2020"}
 
 
-SURVEYS = {"census+hmis": _census_hmis_survey, "website only": _website_survey}
+def _uploads_survey(db):
+    """Uploaded tables only, district rows (uploads never reach dashboard_state)."""
+    s = new_survey()
+    rows = [{"unique_id": float(uid), "year": "2019-2020", UPLOAD: float(i)}
+            for i, (_, districts) in enumerate(PLACES) for uid, *_ in districts]
+    _put(db, s, pd.DataFrame(rows), store.MASTER)
+    return s, "Bihar", {"suffix": "", "place_key": ["unique_id"], "time": ["year"]}, UPLOAD, \
+        {"year": "2019-2020"}
+
+
+SURVEYS = {"census+hmis": _census_hmis_survey, "website only": _website_survey,
+           "uploads only": _uploads_survey}
 
 
 def _without_volatile(value):
