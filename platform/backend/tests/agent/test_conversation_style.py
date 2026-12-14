@@ -27,9 +27,13 @@ def test_rules_forbid_technical_talk_to_the_user():
     assert "technical" in rules
 
 
-def test_rules_give_the_closest_figure_and_trust_a_tested_condition():
-    rules = BASE_RULES.lower()
-    assert "closest" in rules
+def test_rules_say_not_included_without_extras_and_trust_a_tested_condition():
+    # 2026-12-14 (user): something the survey doesn't hold gets a friendly "not included", nothing else
+    missing_rule = BASE_RULES.lower().split("if the data doesn't have what was asked", 1)[1].split("\n- ", 1)[0]
+    for rules in (missing_rule, query_prompt.RULES.lower(), query_prompt.NOT_IN_SURVEY.lower()):
+        assert "closest" not in rules
+        assert "not included in this survey" in rules
+    assert "follow the \"not included\" rule" in BASE_RULES  # a data question is never "out of scope"
     assert "overrule" in query_prompt.RULES.lower()
 
 

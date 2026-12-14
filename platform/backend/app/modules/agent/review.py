@@ -37,9 +37,8 @@ order, a place a query picked out)? A query's own test (a > b) is exact. If so, 
 the results show.
 {p}. Does it give reasons or causes that nothing listed here shows (timing, rounding, \
 duplicates, corrections)? If so, NOT complete: say "leave out reasons the data doesn't show".
-{q}. If it says the data doesn't have what was asked, does it name the closest figure the data does \
-have, with its value (e.g. hospital admissions when asked about discharges)? If a look-up found one and \
-it doesn't, NOT complete: say "give the closest figure the data has".
+{q}. If it says the data doesn't have what was asked, does it go on to other figures, suggestions or \
+explanations? If so, NOT complete: say "just say kindly that it isn't included in this survey".
 {earlier}
 Question: {question}
 

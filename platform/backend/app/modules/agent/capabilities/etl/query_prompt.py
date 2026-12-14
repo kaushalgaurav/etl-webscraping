@@ -2,6 +2,43 @@
 this survey's own column names (made-up names in examples were copied by the model and
 broke real questions, 2026-12-08)."""
 
+PLACES_LINE = """\
+- places: one row per district (state, district, district_id) with Census 2011 figures and Census
+  rates. Census is 2011, whatever year the question names.
+"""
+HMIS_LINE = """\
+- hmis: one row per district per HMIS period (year like '2019-2020', period like
+  'Full year (Apr–Mar)' or 'Apr–Jun'). HMIS periods are cumulative within a year: pick one year and
+  one period (normally the full year), or group by them. from_previous_columns = true marks
+  earlier-year rows taken from the report's own previous-year columns: the years listed below for
+  hmis all hold values, so a previous year is usually there to compare with.
+"""
+# A survey that merged no Census (or no HMIS): its `places` holds names only (2026-12-14: told it
+# held Census figures, Nima answered "India's population" with a count of the districts).
+PLACES_ONLY = """\
+- places: one row per district (state, district, district_id) only: this survey has no Census figures.
+"""
+HMIS_NONE = "- hmis: not in this survey (no HMIS data was merged).\n"
+SOURCES = {"Census": "Census 2011 (population, literacy, households, workers and other Census figures)",
+           "HMIS": "HMIS (deliveries, immunisation and other monthly health facility reports)"}
+# 2026-12-14 (user): something the survey doesn't hold gets a friendly "not included", nothing else
+NOT_IN_SURVEY = ("A question about these: say kindly, in one short sentence, that it is not included in this "
+                 "survey, and stop there: no other figures, suggestions or explanations. Give such a number "
+                 "never from memory, and never answer with a count or list of places instead.")
+
+
+def missing_sources(view) -> list[str]:
+    """The well-known sources this survey's data doesn't hold, in words."""
+    has_census = any(f.source == "Census" or f.table == "places" for f in view.figures)
+    has_hmis = "hmis" in view.tables
+    return [SOURCES[s] for s, there in (("Census", has_census), ("HMIS", has_hmis)) if not there]
+
+
+def not_in_survey(view) -> str | None:
+    missing = missing_sources(view)
+    return f"Not in this survey: {'; '.join(missing)}. {NOT_IN_SURVEY}" if missing else None
+
+
 RULES = """\
 DATA QUESTIONS: answer them with run_query: one read-only SQL SELECT (DuckDB dialect) over this
 survey's tables. Every number you state must come from a query result. Reason about the question
@@ -9,13 +46,7 @@ yourself; use describe_data to find the figures, and copy column names exactly a
 (never guess a name).
 
 Tables:
-- places: one row per district (state, district, district_id) with Census 2011 figures and Census
-  rates. Census is 2011, whatever year the question names.
-- hmis: one row per district per HMIS period (year like '2019-2020', period like
-  'Full year (Apr–Mar)' or 'Apr–Jun'). HMIS periods are cumulative within a year: pick one year and
-  one period (normally the full year), or group by them. from_previous_columns = true marks
-  earlier-year rows taken from the report's own previous-year columns: the years listed below for
-  hmis all hold values, so a previous year is usually there to compare with.
+""" + PLACES_LINE + HMIS_LINE + """\
 - web: one row per district per year with Website figures, one column per figure (no name/value
   columns: read a figure by its column name).
 - state_figures (state, year, figure, kind, unit, value): live feeds' own state values.
@@ -82,8 +113,9 @@ How the data combines:
 - A state's own value set beside the sum of its districts: read both in one query; a gap is what the
   source doesn't put under a listed district (its note says how many districts it lists).
 - A card the source shows as "% A vs B" is its own % figure (describe_data shows it); B is its base.
-- If the data can't answer (the figure, place or year isn't there), say so and give the closest
-  figure it does have, with its value; never guess.
+- If the data can't answer (the figure or place isn't there), say kindly, in one short sentence, that it
+  is not included in this survey, and stop there: no other figures, suggestions or explanations; never
+  guess.
 """
 
 
@@ -187,10 +219,16 @@ def _examples(view) -> list[str]:
 
 
 def rules(view) -> str:
+    text = RULES
+    missing = missing_sources(view)
+    if SOURCES["Census"] in missing:
+        text = text.replace(PLACES_LINE, PLACES_ONLY, 1)
+    if SOURCES["HMIS"] in missing:
+        text = text.replace(HMIS_LINE, HMIS_NONE, 1)
     examples = _examples(view)
     if not examples:
-        return RULES
-    return RULES + "\nExamples with this survey's columns:\n" + "\n".join(
+        return text
+    return text + "\nExamples with this survey's columns:\n" + "\n".join(
         f"{i}. {e}" for i, e in enumerate(examples, 1)) + "\n"
 
 
@@ -206,4 +244,6 @@ def data_line(view) -> str:
         if name in ("web", "state_figures") and "year" in frame.columns and not frame.empty:
             extra = "; years " + ", ".join(sorted(set(frame["year"].dropna().astype(str))))
         parts.append(f"- {name}: {len(frame)} rows{extra}")
-    return "This survey's tables:\n" + "\n".join(parts) + f"\n{len(view.figures)} figures in the catalogue."
+    missing = not_in_survey(view)
+    return ("This survey's tables:\n" + "\n".join(parts) + f"\n{len(view.figures)} figures in the catalogue."
+            + (f"\n{missing}" if missing else ""))

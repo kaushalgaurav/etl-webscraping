@@ -10,6 +10,7 @@ import re
 
 from sqlalchemy.orm import Session
 
+from app.modules.agent.capabilities.etl import query_prompt
 from app.modules.agent.capability import Tool, ToolError
 from app.modules.agent.query import checks, engine
 from app.modules.agent.query.view import SurveyView, get_view
@@ -74,6 +75,8 @@ def describe_data(db: Session, scope: AgentScope, args: dict) -> dict:
            "not_an_answer": True}   # what the data holds, never shown as an answer
     if len(found) > FIGURE_LIMIT:
         out["more"] = f"{len(found) - FIGURE_LIMIT} more; narrow with text"
+    if missing := query_prompt.not_in_survey(view):
+        out["not_in_survey"] = missing
     return out
 
 

@@ -281,9 +281,11 @@ def test_the_reviewer_sees_the_result_rows_and_checks_the_answer_against_them(db
     assert "contradict" in prompt
 
 
-def test_the_reviewer_sends_back_reasons_and_missing_data_without_the_closest_figure():
+def test_the_reviewer_sends_back_reasons_and_extras_beside_not_included():
     from app.modules.agent import review
-    assert "reasons" in review.REVIEW and "closest" in review.REVIEW
+    assert "reasons" in review.REVIEW
+    # 2026-12-14 (user): something the survey doesn't hold gets "not included", nothing else
+    assert "closest" not in review.REVIEW and "isn't included in this survey" in review.REVIEW
 
 
 def test_result_rows_for_the_reviewer_are_short():
