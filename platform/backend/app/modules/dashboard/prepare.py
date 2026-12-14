@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.llm import client as llm
 from app.llm.jsonreply import json_reply
-from app.models import DashFigureMeta, DashPrepareRun, WebTable
+from app.models import DashFigureMeta, DashPrepareRun, UploadTable, WebTable
 from app.modules.dashboard import context, meaning
 from app.modules.dashboard_report import service as report_service
 from app.modules.dashboard_report.figures import Figure
@@ -118,9 +118,12 @@ def suggest(figures: list[Figure], headings: list[str], tables: dict[str, str] |
 def _web_tables(db: Session, survey_id: int, figures: list[Figure]) -> tuple[dict[str, str], list[str]]:
     """(figure id -> table name, page headings)."""
     from app.modules.dashboard_report import webinfo
-    info = webinfo.web_info(db, survey_id, [c for f in figures for c in f.columns])
+    info = webinfo.table_info(db, survey_id, [c for f in figures for c in f.columns])
     tables = {f.id: info[f.columns[0]].table_name for f in figures if f.columns and f.columns[0] in info}
-    names = sorted({t.name for t in db.query(WebTable).filter(WebTable.survey_id == survey_id).all()})
+    names = sorted(
+        {t.name for t in db.query(WebTable).filter(WebTable.survey_id == survey_id).all()}
+        | {t.name for t in db.query(UploadTable).filter(UploadTable.survey_id == survey_id).all()}
+    )
     return tables, names
 
 
@@ -148,7 +151,7 @@ def run(db: Session, survey_id: int, job_id: str | None = None) -> dict:
     # saved meanwhile is seen (and never overwritten) and its row is not added twice.
     db.expire_all()
     rows = _stored_rows(db, survey_id)
-    meanings = meaning.resolve(ctx.figures, meaning._stored_from(rows.values()), meaning.web_fields(db, survey_id))
+    meanings = meaning.resolve(ctx.figures, meaning._stored_from(rows.values()), meaning.table_fields(db, survey_id))
     written = 0
     if guesses is not None:
         for g in guesses.figures:
@@ -180,7 +183,7 @@ def run(db: Session, survey_id: int, job_id: str | None = None) -> dict:
                 db.add(row)
                 rows[m.key] = row
             rows[m.key].fingerprint = fingerprint(f, tables.get(f.id))
-    after = meaning.resolve(ctx.figures, meaning._stored_from(rows.values()), meaning.web_fields(db, survey_id))
+    after = meaning.resolve(ctx.figures, meaning._stored_from(rows.values()), meaning.table_fields(db, survey_id))
     merged = context.latest_merge(db, survey_id)
     summary = {"figures": len(ctx.figures),
                "from_dictionary": sum(1 for m in after.values() if m.how.get("direction") == "dictionary"),
@@ -200,7 +203,7 @@ def enqueue_after_merge(db: Session, survey_id: int | None) -> None:
     if not survey_id:
         return
     try:
-        meaning.record_web_fields(db, survey_id, context.latest_merge(db, survey_id))
+        meaning.record_table_fields(db, survey_id, context.latest_merge(db, survey_id))
     except (ProgrammingError, OperationalError) as exc:
         db.rollback()
         log.warning("dashboard column keys not recorded for survey %s: %s", survey_id, exc)

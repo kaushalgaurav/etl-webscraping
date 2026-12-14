@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.models import DashKpi
 from app.modules.dashboard_report.figures import Figure, group_of
+from app.modules.merging import figure_kinds
 
 log = logging.getLogger(__name__)
 PREFIX = "kpi_"
@@ -55,10 +56,9 @@ def version(db: Session, survey_id: int) -> tuple:
 
 def column_of(key: str, stored: str, web_fields: dict[str, str]) -> str:
     """The merged column a part now lives in: its stable key's column, else the stored one."""
-    if key.startswith("web:"):
-        wanted = key[len("web:"):]
+    if any(key.startswith(f"{k.key_kind}:") for k in figure_kinds.KINDS):
         for column, found in web_fields.items():
-            if found == wanted:
+            if found == key or (key.startswith("web:") and found == key[len("web:"):]):
                 return column
     return stored
 
@@ -100,9 +100,9 @@ def figures(db: Session, survey_id: int, catalogue: list[Figure], filled: set[st
     rows = added_rows(db, survey_id)
     if not rows:
         return []
-    from app.modules.dashboard.meaning import web_fields   # avoids an import cycle
+    from app.modules.dashboard.meaning import table_fields   # avoids an import cycle
 
-    fields = web_fields(db, survey_id)
+    fields = table_fields(db, survey_id)
     parts = {f.columns[0]: f for f in catalogue if len(f.columns) == 1}
     out = []
     for row in rows:

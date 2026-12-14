@@ -82,7 +82,7 @@ def version(db: Session, survey_id: int) -> int:
 
 def key_maps(db: Session, survey_id: int, figures: list[figs.Figure]) -> tuple[dict[str, str], dict[str, str]]:
     """(figure id -> stable key, stable key -> figure id)."""
-    web = meaning.web_fields(db, survey_id)
+    web = meaning.table_fields(db, survey_id)
     to_key = {f.id: meaning.stable_key(f, web) for f in figures}
     return to_key, {k: i for i, k in to_key.items()}
 

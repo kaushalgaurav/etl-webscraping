@@ -19,9 +19,10 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.constants import indicator_dictionary as dictionary
-from app.models import DashColumnKeys, DashFigureMeta, WebMaster, WebTable
+from app.models import DashColumnKeys, DashFigureMeta, UploadMaster, UploadTable, WebMaster, WebTable
 from app.modules.dashboard_report.figures import Figure
-from app.modules.merging.web_join import merged_column
+from app.modules.merging import figure_kinds
+from app.modules.merging.figure_kinds import UPLOAD_KIND, WEB_KIND
 
 log = logging.getLogger(__name__)
 
@@ -45,15 +46,25 @@ class Meaning:
     how: dict[str, str] = field(default_factory=dict)
 
 
-def stable_key(figure: Figure, web_tables: dict[str, str]) -> str:
-    """`web_tables`: merged column -> "<table external id>:<field>"."""
+def stable_key(figure: Figure, fields: dict[str, str]) -> str:
+    """`fields`: merged column -> "<key_kind>:<table external id>:<field>" (or legacy "<ext>:<field>")."""
     if figure.added:
         return figure.id   # kpi_<external id>: stable on its own
-    if figure.derived and figure.columns and figure.columns[0] in web_tables:
-        external = web_tables[figure.columns[0]].split(":", 1)[0]
+    if figure.derived and figure.columns and figure.columns[0] in fields:
+        val = fields[figure.columns[0]]
+        if any(val.startswith(f"{k.key_kind}:") for k in figure_kinds.KINDS):
+            kind_part, rest = val.split(":", 1)
+            external = rest.split(":", 1)[0]
+            if kind_part == WEB_KIND.key_kind:
+                return f"rate:{figure.concept}:{external}"
+            return f"rate:{figure.concept}:{kind_part}:{external}"
+        external = val.split(":", 1)[0]
         return f"rate:{figure.concept}:{external}"
-    if figure.id in web_tables:
-        return f"web:{web_tables[figure.id]}"
+    if figure.id in fields:
+        val = fields[figure.id]
+        if any(val.startswith(f"{k.key_kind}:") for k in figure_kinds.KINDS):
+            return val
+        return f"web:{val}"
     return figure.id
 
 
@@ -122,52 +133,92 @@ def _stored_from(rows) -> dict[str, dict]:
                            "step_order": r.step_order} for r in rows}
 
 
-def web_fields(db: Session, survey_id: int) -> dict[str, str]:
-    """Merged column -> "<table external id>:<field>" for the survey's Website tables.
-    The field is the stored figure's key (feeds) or its indicator name (tables).
+def _with_kind_prefix(val: str) -> str:
+    if any(val.startswith(f"{k.key_kind}:") for k in figure_kinds.KINDS):
+        return val
+    return f"web:{val}"
+
+
+def table_fields(db: Session, survey_id: int) -> dict[str, str]:
+    """Merged column -> "<key_kind>:<table external id>:<field>" for Website and uploaded tables.
 
     The columns recorded right after the latest merge win: dashboard_master keeps
     a renamed table's (or feed figure's) old column until the next merge, and the
     current names would no longer match it."""
-    return {**current_web_fields(db, survey_id), **recorded_web_fields(db, survey_id)}
+    return {**current_table_fields(db, survey_id), **recorded_table_fields(db, survey_id)}
 
 
-def recorded_web_fields(db: Session, survey_id: int) -> dict[str, str]:
+def recorded_table_fields(db: Session, survey_id: int) -> dict[str, str]:
     try:
         row = db.query(DashColumnKeys).filter(DashColumnKeys.survey_id == survey_id).first()
     except (ProgrammingError, OperationalError):
         db.rollback()
         return {}
-    return dict(row.keys or {}) if row else {}
+    return {col: _with_kind_prefix(val) for col, val in (row.keys or {}).items()} if row else {}
 
 
-def record_web_fields(db: Session, survey_id: int, merged_dataset_id: str | None) -> None:
-    """Remember the merged Website columns as they are right after a merge."""
+def record_table_fields(db: Session, survey_id: int, merged_dataset_id: str | None) -> None:
+    """Remember the merged Website and uploaded columns as they are right after a merge."""
     row = db.query(DashColumnKeys).filter(DashColumnKeys.survey_id == survey_id).first()
     if row is None:
         row = DashColumnKeys(survey_id=survey_id)
         db.add(row)
-    row.keys = current_web_fields(db, survey_id)
+    row.keys = current_table_fields(db, survey_id)
     row.merged_dataset_id = merged_dataset_id
     db.commit()
 
 
-def current_web_fields(db: Session, survey_id: int) -> dict[str, str]:
+def current_table_fields(db: Session, survey_id: int) -> dict[str, str]:
     """Merged column -> key by the tables' current names (what the next merge will write)."""
     # Distinct (table id, indicator) pairs only: Postgres can't DISTINCT over JSON columns.
-    pairs = (db.query(WebMaster.web_table_id, WebMaster.indicator)
-             .join(WebTable, WebMaster.web_table_id == WebTable.id)
-             .filter(WebTable.survey_id == survey_id).distinct().all())
-    tables = {t.id: t for t in db.query(WebTable).filter(WebTable.survey_id == survey_id).all()}
-    out = {}
-    for table_id, indicator in pairs:
-        table = tables.get(table_id)
+    out: dict[str, str] = {}
+    web_pairs = (db.query(WebMaster.web_table_id, WebMaster.indicator)
+                 .join(WebTable, WebMaster.web_table_id == WebTable.id)
+                 .filter(WebTable.survey_id == survey_id).distinct().all())
+    web_tables = {t.id: t for t in db.query(WebTable).filter(WebTable.survey_id == survey_id).all()}
+    for table_id, indicator in web_pairs:
+        table = web_tables.get(table_id)
         if table is None:
             continue
         meta = table.indicator_meta or {}
         name = next((k for k, m in meta.items() if (m or {}).get("name") == indicator), indicator)
-        out[merged_column(table.name, indicator)] = f"{table.key}:{name}"
+        out[figure_kinds.merged_column(WEB_KIND, table.name, indicator)] = f"{WEB_KIND.key_kind}:{table.key}:{name}"
+
+    upload_pairs = (db.query(UploadMaster.upload_table_id, UploadMaster.indicator)
+                    .join(UploadTable, UploadMaster.upload_table_id == UploadTable.id)
+                    .filter(UploadTable.survey_id == survey_id).distinct().all())
+    upload_tables = {t.id: t for t in db.query(UploadTable).filter(UploadTable.survey_id == survey_id).all()}
+    for table_id, indicator in upload_pairs:
+        table = upload_tables.get(table_id)
+        if table is None:
+            continue
+        out[figure_kinds.merged_column(UPLOAD_KIND, table.name, indicator)] = (
+            f"{UPLOAD_KIND.key_kind}:{table.key}:{indicator}"
+        )
     return out
+
+
+def web_fields(db: Session, survey_id: int) -> dict[str, str]:
+    """Website-only wrapper returning '<table external id>:<field>'."""
+    return {col: val.split(":", 1)[1]
+            for col, val in table_fields(db, survey_id).items()
+            if val.startswith(f"{WEB_KIND.key_kind}:")}
+
+
+def recorded_web_fields(db: Session, survey_id: int) -> dict[str, str]:
+    return {col: val.split(":", 1)[1]
+            for col, val in recorded_table_fields(db, survey_id).items()
+            if val.startswith(f"{WEB_KIND.key_kind}:")}
+
+
+def record_web_fields(db: Session, survey_id: int, merged_dataset_id: str | None) -> None:
+    record_table_fields(db, survey_id, merged_dataset_id)
+
+
+def current_web_fields(db: Session, survey_id: int) -> dict[str, str]:
+    return {col: val.split(":", 1)[1]
+            for col, val in current_table_fields(db, survey_id).items()
+            if val.startswith(f"{WEB_KIND.key_kind}:")}
 
 
 def load(db: Session, survey_id: int, figures: list[Figure]) -> dict[str, Meaning]:
@@ -180,7 +231,7 @@ def load(db: Session, survey_id: int, figures: list[Figure]) -> dict[str, Meanin
             log.warning("dash_figure_meta is missing (migration c91d2e7a5f30 not applied?): %s", exc)
             _warned = True
         stored = {}
-    return resolve(figures, stored, web_fields(db, survey_id))
+    return resolve(figures, stored, table_fields(db, survey_id))
 
 
 def themes(meanings: dict[str, Meaning]) -> dict[str, str]:
