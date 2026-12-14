@@ -154,3 +154,45 @@ def test_no_files_without_uploads(db):
 
 def test_hindi_uploaded_files_line():
     assert i18n.text("hi")("Uploaded files: {files}", files="a.xlsx") == "अपलोड की गई फ़ाइलें: a.xlsx"
+
+
+def _fig(column: str, label: str, group: str, kind: str = "count", direction: str = "neutral"):
+    table = column.split("_")[1]
+    return figs.Figure(id=column, label=label, group=group, unit="", kind=kind, direction=direction,
+                       spec={"id": column, "aggregation": "sum", "numerator": column},
+                       columns=[column], table_id=f"upload:{table}" if group == "Uploaded file" else 1)
+
+
+def test_cards_take_one_figure_per_uploaded_table():
+    """Final review: uploaded figures get the Website treatment: one card per table first."""
+    many = [_fig(f"upload_beds_f{i}", f"Beds · F{i}", "Uploaded file") for i in range(6)]
+    other = _fig("upload_staff_doctors", "Staff · Doctors", "Uploaded file")
+    cards = figs.default_cards(many + [other])
+    assert cards[:2] == ["upload_beds_f0", "upload_staff_doctors"]
+
+
+def test_same_table_name_on_web_and_upload_are_separate_tables_for_cards():
+    web = [_fig(f"web_beds_f{i}", f"Beds · F{i}", "Website") for i in range(6)]
+    u = _fig("upload_beds_f0", "Beds · F0", "Uploaded file")
+    assert figs.default_cards(web + [u])[:2] == ["web_beds_f0", "upload_beds_f0"]
+
+
+def test_uploaded_rate_can_be_the_headline():
+    count = _fig("upload_beds_beds", "Beds · Beds", "Uploaded file")
+    rate = _fig("upload_beds_occupancy", "Beds · Occupancy", "Uploaded file", kind="rate", direction="up")
+    assert figs.default_headline([count, rate], ["upload_beds_beds"]) == "upload_beds_occupancy"
+
+
+def test_website_label_kept_when_a_same_named_file_is_uploaded(db):
+    """Final review: an upload never renames a Website figure; the uploaded one says what it is."""
+    s = new_survey()
+    w = saved_table(db, s, ["District", "Beds"], [["Patna", "10"]], name="beds", year="2019-2020")
+    web_service.build_clean(db, survey_id=s, table=w.key)
+    web_service.build_master(db, survey_id=s, table=w.key)
+    u = save_upload(db, s, ["District", "Beds"], [["Patna", "5"]],
+                    name="beds.csv", year="2019-2020", table_name="beds")
+    run.run_merge(db, {"survey_id": s, "connectors": [], "web_tables": [w.key],
+                       "upload_tables": [u.key]})
+    labels = {f.id: f.label for f in report_service.load_context(db, s).figures}
+    assert labels["web_beds_beds"] == "Beds"
+    assert labels["upload_beds_beds"] == "Beds (uploaded file)"

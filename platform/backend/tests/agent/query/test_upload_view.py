@@ -99,3 +99,39 @@ def test_flagged_values_rule(db):
         checks.check(sv, f"SELECT district, {fig.name} FROM uploads ORDER BY {fig.name} DESC")
     checks.check(sv, f"SELECT district, {fig.name} FROM uploads WHERE {fig.flag_column} IS NULL "
                      f"ORDER BY {fig.name} DESC")
+
+
+def _two_years_with_hmis_periods(db):
+    """A survey where HMIS has two periods in a year, an uploaded table and a Website table
+    over two years each."""
+    from tests.web_warehouse.test_merge import put_master, web
+
+    s = new_survey()
+    put_master("hmis_master", [
+        {"survey_id": s, "unique_id": PATNA, "report_year": "2019-2020", "period": "MonthUpToJune", "deliveries": 3.0},
+        {"survey_id": s, "unique_id": PATNA, "report_year": "2019-2020", "period": "MonthUpToMarch", "deliveries": 8.0}])
+    uploads = [save_upload(db, s, ["District", "Beds"], [["Patna", v]], name=f"beds{y[:4]}.csv",
+                           year=y, table_name="Beds") for y, v in (("2019-2020", "5"), ("2020-2021", "9"))]
+    sites = [web(db, s, [["Patna", v]], name="Deliveries", year=y)
+             for y, v in (("2019-2020", "4"), ("2020-2021", "6"))]
+    run.run_merge(db, {"survey_id": s, "connectors": ["hmis"], "upload_tables": [u.key for u in uploads],
+                       "web_tables": [w.key for w in sites]})
+    return s
+
+
+@pytest.mark.parametrize("table,column", [("uploads", "upload_beds_beds"),
+                                          ("web", "web_deliveries_home_deliveries")])
+def test_change_between_years_allowed_without_periods(db, table, column):
+    """Final review: web and uploads have no period, so the CASE form the refusal recommends
+    runs even where HMIS has several periods in a year; a plain sum over years is refused."""
+    s = _two_years_with_hmis_periods(db)
+    fig = next(f for f in view_mod.get_view(db, s).figures if f.column == column)
+    scope = AgentScope(partner_id=1, user_id="u1", survey_id=s)
+    change = query_tools.run_query(db, scope, {
+        "sql": f"SELECT SUM(CASE WHEN year = '2019-2020' THEN {fig.name} END) AS a, "
+               f"SUM(CASE WHEN year = '2020-2021' THEN {fig.name} END) AS b FROM {table}",
+        "explain": "Change between years"})
+    assert change["rows"][0]["a"] < change["rows"][0]["b"]
+    with pytest.raises(query_tools.ToolError, match="years"):
+        query_tools.run_query(db, scope, {"sql": f"SELECT SUM({fig.name}) AS t FROM {table}",
+                                          "explain": "Sum across years"})

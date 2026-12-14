@@ -421,8 +421,9 @@ def derived_rates(figures: list[Figure], totals: dict[str, float] | None = None)
 
 
 def _unique_web_labels(figures: list[Figure], web_labels: dict[str, str]) -> None:
-    """Two Website or uploaded figures never share a name: first '<table> · <figure>', then,
-    if they still match (copies of one table), ' (2)', ' (3)' in order."""
+    """Two Website or uploaded figures never share a name: first '<table> · <figure>'; then an
+    uploaded figure sharing a Website one's name says so (' (uploaded file)'), so an upload
+    never renames a Website figure; then copies of one table get ' (2)', ' (3)' in order."""
     def groups() -> list[list[Figure]]:
         seen: dict[str, list[Figure]] = {}
         for f in figures:
@@ -435,17 +436,29 @@ def _unique_web_labels(figures: list[Figure], web_labels: dict[str, str]) -> Non
             if f.id in web_labels:
                 f.label = _fallback_label(web_labels[f.id])
     for same in groups():
+        if len({f.group for f in same}) > 1:
+            for f in same:
+                if figure_kinds.kind_of_group(f.group) is figure_kinds.UPLOAD_KIND:
+                    f.label = f"{f.label} ({figure_kinds.UPLOAD_KIND.group.lower()})"
+    for same in groups():
         for n, f in enumerate(same[1:], start=2):
             f.label = f"{f.label} ({n})"
 
 
+def _from_table(figure: Figure) -> bool:
+    """A Website or uploaded figure: one table someone gave us (spec §9: treated alike)."""
+    return figure_kinds.is_table_group(figure.group)
+
+
 def _table_of(figure: Figure) -> str:
-    return figure.label.partition(" · ")[0] if figure.group == "Website" else figure.id
+    """Which table a figure is from, for "one card per table" (a Website and an uploaded
+    table may share a name: their group keeps them apart)."""
+    return f"{figure.group}:{figure.label.partition(' · ')[0]}" if _from_table(figure) else figure.id
 
 
 def default_cards(figures: list[Figure]) -> list[str]:
-    """nimbli's six when present, filled with other named figures, then Website
-    figures (one per table, those with district values first), then anything
+    """nimbli's six when present, filled with other named figures, then Website and
+    uploaded figures (one per table, those with district values first), then anything
     else, up to six. Added KPIs are never picked by default: a person puts one on a
     card in Configure."""
     figures = [f for f in figures if not f.added]
@@ -453,8 +466,8 @@ def default_cards(figures: list[Figure]) -> list[str]:
     chosen = [i for i in DEFAULT_CARDS if i in ids]
     tables = set()
     preferences = (lambda f: f.named, lambda f: f.derived,
-                   lambda f: f.group == "Website" and not f.state_only,
-                   lambda f: f.group == "Website", lambda f: True)
+                   lambda f: _from_table(f) and not f.state_only,
+                   _from_table, lambda f: True)
     for pass_no, preference in enumerate(preferences):
         for figure in figures:
             if len(chosen) >= 6:
@@ -473,9 +486,9 @@ def default_headline(figures: list[Figure], cards: list[str]) -> str | None:
     if DEFAULT_HEADLINE in by_id:
         return DEFAULT_HEADLINE
     if not any(f.named for f in figures):
-        # Website data: a rate with a direction compares places fairly; a raw count doesn't.
+        # Website / uploaded data: a rate with a direction compares places fairly; a raw count doesn't.
         for preferred in (lambda f: f.derived and f.direction != "neutral",
-                          lambda f: f.group == "Website" and f.kind == "rate" and f.direction != "neutral"
+                          lambda f: _from_table(f) and f.kind == "rate" and f.direction != "neutral"
                           and not f.state_only):
             pick = next((f.id for f in figures if preferred(f)), None)
             if pick:

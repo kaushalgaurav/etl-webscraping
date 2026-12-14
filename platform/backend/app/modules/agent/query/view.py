@@ -283,6 +283,9 @@ class _Builder:
                            pd.DataFrame({c: _numeric(rows[c]) if c in rows.columns
                                          else pd.Series(float("nan"), index=rows.index)
                                          for c in wanted}, index=rows.index)], axis=1)
+        # The merge repeats a table's value on every HMIS period row of its district and year:
+        # one row per district per year, or a sum counts it once per period.
+        frame = frame.groupby(["unique_id", "year"], as_index=False, dropna=False, sort=False).first()
         frame = self._join_census(frame, places, [c for _, (n, d, _) in list(computed.items())
                                                   + list(pairs.items()) for c in (n, d)])
         for fid, (num, den, scale) in computed.items():

@@ -191,9 +191,11 @@ def _case_pins(fn: dict) -> list[dict[str, set]] | None:
     return pins if pins and all("year" in p for p in pins) else None
 
 
-def _cases_fix_years(view: SurveyView, q: _Query, select: dict, pinned: dict, grouped: set) -> bool:
-    """Every aggregate of `select` reads one year (and one period where that year has several)
-    through its own CASE: a change between years worked out in one query."""
+def _cases_fix_years(view: SurveyView, q: _Query, select: dict, pinned: dict, grouped: set,
+                     periods: bool = True) -> bool:
+    """Every aggregate of `select` reads one year (and, with `periods` (hmis), one period where
+    that year has several) through its own CASE: a change between years worked out in one
+    query. Tables without periods (web, uploads) need the year only."""
     aggregates = list(q.functions(select, AGGREGATES))
     if not aggregates:
         return False
@@ -201,9 +203,11 @@ def _cases_fix_years(view: SurveyView, q: _Query, select: dict, pinned: dict, gr
         pins = _case_pins(fn)
         if pins is None:
             return False
+        if not periods:
+            continue
         for p in pins:
-            periods = view.hmis_periods.get(next(iter(p["year"])), [])
-            if len(periods) > 1 and "period" not in p and "period" not in pinned and "period" not in grouped:
+            in_year = view.hmis_periods.get(next(iter(p["year"])), [])
+            if len(in_year) > 1 and "period" not in p and "period" not in pinned and "period" not in grouped:
                 return False
     return True
 
@@ -224,7 +228,8 @@ def _check_periods(view: SurveyView, q: _Query) -> None:
                 continue
             pinned = _pinned(select.get("where_clause"))
             year = next(iter(pinned["year"])) if "year" in pinned else None
-            if year is None and "year" not in grouped and not _cases_fix_years(view, q, select, pinned, grouped):
+            if year is None and "year" not in grouped and \
+                    not _cases_fix_years(view, q, select, pinned, grouped, periods=False):
                 raise QueryRefused(
                     f"{table} holds several years ({', '.join(years)}); adding or counting across them mixes "
                     "years. Pick one: WHERE year = '…' (with AND), GROUP BY year, or for a change between "
