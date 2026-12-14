@@ -12,10 +12,11 @@ from app.modules.dashboard_report import added_kpis
 from app.modules.dashboard_report import figures as figs
 from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report import webinfo
+from app.modules.upload_warehouse import unmatched as upload_unmatched
 from app.modules.web_warehouse import unmatched
 from app.modules.dashboard_report.summary import Context, SummaryError, build
 from app.modules.live_feeds import state_dashboard
-from app.modules.merging import survey, web_join
+from app.modules.merging import figure_kinds, survey, web_join
 
 INDIA = "All India"
 
@@ -35,7 +36,7 @@ def load_context(db: Session, survey_id: int) -> Context:
     columns = list(df.columns if df is not None else []) + list(state_df.columns)
     labels = web_join.column_labels(db, survey_id, columns)
     kinds = state_dashboard.column_kinds(db, survey_id)
-    info = webinfo.web_info(db, survey_id, columns)
+    info = webinfo.table_info(db, survey_id, columns)
     figures = figs.catalog(df, state_df, labels, kinds, info)
     if df is not None:
         figures += added_kpis.figures(db, survey_id, figures, set(df.columns[df.notna().any()]))
@@ -51,16 +52,18 @@ def load_context(db: Session, survey_id: int) -> Context:
               .filter(Dataset.table_name == survey.DASHBOARD_TABLE, Dataset.survey_id == survey_id)
               .order_by(Dataset.created_at.desc()).first())
     merged_at = merged[0].strftime("%d %b %Y") if merged and merged[0] else None
+    both = {(u["name"], u.get("state")): u
+            for u in unmatched.unmatched_places(db, survey_id) + upload_unmatched.unmatched_places(db, survey_id)}
     return Context(survey_id=survey_id, df=df, state_df=state_df, figures=figures, slices=slices,
                    sources=sources, dims=dims, merged_at=merged_at, filled=filled,
-                   unmatched=unmatched.unmatched_places(db, survey_id))
+                   unmatched=sorted(both.values(), key=lambda e: (e["name"], e.get("state") or "")))
 
 
 def relabel_undated(slices: list[fr.Slice], figures: list[figs.Figure], *, has_main: bool) -> list[fr.Slice]:
     """A Website-only survey whose figures all come from sources without a period
     (live feeds read "as published") is labelled by when it was read, never as a
     financial year's value. Keys stay the same (callers store them)."""
-    web = [f for f in figures if f.group == "Website" and not f.derived]
+    web = [f for f in figures if figure_kinds.is_table_group(f.group) and not f.derived]
     if has_main or not web or not all(f.undated and f.period_text for f in web) or not slices:
         return slices
     day = max(_day(f.period_text) for f in web)

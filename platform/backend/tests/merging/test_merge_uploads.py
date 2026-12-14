@@ -1,6 +1,7 @@
 """Tests for merging uploaded tables as upload_<table>_<indicator> figures."""
 import io
 
+import pandas as pd
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import inspect, text
@@ -21,7 +22,12 @@ COL = "upload_beds_beds"
 def save_upload(db, survey_id: int, header: list[str], rows: list[list[str]],
                 name: str = "beds.csv", year: str = "2019-2020",
                 table_name: str | None = None) -> UploadTable:
-    body = "\n".join(",".join(f'"{c}"' for c in r) for r in [header, *rows]).encode()
+    if name.lower().endswith((".xlsx", ".xls")):
+        buf = io.BytesIO()
+        pd.DataFrame(rows, columns=header).to_excel(buf, index=False)
+        body = buf.getvalue()
+    else:
+        body = "\n".join(",".join(f'"{c}"' for c in r) for r in [header, *rows]).encode()
     batch, files = service.create_batch(db, [{"name": name, "size": len(body)}])
     storage.save_local(files[0], io.BytesIO(body), 10_000_000)
     service.start(db, batch.key)

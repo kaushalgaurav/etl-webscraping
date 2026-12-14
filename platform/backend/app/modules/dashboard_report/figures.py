@@ -22,6 +22,7 @@ import pandas as pd
 from app.constants import dashboard_kpis, hmis_indicators, hmis_pct_formulas
 from app.constants import indicator_dictionary as dictionary
 from app.modules.dashboard_report import frame as fr
+from app.modules.merging import figure_kinds
 
 # nimbli's six dashboard cards, in its order.
 DEFAULT_CARDS = ["KPI-01", "KPI-03", "KPI-10", "KPI-12", "KPI-21", "KPI-23"]
@@ -42,8 +43,8 @@ _WEB_NOT_FIGURE = re.compile(r"(^|_)(code|lat|lon|latitude|longitude|pin|pincode
 
 
 def _skip(column: str) -> bool:
-    if column.startswith("web_"):
-        return column in _WEB_IDENTITY or bool(_WEB_NOT_FIGURE.search(column))
+    if figure_kinds.kind_of(column) is not None:
+        return figure_kinds.is_place_column(column) or bool(_WEB_NOT_FIGURE.search(column))
     return bool(_SKIP.search(column))
 
 
@@ -100,8 +101,9 @@ class Figure:
 
 
 def group_of(column: str) -> str:
-    if column.startswith("web_"):
-        return "Website"
+    kind = figure_kinds.kind_of(column)
+    if kind is not None:
+        return kind.group
     if column.endswith("_hmis"):
         return "HMIS"
     if column.endswith("_census"):
@@ -272,14 +274,15 @@ def catalog(df: pd.DataFrame | None, state_df: pd.DataFrame | None = None,
     state_columns: set[str] = set()
     if state_df is not None and not state_df.empty:
         state_columns = {c for c in state_df.columns
-                         if c.startswith("web_") and state_df[c].notna().any()}
+                         if figure_kinds.is_table_figure(c) and state_df[c].notna().any()}
 
     for column in sorted(numeric | state_columns):
         group = group_of(column)
         state_only = column in state_columns and column not in numeric
-        if group == "Website":
-            out.append(_web_figure(column, web_labels.get(column), web_kinds.get(column),
-                                   web_info.get(column), state_only))
+        table_kind = figure_kinds.kind_of(column)
+        if table_kind is not None:
+            out.append(_table_figure(table_kind, column, web_labels.get(column), web_kinds.get(column),
+                                     web_info.get(column), state_only))
             continue
         kind = web_kinds.get(column) if web_kinds.get(column) in ("count", "rate") else _kind_from_name(column)
         if group == "HMIS":
@@ -321,14 +324,15 @@ def _weigh_hmis_percentages(figures: list[Figure], df: pd.DataFrame) -> None:
         f.columns = [numerator, denominator]
 
 
-def _web_figure(column: str, raw_label: str | None, stored_kind: str | None, info, state_only: bool) -> Figure:
-    """A Website figure, read through the indicator dictionary. Kind: a person's
+def _table_figure(table_kind: figure_kinds.TableKind, column: str, raw_label: str | None,
+                  stored_kind: str | None, info, state_only: bool) -> Figure:
+    """A Website or uploaded figure, read through the indicator dictionary. Kind: a person's
     choice (Rename) first, then rate words in the name, then the dictionary,
     then what Save stored, then the column name."""
     # The figure's own name decides (its table's name only stands in when the figure's
     # name is technical, which clean_web_label already did): a part of a table never
     # takes on the whole table's meaning, nor its rate words.
-    label = clean_web_label(raw_label) if raw_label else _humanise(column[len("web_"):])
+    label = clean_web_label(raw_label) if raw_label else _humanise(column[len(table_kind.prefix):])
     concept = dictionary.match(label)
     if info is not None and info.admin_kind and info.kind in ("count", "rate"):
         kind = info.kind
@@ -346,16 +350,25 @@ def _web_figure(column: str, raw_label: str | None, stored_kind: str | None, inf
         else ""
     spec = None if state_only else {"id": column, "aggregation": "mean" if kind == "rate" else "sum",
                                     "numerator": column}
-    return Figure(id=column, label=label, group="Website", unit=unit, kind=kind, direction=direction,
-                  spec=spec, columns=[column], state_only=state_only, domain="Website",
-                  concept=concept.id if concept else None, period_type=period_type,
-                  period_text=period_text(info, period_type), undated=bool(info and info.undated),
-                  table_id=info.table_id if info else None, site=info.site if info else None)
+    table_id = (info.table_id if table_kind is figure_kinds.WEB_KIND
+                else f"{table_kind.key}:{info.table_id}") if info else None
+    return Figure(id=column, label=label, group=table_kind.group, unit=unit, kind=kind,
+                  direction=direction, spec=spec, columns=[column], state_only=state_only,
+                  domain=table_kind.group, concept=concept.id if concept else None,
+                  period_type=period_type, period_text=period_text(info, period_type),
+                  undated=bool(info and info.undated), table_id=table_id,
+                  site=info.site if info else None)
+
+
+def _web_figure(column: str, raw_label: str | None, stored_kind: str | None, info, state_only: bool) -> Figure:
+    return _table_figure(figure_kinds.WEB_KIND, column, raw_label, stored_kind, info, state_only)
 
 
 def _pairable(num: Figure, den: Figure) -> bool:
     """Same table, or same site with the same kind of total (spec: a rate never mixes
     period types or sources)."""
+    if num.group != den.group:
+        return False
     if num.table_id is not None and num.table_id == den.table_id:
         return True
     return (num.site is not None and num.site == den.site and num.undated == den.undated
@@ -364,12 +377,12 @@ def _pairable(num: Figure, den: Figure) -> bool:
 
 def derived_rates(figures: list[Figure], totals: dict[str, float] | None = None) -> list[Figure]:
     """One rate per dictionary formula per numerator table, wherever both parts exist
-    as district-level Website figures that may be divided (see `_pairable`).
+    as district-level Website or uploaded figures that may be divided (see `_pairable`).
     `totals` (column -> sum of its values) picks the base: the biggest candidate,
     and a share (x 100) is never built over a base smaller than its part."""
     totals = totals or {}
-    web = [f for f in figures if f.group == "Website" and not f.state_only and not f.derived
-           and f.concept and f.kind == "count"]
+    web = [f for f in figures if figure_kinds.is_table_group(f.group)
+           and not f.state_only and not f.derived and f.concept and f.kind == "count"]
     by_concept: dict[str, list[Figure]] = {}
     for f in web:
         by_concept.setdefault(f.concept, []).append(f)
@@ -390,11 +403,11 @@ def derived_rates(figures: list[Figure], totals: dict[str, float] | None = None)
                 continue
             basis = f"; both {num.period_text}" if num.period_text else ""
             out.append(Figure(
-                id=fid, label=formula.name, group="Website", unit=formula.unit, kind="rate",
+                id=fid, label=formula.name, group=num.group, unit=formula.unit, kind="rate",
                 direction=formula.direction,
                 spec={"id": fid, "aggregation": "ratio_of_sums", "numerator": num.columns[0],
                       "denominator": den.columns[0], "scale": formula.scale},
-                columns=[num.columns[0], den.columns[0]], domain="Website",
+                columns=[num.columns[0], den.columns[0]], domain=num.domain,
                 note=f"{num.label} ÷ {den.label} × {formula.scale:,.0f}{basis}.",
                 concept=formula.id, period_type="rate", period_text=num.period_text,
                 undated=num.undated, derived=True, table_id=num.table_id, site=num.site))
@@ -402,12 +415,12 @@ def derived_rates(figures: list[Figure], totals: dict[str, float] | None = None)
 
 
 def _unique_web_labels(figures: list[Figure], web_labels: dict[str, str]) -> None:
-    """Two Website figures never share a name: first '<table> · <figure>', then,
+    """Two Website or uploaded figures never share a name: first '<table> · <figure>', then,
     if they still match (copies of one table), ' (2)', ' (3)' in order."""
     def groups() -> list[list[Figure]]:
         seen: dict[str, list[Figure]] = {}
         for f in figures:
-            if f.group == "Website":
+            if figure_kinds.is_table_group(f.group):
                 seen.setdefault(f.label.lower(), []).append(f)
         return [same for same in seen.values() if len(same) > 1]
 

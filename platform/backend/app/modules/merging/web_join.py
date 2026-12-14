@@ -23,7 +23,7 @@ from app.models.web_base import parse_key
 from app.modules.merging import figure_kinds
 from app.modules.merging.figure_kinds import WEB_KIND
 from app.modules.web_warehouse import schema as web_schema
-from app.modules.web_warehouse.family import TableFamily, WEB
+from app.modules.web_warehouse.family import TableFamily, UPLOAD, WEB
 
 KEY = "unique_id"
 YEAR = web_schema.YEAR_COL
@@ -50,17 +50,19 @@ def merged_column(table_name: str, indicator: str) -> str:
 
 
 def column_labels(db: Session, survey_id: int, columns) -> dict[str, str]:
-    """Readable names for a survey's website columns: '<table> · <figure>', or the
-    figure alone when it already carries the table's name. Only columns in `columns`."""
+    """Readable names for a survey's Website and uploaded columns: '<table> · <figure>',
+    or the figure alone when it already carries the table's name. Only columns in `columns`."""
     wanted, labels = set(columns), {}
-    pairs = (db.query(WebTable.name, WebMaster.indicator)
-             .join(WebMaster, WebMaster.web_table_id == WebTable.id)
-             .filter(WebTable.survey_id == survey_id).distinct().all())
-    for table_name, indicator in pairs:
-        column = merged_column(table_name, indicator)
-        if column in wanted:
-            same = table_name.strip().lower() in indicator.lower()
-            labels[column] = indicator if same else f"{table_name} · {indicator}"
+    for family in (WEB, UPLOAD):
+        id_col = family.table_id(family.master)
+        pairs = (db.query(family.table.name, family.master.indicator)
+                 .join(family.master, id_col == family.table.id)
+                 .filter(family.table.survey_id == survey_id).distinct().all())
+        for table_name, indicator in pairs:
+            column = figure_kinds.merged_column(family.figures, table_name, indicator)
+            if column in wanted:
+                same = table_name.strip().lower() in indicator.lower()
+                labels[column] = indicator if same else f"{table_name} · {indicator}"
     return labels
 
 

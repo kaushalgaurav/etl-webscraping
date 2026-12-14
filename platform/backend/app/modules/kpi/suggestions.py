@@ -28,6 +28,7 @@ from app.modules.dashboard_report import fmt
 from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report.figures import Figure
 from app.modules.dashboard_report.summary import Context, scope_values
+from app.modules.merging import figure_kinds
 
 log = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ def allowed(num: Figure, den: Figure) -> bool:
         return True
     if num.group == "HMIS" and den.group == "HMIS":
         return True
-    if num.group == "Website" and den.group == "Website":
+    if figure_kinds.is_table_group(num.group) and num.group == den.group:
         return figs._pairable(num, den)
     return False
 

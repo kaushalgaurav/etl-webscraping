@@ -29,6 +29,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table,
                                 TableStyle)
 
+from app.modules.merging import figure_kinds
+
 from app.modules.dashboard_report import fmt
 
 NAVY = "#14284b"
@@ -512,9 +514,10 @@ def _about(summary: dict, s: dict) -> list:
     if "Census" in summary["meta"]["sources"]:
         lines.append("Census figures are a fixed reference (2011) and do not change by period.")
         lines.append("Literacy rate uses the official Census base: population aged 7 and above.")
-    if "Website" in summary["meta"]["sources"]:
-        lines.append("Website figures are matched to Census 2011 districts; districts created after 2011 "
-                     "are not matched, so their rows are left out of district figures.")
+    if any(figure_kinds.is_table_group(src) for src in summary["meta"]["sources"]):
+        lines.append("Website and uploaded file figures are matched to Census 2011 districts; "
+                     "districts created after 2011 are not matched, so their rows are left out "
+                     "of district figures.")
     lines.append(f"Generated {summary['meta']['generated_at']}. Every number and sentence in this report is "
                  "computed by fixed rules from the merged data; none is written by AI.")
     return [_p("ABOUT THIS REPORT", s["h2"])] + [_p(t, s["small"]) for t in lines]

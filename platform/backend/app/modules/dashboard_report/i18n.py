@@ -147,6 +147,7 @@ FIXED: dict[str, dict[str, str]] = {"hi": {
     # source names (meta.sources)
     "Census": "जनगणना",
     "Website": "वेबसाइट",
+    "Uploaded file": "अपलोड की गई फ़ाइल",
     "HMIS": "HMIS",
 }}
 
