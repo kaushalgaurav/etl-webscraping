@@ -9,6 +9,7 @@ arbitrary code execution).
 import pandas as pd
 
 from app.helpers.dataframe import json_safe_records
+from app.modules.merging import figure_kinds
 
 SUPPORTED_AGGS = ("sum", "mean", "count", "min", "max", "median", "nunique")
 
@@ -45,7 +46,7 @@ def _time_columns(df: pd.DataFrame, column: str) -> list[str]:
     """The columns `column` varies over in a merged table (Census varies over none)."""
     if column.endswith("_hmis"):
         wanted = ["report_year_hmis", "period_hmis"]
-    elif column.startswith("web_"):
+    elif figure_kinds.is_table_figure(column):
         wanted = ["year"]
     else:
         wanted = []

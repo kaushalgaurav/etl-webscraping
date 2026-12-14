@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.models import AgentDocument, Dataset, Workflow, WorkflowRun
 from app.modules.agent.rag.indexer import hmis_labels
 from app.modules.agent.rag.store import Doc, get_store
-from app.modules.merging import survey, web_join
+from app.modules.merging import figure_kinds, survey, web_join
 from app.modules.merging.schema import DASHBOARD_TABLE
 from app.modules.workflows.etl import TYPE_NAME
 from app.modules.workflows.etl.report import _finding_text, summary_text
@@ -22,15 +22,15 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 IDENTITY = {"unique_id", "year", "survey_id", "level", "area", "state_name", "state_id",
             "district_name", "district_id", "report_year", "period", "metric_year",
             "metric_year_prev", "parent_area", "source_file", "report_type", "sub_district_name",
-            "sub_district_id", "town_village_name", "urbrur", "web_state_name",
-            "web_district_name", "web_state_id", "web_district_id"}
+            "sub_district_id", "town_village_name", "urbrur", *figure_kinds.PLACE_COLUMNS}
 
 
 def _base(column: str) -> tuple[str, str]:
     for suffix, source in (("_census", "census"), ("_hmis", "hmis")):
         if column.endswith(suffix):
             return column[: -len(suffix)], source
-    return column, "web" if column.startswith("web_") else "other"
+    kind = figure_kinds.kind_of(column)
+    return column, kind.key if kind is not None else "other"
 
 
 def measure_columns(df: pd.DataFrame) -> list[str]:

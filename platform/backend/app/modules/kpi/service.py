@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.kpi import explorer
 from app.modules.live_feeds import state_dashboard
-from app.modules.merging import survey
+from app.modules.merging import figure_kinds, survey
 
 from app.modules.analytics.service import run_computation
 
@@ -109,57 +109,78 @@ class KpiAggregateRequest(BaseModel):
 
 
 WEB_SOURCE = {"suffix": "", "prefix": "web_", "place_key": ["unique_id"], "time": ["year"]}
+TABLE_SOURCES = [
+    {"suffix": "", "prefix": kind.prefix, "place_key": ["unique_id"], "time": ["year"]}
+    for kind in figure_kinds.KINDS
+]
+
+
+def _kinds_in(df) -> list[figure_kinds.TableKind]:
+    return [
+        kind for kind in figure_kinds.KINDS
+        if any(figure_kinds.kind_of(str(c)) is kind and figure_kinds.is_table_figure(str(c))
+               for c in df.columns)
+    ]
 
 
 def with_web_source(df, sources: list[dict]) -> list[dict]:
-    """Add the Website source when the merged frame has Website columns.
+    """Add Website / uploaded sources when the merged frame has their columns.
 
-    The portal declares Census and HMIS; Website tables come and go per survey,
-    so the backend declares them: one value per district per year.
+    The portal declares Census and HMIS; Website and uploaded tables come and go
+    per survey, so the backend declares them: one value per district per year.
     """
-    if not _has_web(df) or "year" not in df.columns or any(s.get("prefix") == "web_" for s in sources):
+    if "year" not in df.columns:
         return sources
-    return [*sources, dict(WEB_SOURCE)]
+    present = {s.get("prefix") for s in sources if s.get("prefix")}
+    extra = [
+        dict(src) for kind, src in zip(figure_kinds.KINDS, TABLE_SOURCES)
+        if kind in _kinds_in(df) and src["prefix"] not in present
+    ]
+    return [*sources, *extra] if extra else sources
 
 
 def _has_web(df) -> bool:
-    return any(str(c).startswith(WEB_SOURCE["prefix"]) for c in df.columns)
+    return bool(_kinds_in(df))
 
 
 def with_web_dimensions(df, dimensions: dict[str, dict]) -> dict[str, dict]:
-    """Let a state / district dimension also read the Website place columns.
+    """Let a state / district dimension also read Website and uploaded place columns.
 
-    A row that exists only because of a Website table has its place only in
-    web_state_* / web_district_*. Which one is appended follows the
+    A row that exists only because of a Website or uploaded table has its place
+    only in web_*/upload_* columns. Which one is appended follows the
     dimension's first column: a name dimension gets the name, an id one the id.
     """
-    if not _has_web(df):
+    kinds = _kinds_in(df)
+    if not kinds:
         return dimensions
     out = {}
     for name, dim in dimensions.items():
         columns = list(dim.get("columns") or [])
         first = str(columns[0]).lower() if columns else ""
         tokens = set(first.split("_"))
-        kind = "state" if "state" in tokens else "district" if "district" in tokens else None
-        if kind:
-            extra = f"web_{kind}_{'id' if 'id' in tokens else 'name'}"
-            if extra in df.columns and extra not in columns:
-                columns.append(extra)
+        place = "state" if "state" in tokens else "district" if "district" in tokens else None
+        if place:
+            suffix = "id" if "id" in tokens else "name"
+            for kind in kinds:
+                extra = getattr(kind, f"{place}_{suffix}")
+                if extra in df.columns and extra not in columns:
+                    columns.append(extra)
         out[name] = {**dim, "columns": columns}
     return out
 
 
 def with_web_time_slices(df, slices: list[dict], time_columns: list[str]) -> list[dict]:
-    """Add the years only Website rows have, as full-year slices.
+    """Add the years only Website or uploaded rows have, as full-year slices.
 
     The portal picks a slice and sends it back as `time`; with_web_year then
-    adds `year`, so HMIS columns come out empty for that year and Website
+    adds `year`, so HMIS columns come out empty for that year and table
     columns are counted.
     """
     if not _has_web(df) or "year" not in df.columns or "report_year_hmis" not in time_columns:
         return slices
     known = {s.get("report_year_hmis") for s in slices}
-    web_rows = df[[c for c in df.columns if str(c).startswith(WEB_SOURCE["prefix"])]].notna().any(axis=1)
+    table_cols = [c for c in df.columns if figure_kinds.is_table_figure(str(c))]
+    web_rows = df[table_cols].notna().any(axis=1)
     extra = []
     for year in sorted(df.loc[web_rows, "year"].dropna().astype(str).unique()):
         if year not in known:

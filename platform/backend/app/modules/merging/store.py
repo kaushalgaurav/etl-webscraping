@@ -20,7 +20,7 @@ from sqlalchemy import (JSON, BigInteger, Column, DateTime, Float, Index, MetaDa
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.models.web_base import BIGINT_ID
-from app.modules.merging import schema as merging_schema
+from app.modules.merging import figure_kinds, schema as merging_schema
 
 MASTER = merging_schema.DASHBOARD_TABLE
 STATE = merging_schema.DASHBOARD_STATE_TABLE
@@ -117,9 +117,10 @@ def figure_order(names: Iterable[str]) -> list[str]:
             return 0
         if name.endswith("_hmis"):
             return 1
-        if name.startswith("web_"):
-            return 2
-        return 3
+        kind = figure_kinds.kind_of(name)
+        if kind is not None:
+            return 2 + figure_kinds.KINDS.index(kind)
+        return 2 + len(figure_kinds.KINDS)
     return sorted(names, key=lambda n: (group(n), n))
 
 
