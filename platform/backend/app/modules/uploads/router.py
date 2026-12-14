@@ -6,6 +6,7 @@
   GET    /uploads/{upload_id}                        what was found (the review screen)
   GET    /uploads/{upload_id}/findings/{id}/rows     one found table, paged
   GET    /uploads/{upload_id}/files/{file_id}        the original file (302 to S3)
+  POST   /uploads/{upload_id}/import                 Save the ticked tables: 202 + job (upload_import)
   DELETE /uploads/{upload_id}                        discard an unsaved upload (not its files)
 """
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response
@@ -17,8 +18,8 @@ from app.core.api_docs import errors
 from app.db.session import get_db
 from app.modules.jobs.schemas import JobOut
 from app.modules.jobs.service import enqueue
-from app.modules.scraping.schemas import RowsPage
-from app.modules.uploads import service, storage
+from app.modules.scraping.schemas import ImportRequest, RowsPage
+from app.modules.uploads import saving, service, storage
 from app.modules.uploads.schemas import CreatedUpload, CreateRequest, StartRequest
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
@@ -130,6 +131,33 @@ def original_file(upload_id: str, file_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail=f"{file.name} hasn't reached storage.")
     return FileResponse(file.local_path,
                         headers={"Content-Disposition": storage.content_disposition(file.name)})
+
+
+@router.post("/{upload_id}/import", response_model=JobOut, status_code=202,
+             summary="Save the ticked tables to the survey",
+             responses=errors(e404="Upload expired or deleted.",
+                              e409="The upload is still being read, is being saved, or a table "
+                                   "was already saved.",
+                              e422="A choice doesn't fit the table, or the table is too big."))
+def import_tables(upload_id: str, body: ImportRequest, db: Session = Depends(get_db)):
+    """**One request for all ticked tables**, with the same item fields as a Website Save
+    (`place_column`, `state_name` or `state_column`, `year` or `year_column`,
+    `indicator_column` for long tables, `columns`; `indicators` is for live feeds and not
+    used here). Returns **202** + a job (`job_type: "upload_import"`); poll it. A second
+    click gets a 409. A table over 2,000,000 cells (rows x kept columns) is refused.
+
+    On `succeeded`, `job.result.items` has one entry per table:
+    `{finding_id, upload_table_id, dataset_id, rows, values, replaced}`. `replaced: true` =
+    an earlier save of the same file name + sheet/table + year was replaced (a corrected
+    file); another year is added beside it. Next: `/warehouse/upload/...` Clean.
+    """
+    items = [item.model_dump() for item in body.items]
+    try:
+        saving.claim_for_import(db, upload_id, items)
+    except _ERRORS as exc:
+        raise _http(exc) from exc
+    return enqueue(db, "upload_import", payload={
+        "upload_id": upload_id, "survey_id": body.survey_id, "items": items})
 
 
 @router.delete("/{upload_id}", status_code=204, summary="Discard an unsaved upload",

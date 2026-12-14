@@ -17,6 +17,7 @@ from app.modules.census_warehouse import schema as census_schema
 from app.modules.hmis_warehouse import schema as hmis_schema
 from app.modules.merging import schema as merging_schema
 from app.modules.merging import store as merging_store
+from app.modules.upload_warehouse import schema as upload_schema
 from app.modules.web_warehouse import schema as web_schema
 
 
@@ -328,11 +329,12 @@ def _scope(dataset: Dataset) -> tuple[str, dict]:
     layer table it filters on the stamped dataset id, so every caller that goes
     through load_dataframe/load_page keeps seeing one dataset.
     """
-    if web_schema.is_layer_table(dataset.table_name):
-        # A Website record card: its rows are those of the web_tables row it
-        # belongs to (the web layers carry no _dataset_id).
-        return (f" WHERE web_table_id IN (SELECT id FROM {web_schema.TABLES} "
-                "WHERE dataset_id = :_ds)", {"_ds": dataset.id})
+    for family in (web_schema, upload_schema):
+        if family.is_layer_table(dataset.table_name):
+            # A Website or upload record card: its rows are those of the saved table
+            # it belongs to (these layers carry no _dataset_id).
+            return (f" WHERE {family.DATASET_COL} IN (SELECT id FROM {family.TABLES} "
+                    "WHERE dataset_id = :_ds)", {"_ds": dataset.id})
     if not _is_shared(dataset.table_name):
         return "", {}
     quote = engine.dialect.identifier_preparer.quote

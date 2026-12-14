@@ -29,7 +29,7 @@ def saved_table(db, survey: int, header: list[str], rows: list[list], *, name="D
     own = {place, state_column, year_column, indicator_column}
     values = [c for c in header if c not in own]
     bulk_insert(db.connection(), importer.WebRaw,
-                importer._raw_rows(df, table, survey, values, place, state_column, year_column,
-                                   indicator_column))
+                importer.raw_rows(df, table, survey, values, place, state_column, year_column,
+                                  indicator_column))
     db.commit()
     return table

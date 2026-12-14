@@ -99,7 +99,8 @@ def feed_fetcher() -> Fetcher:
     return Fetcher(deadline=Deadline(settings.scrape_scan_seconds))
 
 
-def _check_item(finding: ScrapeFinding, item: dict) -> None:
+def check_item(finding: ScrapeFinding, item: dict) -> None:
+    """The item's column, state and year choices fit this table (ScanRequestError if not)."""
     if live_info(finding):
         return  # place, state and time come from the feed itself
     if bool(item.get("year")) == bool(item.get("year_column")):
@@ -140,7 +141,7 @@ def claim_for_import(db: Session, scan_id: str, items: list[dict]) -> None:
         if finding.imported_dataset_id:
             raise ScanConflict(
                 f"Finding '{finding_id}' was already saved as dataset '{finding.imported_dataset_id}'.")
-        _check_item(finding, item)
+        check_item(finding, item)
     claimed = db.execute(
         update(ScrapeScan)
         .where(ScrapeScan.id == scan.id, ScrapeScan.status == "done")
@@ -192,16 +193,18 @@ def _value_name(indicator: str | None, column: str, several: bool) -> str:
     return f"{indicator} · {column}" if several else indicator
 
 
-def _raw_rows(df: pd.DataFrame, table: WebTable, survey_id: int, values: list[str],
-              place: str | None, state: str | None, year_col: str | None,
-              indicator_col: str | None = None) -> list[dict]:
+def raw_rows(df: pd.DataFrame, table, survey_id: int, values: list[str],
+             place: str | None, state: str | None, year_col: str | None,
+             indicator_col: str | None = None, id_column: str = "web_table_id") -> list[dict]:
+    """One raw row per value, as found. `table` is a saved table of either family
+    (`web_tables` or `upload_tables`); `id_column` is its id column in the raw layer."""
     rows = []
     for number, record in enumerate(df.to_dict(orient="records"), start=1):
         indicator = (_text(record.get(indicator_col)) or "").strip() if indicator_col else None
         if indicator_col and not indicator:
             continue  # nothing to file this row's values under
         common = {
-            "survey_id": survey_id, "web_table_id": table.id, "row_number": number,
+            "survey_id": survey_id, id_column: table.id, "row_number": number,
             "place_text": _text(record.get(place)) if place else None,
             # One state / year picked for the whole table is written on every
             # row too, so a raw row reads complete on its own.
@@ -279,6 +282,13 @@ def _save_feed(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict
             "states_failed": snap.states_failed, "dropped": sorted(set(snap.dropped))}
 
 
+def retire_card(db: Session, dataset_id: str) -> None:
+    """Delete the record card of rows a re-Save replaced: a card with no rows would
+    double-count in row totals and lineage."""
+    db.query(Profile).filter(Profile.dataset_id == dataset_id).delete(synchronize_session=False)
+    db.query(Dataset).filter(Dataset.id == dataset_id).delete(synchronize_session=False)
+
+
 def _save_one(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
               survey_id: int) -> dict:
     live = live_info(finding)
@@ -321,13 +331,10 @@ def _save_one(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
                   f"table hash {finding.content_hash}")
     table.dataset_id = card.id
     if old_card:
-        # The replaced rows were that card's; a card with no rows would
-        # double-count in row totals and lineage.
-        db.query(Profile).filter(Profile.dataset_id == old_card).delete(synchronize_session=False)
-        db.query(Dataset).filter(Dataset.id == old_card).delete(synchronize_session=False)
+        retire_card(db, old_card)
 
     count = bulk_insert(db.connection(), WebRaw,
-                        _raw_rows(df, table, survey_id, values, place, state, item.get("year_column"),
+                        raw_rows(df, table, survey_id, values, place, state, item.get("year_column"),
                                   item.get("indicator_column")))
     finding.imported_dataset_id = card.id
     db.commit()
