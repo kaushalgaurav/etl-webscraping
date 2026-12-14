@@ -124,3 +124,33 @@ def test_suggestions_pairing_uses_kind(db):
                         columns=["web_a_c"], table_id=1, site="a.in")
     assert not suggestions.allowed(u_fig, w_fig)
     assert not suggestions.allowed(w_fig, u_fig)
+
+
+def test_notes_name_the_uploaded_file(db):
+    """Spec §9: the Dashboard and the PDF's Notes & Sources name the uploaded file."""
+    from app.modules.dashboard_report import render
+
+    s = new_survey()
+    census(s)
+    u = save_upload(db, s, ["District", "Beds"], [["Patna", "5"]],
+                    name="district_data.xlsx", year="2019-2020", table_name="District Data")
+    run.run_merge(db, {"survey_id": s, "connectors": ["census"], "upload_tables": [u.key]})
+
+    view = client.post(f"/dashboards/{s}/view", json={}).json()
+    assert view["meta"]["files"] == ["district_data.xlsx"]
+    summary = client.post("/dashboard-report/summary", json={"survey_id": s}).json()
+    assert summary["meta"]["files"] == ["district_data.xlsx"]
+    assert "Uploaded files: district_data.xlsx" in render.html(view, design="blocks",
+                                                               survey_name="S", maps={})
+
+
+def test_no_files_without_uploads(db):
+    s = new_survey()
+    census(s)
+    hmis(s)
+    run.run_merge(db, {"survey_id": s, "connectors": ["census", "hmis"]})
+    assert client.post(f"/dashboards/{s}/view", json={}).json()["meta"]["files"] == []
+
+
+def test_hindi_uploaded_files_line():
+    assert i18n.text("hi")("Uploaded files: {files}", files="a.xlsx") == "अपलोड की गई फ़ाइलें: a.xlsx"

@@ -22,6 +22,7 @@ import pandas as pd
 from app.constants import dashboard_kpis, hmis_indicators, hmis_pct_formulas
 from app.constants import indicator_dictionary as dictionary
 from app.modules.dashboard_report import frame as fr
+from app.modules.dashboard_report.webinfo import uploaded_file
 from app.modules.merging import figure_kinds
 
 # nimbli's six dashboard cards, in its order.
@@ -98,6 +99,11 @@ class Figure:
                 "named": self.named, "state_only": self.state_only, "concept": self.concept,
                 "period_type": self.period_type, "period_text": self.period_text,
                 "derived": self.derived, "added": self.added}
+
+
+def uploaded_files(figures) -> list[str]:
+    """The uploaded files these figures came from, for the notes (spec §9)."""
+    return sorted({name for f in figures if (name := uploaded_file(f.site))})
 
 
 def group_of(column: str) -> str:

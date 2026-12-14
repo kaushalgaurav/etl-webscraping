@@ -325,13 +325,16 @@ not empty. Types: `over_100`, `negative`, `low_coverage`, `reported_only`, `unma
 ```json
 { "prepared": false, "meaning_pending": [], "merged_at": "26 Nov 2026", "config_version": 0,
   "generated_at": "03 Dec 2026, 12:22 PM IST", "charts": { "apexcharts": "3.54.1", "leaflet": "1.9.4" },
-  "maps": ["in-states"], "sources": ["Census", "HMIS"] }
+  "maps": ["in-states"], "sources": ["Census", "HMIS"], "files": [] }
 ```
 
 - `maps`: every outline name the page's maps use; you may prefetch them (§8).
 - `prepared = false`: small note "Preparing figure details… some figures are shown as neutral
   for now." (`meaning_pending` lists them.)
 - `sources`, `merged_at`, `generated_at`: footer text ("Census, HMIS · merged 26 Nov 2026").
+  `sources` can also hold `"Website"` and `"Uploaded file"`.
+- `files`: the uploaded files the shown figures came from (`["district_data.xlsx"]`; empty when
+  none). Show them with the sources ("Uploaded files: district_data.xlsx").
 - `charts`: the library versions the options and payloads are written for.
 
 ### 6.7 Insights (`insights`, opt-in)

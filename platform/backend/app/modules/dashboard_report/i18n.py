@@ -148,6 +148,7 @@ FIXED: dict[str, dict[str, str]] = {"hi": {
     "Census": "जनगणना",
     "Website": "वेबसाइट",
     "Uploaded file": "अपलोड की गई फ़ाइल",
+    "Uploaded files: {files}": "अपलोड की गई फ़ाइलें: {files}",
     "HMIS": "HMIS",
 }}
 

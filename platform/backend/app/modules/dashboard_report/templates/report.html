@@ -230,6 +230,7 @@
   <h2 class="sub">{{ t("Sources") }}</h2>
   <ul class="notes">
     {% if meta.sources %}<li>{{ t("Data: {sources}", sources=meta.sources | join(", ")) }}{% if meta.merged_at %}{{ t(", merged on {date}", date=meta.merged_at) }}{% endif %}{{ t(".") }}</li>{% endif %}
+    {% if meta.files %}<li>{{ t("Uploaded files: {files}", files=meta.files | join(", ")) }}{{ t(".") }}</li>{% endif %}
     {% if meta.maps %}<li>{{ t("Boundaries: Census 2011 (DataMeet), CC BY 2.5 India.") }}</li>{% endif %}
     <li>{{ t("Values over 100% and negative counts are kept in totals and marked; they are left out of rankings and findings.") }}</li>
     {% if lang != "en" %}

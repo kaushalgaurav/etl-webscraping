@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.modules.kpi import explorer
 from app.modules.live_feeds import state_dashboard
+from app.modules.dashboard_report import webinfo
+from app.modules.dashboard_report.webinfo import uploaded_file
 from app.modules.merging import figure_kinds, survey
 
 from app.modules.analytics.service import run_computation
@@ -197,6 +199,21 @@ def with_web_year(time: dict | None) -> dict | None:
 
 
 
+def _uploaded_files(db: Session, survey_id: int, kpis: list[dict]) -> dict[str, list[str]]:
+    """Per KPI, the uploaded files its figures came from (spec §9: the answer names them)."""
+    def read(kpi: dict) -> list[str]:
+        return [c for c in (kpi["numerator"], kpi.get("denominator"))
+                if c and figure_kinds.kind_of(c) is figure_kinds.UPLOAD_KIND]
+
+    info = webinfo.table_info(db, survey_id, {c for k in kpis for c in read(k)})
+    out = {}
+    for kpi in kpis:
+        names = sorted({uploaded_file(info[c].site) for c in read(kpi) if c in info})
+        if names:
+            out[kpi["id"]] = names
+    return out
+
+
 def aggregate_for_survey(db: Session, body: KpiAggregateRequest,
                          frame: pd.DataFrame | None = None) -> dict:
     """POST /kpi/aggregate's work. Raises survey.SurveyMergeError (no data) or
@@ -215,7 +232,7 @@ def aggregate_for_survey(db: Session, body: KpiAggregateRequest,
     if not kpis:  # only state-level figures asked for: no district table needed
         return {"survey_id": body.survey_id, "time": body.time, "group_by": body.group_by,
                 "overall": {}, "groups": [], "previous": None, "trend": [], "kpi_meta": {},
-                "state_values": state_values}
+                "state_values": state_values, "files": {}}
     if df is None:
         raise missing
     sources = with_web_source(df, [s.model_dump() for s in body.sources])
@@ -245,4 +262,5 @@ def aggregate_for_survey(db: Session, body: KpiAggregateRequest,
         "trend": trend,
         "kpi_meta": {k["id"]: {"time_varying": explorer.time_varying(sources, k)} for k in kpis},
         "state_values": state_values,
+        "files": _uploaded_files(db, body.survey_id, kpis),
     }

@@ -360,6 +360,7 @@ def build(ctx: Context, slice_key: str | None, place: str | None,
         "meta": {"generated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
                  "merged_at": ctx.merged_at,
                  "sources": sorted({f.group for f in figures if f.group != "Other"} or {"Other"}),
+                 "files": figs.uploaded_files(figures),
                  "sub_places": len(sub_places), "unmatched": _unmatched_in(ctx.unmatched, place)},
     }
     summary["insights"] = ins.build(summary, by_id)

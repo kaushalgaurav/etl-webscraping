@@ -276,7 +276,8 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
                    "merged_at": ctx.merged_at, "config_version": st.config.get("version", 0),
                    "generated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
                    "charts": {"apexcharts": APEXCHARTS_VERSION, "leaflet": LEAFLET_VERSION}, "maps": maps,
-                   "sources": sorted({f.group for f in cand_figs if f.group != "Other"})}
+                   "sources": sorted({f.group for f in cand_figs if f.group != "Other"}),
+                   "files": figs.uploaded_files(cand_figs)}
     out = finite(out)                  # missing = null: never NaN or infinity
     json.dumps(out, allow_nan=False)
     return out

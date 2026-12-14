@@ -144,3 +144,21 @@ def test_indexing_skips_upload_places():
     cols = indexing.measure_columns(df)
     assert cols == ["upload_beds_beds"]
     assert indexing._base("upload_beds_beds") == ("upload_beds_beds", "upload")
+
+
+def test_aggregate_names_the_uploaded_file(db):
+    """Spec §9: /kpi/aggregate says which uploaded files its figures came from."""
+    s = new_survey()
+    put_master("hmis_master", [{"survey_id": s, "unique_id": PATNA, "report_year": "2019-2020",
+                                "period": "MonthUpToMarch", "deliveries": 8.0}])
+    u = save_upload(db, s, ["District", "Beds"], [["Patna", "5"]],
+                    name="district_beds.csv", year="2019-2020", table_name="beds")
+    run.run_merge(db, {"survey_id": s, "connectors": ["hmis"], "upload_tables": [u.key]})
+    req = KpiAggregateRequest(
+        survey_id=s, kpis=[{"id": "beds", "aggregation": "sum", "numerator": "upload_beds_beds"},
+                           {"id": "del", "aggregation": "sum", "numerator": "deliveries_hmis"}],
+        sources=[{"suffix": "_hmis", "place_key": ["unique_id"],
+                  "time": ["report_year_hmis", "period_hmis"]}],
+        time={"report_year_hmis": "2019-2020", "period_hmis": "MonthUpToMarch"})
+    out = kpi_service.aggregate_for_survey(db, req)
+    assert out["files"] == {"beds": ["district_beds.csv"]}

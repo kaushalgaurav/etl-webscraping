@@ -31,6 +31,14 @@ class TableInfo:
 
 WebInfo = TableInfo
 
+# An uploaded table's `site`: this prefix and the file's name.
+UPLOAD_SITE = "upload:"
+
+
+def uploaded_file(site: str | None) -> str | None:
+    """The uploaded file a figure came from (its `site`), or None for any other source."""
+    return site[len(UPLOAD_SITE):] if site and site.startswith(UPLOAD_SITE) else None
+
 
 def site_of(url: str | None) -> str:
     host = (urlparse(url or "").hostname or "").lower()
@@ -68,7 +76,7 @@ def _upload_entries(db: Session, survey_id: int, wanted: set[str]) -> dict[str, 
         if column not in wanted:
             continue
         out[column] = TableInfo(
-            table_id=table.id, table_name=table.name, site=f"upload:{table.file_name}",
+            table_id=table.id, table_name=table.name, site=f"{UPLOAD_SITE}{table.file_name}",
             figure=indicator, kind=None, admin_kind=False,
             undated=not (table.year or table.year_column), as_of=None, source_kind="upload")
     return out
