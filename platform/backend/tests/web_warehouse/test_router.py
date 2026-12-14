@@ -25,7 +25,7 @@ def test_router_web_clean_and_master(db):
 def test_router_table_param_rejected_for_census():
     resp = client.post("/warehouse/census/clean?survey_id=1&table=abc")
     assert resp.status_code == 400
-    assert resp.json()["detail"] == "'table' applies only to the web connector."
+    assert resp.json()["detail"] == "'table' applies only to the web and upload connectors."
 
 
 def test_router_web_tables_and_years(db):

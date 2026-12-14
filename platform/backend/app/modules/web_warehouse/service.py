@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from app.constants import district_crosswalk
 from app.core.config import EXPORTS_DIR
 from app.helpers.dataframe import snake_case
-from app.models import WebClean, WebMaster, WebRaw, WebTable
+from app.models import Dataset, WebClean, WebMaster, WebRaw, WebTable
 from app.models.web_base import bulk_insert, parse_key
 from app.modules.cleaning import quality
 from app.modules.cleaning import service as cleaning
@@ -569,25 +569,46 @@ def rename_stored_figures(db: Session, table: WebTable, old_meta: dict, new_meta
                     .update({model.indicator: dst}, synchronize_session=False)
 
 
+def find_table(db: Session, key: str, family: TableFamily = WEB):
+    """The family's table whose key is `key` (TableNotFound if none)."""
+    model = family.table
+    table = db.query(model).filter(model.external_id == parse_key(key)).one_or_none() \
+        if parse_key(key) else None
+    if table is None:
+        raise TableNotFound(key)
+    return table
+
+
+def checked_name(db: Session, table, name: str, family: TableFamily = WEB) -> str:
+    """A new table name, trimmed; refused when empty or another table of the survey has it."""
+    name = name.strip()
+    if not name:
+        raise ValueError("The name can't be empty.")
+    model = family.table
+    taken = db.query(model).filter(model.survey_id == table.survey_id, model.id != table.id,
+                                   func.lower(model.name) == name.lower()).first()
+    if taken is not None:
+        raise NameTaken(f"Another table in this survey is already called '{taken.name}'.")
+    return name
+
+
+def set_name(db: Session, table, name: str) -> None:
+    """The table's new name, also on its record card. Does not commit."""
+    table.name = name
+    card = db.get(Dataset, table.dataset_id) if table.dataset_id else None
+    if card is not None:
+        card.name = name
+
+
 def rename_table(db: Session, key: str, *, name: str | None = None,
                  indicators: dict[str, dict] | None = None) -> dict:
     """Rename a Website table and, for a live feed, its figures. A figure's name
     is stored on every snapshot row, so raw, clean and master are renamed with
     it in one commit. The merged dashboard keeps the old column names until the
     next merge."""
-    table = db.query(WebTable).filter(WebTable.external_id == parse_key(key)).one_or_none() \
-        if parse_key(key) else None
-    if table is None:
-        raise TableNotFound(key)
+    table = find_table(db, key)
     if name is not None:
-        name = name.strip()
-        if not name:
-            raise ValueError("The name can't be empty.")
-        taken = db.query(WebTable).filter(WebTable.survey_id == table.survey_id,
-                                          WebTable.id != table.id,
-                                          func.lower(WebTable.name) == name.lower()).first()
-        if taken is not None:
-            raise NameTaken(f"Another table in this survey is already called '{taken.name}'.")
+        name = checked_name(db, table, name)
     meta = {f: dict(m) for f, m in (table.indicator_meta or {}).items()}
     if indicators:
         if table.kind != "feed":
@@ -614,12 +635,7 @@ def rename_table(db: Session, key: str, *, name: str | None = None,
         rename_stored_figures(db, table, table.indicator_meta or {}, meta)
         table.indicator_meta = meta
     if name is not None:
-        table.name = name
-        if table.dataset_id:
-            from app.models import Dataset
-            card = db.get(Dataset, table.dataset_id)
-            if card is not None:
-                card.name = name
+        set_name(db, table, name)
     db.commit()
     return {"web_table_id": table.key, "name": table.name, "indicators": table.indicator_meta,
             "note": "Renamed. Merge again so the dashboard columns use the new names "

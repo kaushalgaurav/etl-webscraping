@@ -9,7 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from types import ModuleType
 
-from app.models import WebClean, WebMaster, WebRaw, WebTable
+from app.models import (UploadClean, UploadMaster, UploadRaw, UploadTable, WebClean, WebMaster,
+                        WebRaw, WebTable)
+from app.modules.upload_warehouse import schema as upload_schema
 from app.modules.web_warehouse import schema as web_schema
 
 
@@ -41,3 +43,5 @@ class TableFamily:
 
 WEB = TableFamily("web", "Website table", WebTable, WebRaw, WebClean, WebMaster, "web_table_id",
                   web_schema, "web", feeds=True)
+UPLOAD = TableFamily("upload", "uploaded table", UploadTable, UploadRaw, UploadClean, UploadMaster,
+                     "upload_table_id", upload_schema, "file")
