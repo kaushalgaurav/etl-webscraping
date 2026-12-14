@@ -653,6 +653,11 @@ One configuration per survey, shared by everyone who opens it.
   "base": null, "reported_only": false, "added": false }
 ```
 
+`group` is where the figure came from: `"Census"`, `"HMIS"`, `"Website"`, or `"Uploaded file"`
+for a figure from a file the user uploaded (columns named `upload_…` in the merged table, and rates
+worked out from two figures of one file). Show the group as given;
+a figure name that exists in two groups gets " (uploaded file)" added to the uploaded one's `label`.
+
 A table: Name (`label`) · Higher is (`direction`: better / worse / neither) · Theme · Kind ·
 Hidden. Figures added from a KPI suggestion (§22) carry `"added": true`, so the portal can
 show an **Added** badge beside them; they are opt-in (never put on default cards or as the

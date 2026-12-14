@@ -6,6 +6,7 @@ It covers everything that changed or is new:
 | # | Screen | What it does |
 |---|---|---|
 | 1 | **Fetch Data → Website** | Paste any page link, see what was found, tick tables, save them to the survey |
+| 1a | **Fetch Data → Uploads** | Pick files, send them straight to S3, review the tables found, save them; then Clean, master and Merge like Website tables |
 | 2 | **Fetched Data → Website tables** | List saved website tables, clean them, rename them |
 | 3 | **Merge Data** | Website tables can now be merged with Census/HMIS |
 | 4 | **Auto refresh** | A survey refreshes itself on a schedule; runs, PDF reports, sources |
@@ -56,7 +57,7 @@ Show `detail` as text if it is a string; for a list, join `loc` (without the fir
 | 429 | Nima: a daily limit is reached (show `detail`) |
 | 503 | Nima (the assistant) is unavailable right now |
 
-### Background jobs (used by Website search, Website save, Merge)
+### Background jobs (used by Website search, Website save, uploads, Merge)
 Long work never runs inside the request. The endpoint returns **202** with a job:
 ```json
 {
@@ -285,6 +286,278 @@ On the result, `states_failed` (list) means some states couldn't be read this ti
 
 ---
 
+## 1a. Fetch Data → Uploads (files from the user's computer)
+
+Replaces the old Upload tab (`POST /ingest/upload`, now deprecated: it kept the file as a table
+of its own that couldn't be cleaned, merged or shown on the Dashboard). An uploaded file now
+goes through the same review and Save as a Website search, and its tables become **uploaded
+tables** of the survey: Clean, master, Merge and the Dashboard work as for Website tables.
+
+### The flow
+```
+[1] User picks files ──► POST /uploads ──► one upload link per file (201)
+[2] Browser sends each file straight to S3 with its link (in parallel; no server of ours involved)
+[3] POST /uploads/{upload_id}/start ──► job (202)            (409 = a file didn't arrive: resend or skip it)
+[4] Poll GET /jobs/{job_id} until done                        (reading takes seconds to a few minutes)
+[5] GET /uploads/{upload_id} ──► review screen: tables grouped by file
+[6] User ticks tables, fills pickers ──► POST /uploads/{upload_id}/import ──► job (202)
+[7] Poll the job ──► "Saved N tables"
+[8] Fetched Data → Uploaded tables → Clean + master (§1a.8), then Merge (§1a.9)
+```
+Nothing is stored in the survey until step 6. A batch nobody saved from expires after 24 hours
+(the files themselves stay in S3).
+
+### 1a.1 Picking files
+A file input with `multiple`. Show this label under it, word for word:
+
+> CSV, Excel, JSON, PDF, Word or ZIP · up to 20 files · 50 MB each
+
+`accept=".csv,.tsv,.xls,.xlsx,.xlsm,.json,.pdf,.docx,.zip"`. The server checks all of this
+again (below), so the label is a courtesy, not the check.
+
+### 1a.2 Ask for upload links: `POST /uploads`
+```json
+{ "files": [ { "name": "district_data.csv", "size": 48213 } ] }
+```
+`name` and `size` (bytes) as the browser reports them (`file.name`, `file.size`). No survey here;
+it is given at Save.
+
+Reply **201**, one entry per file **in the same order**:
+<!-- response: POST /uploads -->
+```json
+{
+  "upload_id": "1f3081e3-538b-429e-812a-23e609fad25b",
+  "expires_at": "2026-12-15T11:14:35",
+  "files": [
+    { "file_id": "5238e13e-14b5-486a-90d1-bed4fa1eff96",
+      "name": "district_data.csv",
+      "upload": { "url": "https://<bucket>.s3.amazonaws.com/",
+                  "fields": { "key": "nimbli-uploads/1f3081e3-…/1-district_data.csv",
+                              "x-amz-algorithm": "AWS4-HMAC-SHA256",
+                              "x-amz-credential": "AKIA…/20261214/ap-south-1/s3/aws4_request",
+                              "x-amz-date": "20261214T111607Z",
+                              "policy": "eyJleHBpcmF0aW9uIjog…",
+                              "x-amz-signature": "5c12c7ad…" } } }
+  ]
+}
+```
+Send `fields` exactly as received: their names and number can change (S3 adds
+`x-amz-security-token` with temporary credentials). `name` is the cleaned name the file is shown and stored under (folders, control characters and
+leading dots dropped, at most 120 characters). Show that one from now on.
+
+| Status | `detail` (show as is) |
+|---|---|
+| 413 | "district_data.csv is larger than 50 MB." |
+| 415 | A kind of file that can't be read, naming it; pictures get "Pictures can't be read yet. Upload the spreadsheet, or a PDF whose text can be selected." |
+| 422 | "Pick at least one file.", "Upload at most 20 files at once.", "district_data.csv is empty.", "Two files are named district_data.csv; rename one." |
+| 429 | "Too many uploads are waiting to start; try again in a while." |
+
+### 1a.3 Send each file to S3
+For each file, a `multipart/form-data` POST to its `upload.url`: every entry of `upload.fields`
+first, then the file as field `file` (**last**: S3 ignores fields after the file). Don't add
+headers. All files at once:
+```js
+async function sendToStorage(upload, file) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(upload.fields)) form.append(k, v);
+  form.append("file", file);                       // last
+  let res;
+  try { res = await fetch(upload.url, { method: "POST", body: form }); }
+  catch { throw new Error("no answer from storage (network or CORS)"); }
+  if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);   // S3 answers in XML
+}
+const results = await Promise.allSettled(created.files.map((f, i) => sendToStorage(f.upload, picked[i])));
+```
+- S3 answers **204** on success.
+- The link is for that file only and lasts **15 minutes**. S3 itself refuses another name or
+  a bigger file.
+- The file never goes through Laravel or our API.
+- **When one or more files fail**, list them with the reason and offer two buttons:
+  - **Try again**: send the failed ones again with the same links, while they still work.
+  - **Skip and continue**: start without them (`skip`, §1a.5).
+- **A `fetch` that throws** (no answer at all) is almost always the bucket's CORS rule. Say so:
+  "check the bucket's CORS rule".
+- On a developer machine with no bucket, `url` points at our own API
+  (`…/uploads/{upload_id}/files/{file_id}/local`) and `fields` is `{}`. The same code works
+  there; production always gets S3.
+
+### 1a.4 The bucket's CORS rule (once, by whoever runs the bucket)
+The portal's page posts to the bucket from another site, so the bucket must allow it:
+```json
+[ { "AllowedOrigins": ["https://<portal host>"], "AllowedMethods": ["POST"],
+    "AllowedHeaders": ["*"], "MaxAgeSeconds": 3000 } ]
+```
+
+### 1a.5 Start reading: `POST /uploads/{upload_id}/start`
+```json
+{ "skip": [] }
+```
+`skip`: the `file_id`s of files that didn't reach storage and should be left out; omit or `[]`
+when all arrived. The server checks each file really arrived.
+
+Reply **202** + job (`job_type: "upload_read"`).
+
+| Status | Meaning |
+|---|---|
+| 409 | "district_data.csv hasn't reached storage yet; send it again or skip it." Offer Try again / Skip and continue. Also: "This upload was already started." |
+| 422 | A skipped `file_id` isn't in this upload, or "Every file was skipped; there is nothing to read." |
+| 404 | Upload expired or deleted |
+
+### 1a.6 Wait, then the review screen: `GET /uploads/{upload_id}`
+Poll `GET /jobs/{job_id}` as for a Website search (§0) and show `progress`
+("Reading 3 of 7: budget.pdf"). Opening the review screen while it is still reading: the upload's
+`status` is `reading` and `job_id` is set; poll that job, then read the upload again.
+
+<!-- response: GET /uploads/{upload_id} -->
+```json
+{
+  "upload_id": "1f3081e3-538b-429e-812a-23e609fad25b",
+  "status": "done", "progress": null, "error": null, "job_id": "d8b55513f76b",
+  "created_at": "2026-12-14T11:14:35", "finished_at": "2026-12-14T11:14:35",
+  "expires_at": "2026-12-15T11:14:35",
+  "summary": { "tables": 1, "text": 0, "files": 1, "unreadable": 0, "blocked": 0 },
+  "blocked": [],
+  "files": [
+    { "file_id": "5238e13e-…", "name": "district_data.csv", "size": 31, "status": "read",
+      "extracted": "CSV → 1 table", "flags": [],
+      "link": "/uploads/1f3081e3-…/files/5238e13e-…" }
+  ],
+  "tables": [
+    { "finding_id": "b4531b95-…", "file_id": "5238e13e-…", "kind": "file_table",
+      "title": "district_data.csv", "locator": { "source": "file", "file_url": "upload:district_data.csv" },
+      "rows": 2, "columns": 2, "column_names": ["District", "Beds"],
+      "preview": [["Patna", "10"], ["Gaya", "12"]],
+      "signals": { "joinable": { "place_column": "District", "state_column": null, "level": "district",
+                                 "matched": 2, "total": 2, "unmatched": [] } },
+      "suggested": "keep", "default_name": "district_data.csv", "imported_table_id": null }
+  ],
+  "text": []
+}
+```
+- **Upload `status`**: `uploading` (links given, not started) · `reading` · `done` · `failed`
+  (show `error`) · `importing` (being saved) · `imported` (saved).
+- **File `status`**:
+  - `read`.
+  - `unreadable`: broken, password-protected, or a scanned PDF. Show `extracted`. The other
+    files still go through.
+  - `skipped`: left out at start.
+  - `waiting` / `arrived`: not read yet.
+- **Group the tables by file** (`tables[].file_id` → `files[].file_id`). Under each file name
+  show its status and an **open original** link to `files[].link`. Hide that link for a
+  skipped file.
+- **`link` goes through our API** (`GET /uploads/{upload_id}/files/{file_id}`). It answers 302
+  to a short-lived S3 link. Use it as a plain link; it works any time, also after Save.
+- **Each table is drawn exactly like a Website search's table (§1.4).** Use the same tick box,
+  `suggested`, `signals.joinable`, preview and "See all rows". A table with
+  `imported_table_id` set was already saved: show it disabled.
+- **`text`** lists text found in a file (`title`, `characters`, `snippet`, `file_id`), for
+  information only.
+- **`blocked`** lists problems with advice, as in a search (`code`, `message`, `suggestion`).
+  Example: `no_tables_in_file`.
+- **See all rows**: `GET /uploads/{upload_id}/findings/{finding_id}/rows?limit=200&offset=0`.
+  It returns:
+<!-- response: GET /uploads/{upload_id}/findings/{finding_id}/rows -->
+```json
+{ "total": 2, "columns": ["District", "Beds"], "rows": [ { "District": "Patna", "Beds": "10" } ] }
+```
+- **Discard** (optional button on an unsaved upload): `DELETE /uploads/{upload_id}` → 204. It
+  gives 409 while reading or saving, and once a table was saved.
+
+### 1a.7 Save the ticked tables: `POST /uploads/{upload_id}/import`
+**The same body, pickers and rules as the Website Save (§1.5).** That covers the name, district
+column, state or state column, year or year column, the indicator column for long tables and
+the columns to keep. `indicators` is for live feeds and is not used here.
+```json
+{ "survey_id": 7,
+  "items": [ { "finding_id": "b4531b95-…", "name": "District data - Beds", "place_column": "District",
+               "state_name": "Bihar", "year": "2019-2020" } ] }
+```
+Reply **202** + job (`job_type: "upload_import"`). Lock the Save button while saving: a second
+click gets a 409. On `succeeded`, `job.result` is:
+<!-- response: upload_import result -->
+```json
+{ "items": [ { "finding_id": "b4531b95-…", "upload_table_id": "8d77eb88-…", "dataset_id": "352d688d2056",
+               "rows": 2, "values": 2, "replaced": false } ] }
+```
+- **`replaced: true`**: an earlier Save of the same file name + sheet/table + year in this
+  survey was replaced (the user uploaded a corrected file). Another year is added beside it.
+- **422**: a choice doesn't fit the table, or the table is too big. Show `detail`, for example
+  "This table has N cells; keep fewer columns (the limit is 2,000,000)".
+- **409**: still being read, already being saved, or already saved.
+
+### 1a.8 Fetched Data → Uploaded tables
+A list beside Website tables (§2), with the same columns.
+`GET /warehouse/upload/tables?survey_id=7`:
+<!-- response: GET /warehouse/upload/tables -->
+```json
+[ { "upload_table_id": "8d77eb88-…", "name": "district_data.csv", "file_name": "district_data.csv",
+    "file_id": "5238e13e-…", "file_link": "/uploads/1f3081e3-…/files/5238e13e-…",
+    "state_name": "Bihar", "state_column": null, "year": "2019-2020", "year_column": null,
+    "indicator_column": null, "status": "saved", "rows": 2, "values": 2, "match_summary": null,
+    "mergeable": false, "reason": "not cleaned", "quality": null,
+    "created_at": "2026-12-14T11:14:35", "updated_at": "2026-12-14T11:14:35" } ]
+```
+- **The Page column becomes File**: `file_name`, linking to `file_link`.
+- **Clean, then master**, per table or for all of them (omit `table`):
+  ```
+  POST /warehouse/upload/clean?survey_id=7&table=8d77eb88-…
+  POST /warehouse/upload/master?survey_id=7&table=8d77eb88-…
+  ```
+  Both reply as the Website ones do, including `tables[].quality`. Reload the list afterwards;
+  the table is then `cleaned` / `mergeable: true`.
+- **Rename**: `PATCH /warehouse/upload/tables/{upload_table_id}` with `{ "name": "…" }`. Errors
+  are 404 and 409 (name taken).
+- **Quality**: `GET /warehouse/upload/quality?survey_id=7&table=…`. Rows:
+  `GET /warehouse/upload/rows?survey_id=7&layer=upload_clean` (layers `upload_raw`,
+  `upload_clean`, `upload_master`).
+
+### 1a.9 Merge
+The Merge screen lists **Uploaded tables** in their own section under Website tables.
+- Each table gets a tick box: ticked and "ready" when `mergeable`, otherwise disabled with
+  `reason`.
+- Send the ticked ids as `upload_tables`:
+  ```json
+  { "survey_id": 7, "connectors": ["census", "hmis"], "web_tables": ["c3d4…"],
+    "upload_tables": ["8d77eb88-…"], "name": "HMIS + district data" }
+  ```
+- One uploaded table counts as one source. A merge needs two sources in all, of any kind.
+- With "rebuild master" ticked, call `POST /warehouse/upload/master?survey_id=…` before
+  merging, as for Website tables.
+
+### 1a.10 What changes on the Dashboard and in reports
+- Uploaded figures are named `upload_<table>_<figure>` in the merged table
+  (`GET /datasets/merge`), next to `web_…` ones.
+- Uploaded figures are their own figure group, **"Uploaded file"**, in `GET /dashboards/{id}/figures`
+  and the panels. The figure group, `meta.sources` and `meta.files` are covered in
+  `docs/dashboard-frontend-guide.md` §6.6 and §10.1.
+- `/kpi/aggregate` replies carry `files`: `{ "<kpi id>": ["district_data.csv"] }` for figures
+  from uploaded files.
+- Auto refresh never re-fetches an uploaded table. Its run report lists them under "Uploaded
+  files (not refreshed)". To update one, upload the corrected file and Save it under the same
+  year.
+
+### 1a.11 Laravel routes to forward
+Each one to the same path under our API, one per line:
+```
+POST   /uploads
+POST   /uploads/{upload_id}/start
+GET    /uploads/{upload_id}
+GET    /uploads/{upload_id}/findings/{finding_id}/rows
+POST   /uploads/{upload_id}/import
+GET    /uploads/{upload_id}/files/{file_id}            (302: pass the redirect through to the browser)
+DELETE /uploads/{upload_id}
+GET    /warehouse/upload/tables
+PATCH  /warehouse/upload/tables/{upload_table_id}
+POST   /warehouse/upload/clean
+POST   /warehouse/upload/master
+GET    /warehouse/upload/quality
+GET    /warehouse/upload/rows
+```
+`POST /uploads/{upload_id}/files/{file_id}/local` is for developer machines without a bucket;
+don't forward it.
+
+---
+
 ## 2. Fetched Data → Website tables
 
 ### 2.1 List
@@ -354,6 +627,7 @@ These are the sources' own state figures (latest per state and year).
     Before merging, call `POST /warehouse/web/master?survey_id=…` once.
   - Anything else: disabled, with `reason` shown.
 - A merge with only website tables is allowed.
+- Uploaded tables (§1a.9) go in `upload_tables`, from their own list `GET /warehouse/upload/tables`.
 - Website columns in the merged table are named `web_<table name>_<indicator>`.
 - Latest merge: `GET /datasets/merge?survey_id=7&limit=1` → `{ runs: [...], total, columns: [...] , … }`.
 - Since 2026-12-11, `columns` (and each row) lists only the figures **this survey** has. Before, other
@@ -649,6 +923,9 @@ Disable both buttons while the call runs. Errors:
 - The notifications endpoints (`GET /notifications`, `POST /notifications/{id}/read`), 2026-12-02.
 
 **New endpoints**
+- Uploads (2026-12-14), §1a: `POST /uploads`, `POST /uploads/{id}/start`, `GET /uploads/{id}`,
+  `GET /uploads/{id}/findings/{fid}/rows`, `POST /uploads/{id}/import`, `GET /uploads/{id}/files/{file_id}`,
+  `DELETE /uploads/{id}`, and `/warehouse/upload/...` (tables, rename, clean, master, quality, rows).
 - `GET /agent/conversations`: previous chats list.
 - `GET /workflows/{id}/sources/available`, `POST /workflows/{id}/sources`, `DELETE /workflows/{id}/sources/{key}`.
 - `PATCH /warehouse/web/tables/{id}`: rename a website table / its figures.
@@ -661,7 +938,9 @@ Disable both buttons while the call runs. Errors:
 - Website Save: the state/year picked for the whole table is now stored on every row. No frontend change needed.
 - Website Save: a second click while saving gets a 409, so lock the Save button.
 - Live feeds: save form needs no pickers; figure names/kinds can be edited (section 1.6) and renamed later (2.3).
-- Merge accepts `web_tables` and a website-only merge.
+- Merge accepts `web_tables` and a website-only merge, and `upload_tables` (§1a.9).
+- The Upload tab: `POST /ingest/upload` is deprecated. Build the new flow (§1a) instead; the file
+  goes from the browser straight to S3.
 
 **Reports (PDFs)** from the same filters (one PDF per place, background job, S3, Download +
 Share): Part B of `docs/dashboard-frontend-guide.md` (§14–§21). The optional `insights` section
