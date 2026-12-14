@@ -7,7 +7,9 @@ Each source has a refresh policy:
   run, because the current year's report keeps filling in month by month.
 
 A refresh ends in a merge, and a merge needs two sources, so a setup that can
-never merge is refused when it is saved rather than failing every night.
+never merge is refused when it is saved rather than failing every night. That
+count includes the survey's uploaded tables, which only the database knows, so it
+lives in validate.py.
 """
 from typing import Annotated, Literal
 from urllib.parse import urlparse
@@ -130,11 +132,4 @@ class EtlConfig(BaseModel):
                              "would erase the first.")
         if self.merge.connectors is not None:
             warehouses &= set(self.merge.connectors)
-        # Each website source is its own source: two dashboard links make a survey.
-        web = sum(1 for s in self.sources if s.kind == "web")
-        if len(warehouses) + web < 2:
-            have = sorted(warehouses) + (["website"] * web)
-            raise ValueError(
-                "A dashboard needs at least two sources to merge (e.g. Census + HMIS, or "
-                f"HMIS + a website table). This survey has: {', '.join(have) or 'none'}.")
         return self

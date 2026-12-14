@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from app.core.config import settings
+from app.modules.upload_warehouse import service as upload_service
 from app.modules.workflows import snapshots
 from app.modules.workflows.context import RunContext
 from app.modules.workflows.report_pdf import ReportSection, ReportTable
@@ -278,6 +279,16 @@ def _sources_section(ctx: RunContext) -> ReportSection:
         ReportTable(["Source", "Address", "Last fetched", "Last status"], rows)])
 
 
+def _uploads_section(ctx: RunContext) -> ReportSection | None:
+    uploads = [t for t in upload_service.list_tables(ctx.db, ctx.config.survey_id)
+               if t.get("mergeable")]
+    if not uploads:
+        return None
+    rows = [[t["name"], t["file_name"]] for t in uploads]
+    return ReportSection("Uploaded files (not refreshed)", [], [
+        ReportTable(["Name", "File"], rows)])
+
+
 def build_sections(ctx: RunContext, diff: dict, frame: pd.DataFrame,
                    model_text: str | None = None) -> list[ReportSection]:
     """The report's sections; `model_text` (already number-checked) leads the Summary."""
@@ -288,6 +299,10 @@ def build_sections(ctx: RunContext, diff: dict, frame: pd.DataFrame,
                       if ctx.previous_run is not None else pd.DataFrame(columns=snapshots.FIELDS))
     headlines, keys, latest, before = _headlines(ctx, diff, frame, previous_frame)
     summary = ([model_text] if model_text else []) + [summary_text(diff)]
-    return head + [ReportSection("Summary", summary), headlines,
-                   _movers(ctx, frame, keys, latest, before), _issues(ctx, diff),
-                   _sources_section(ctx)]
+    sections = head + [ReportSection("Summary", summary), headlines,
+                       _movers(ctx, frame, keys, latest, before), _issues(ctx, diff),
+                       _sources_section(ctx)]
+    uploads = _uploads_section(ctx)
+    if uploads is not None:
+        sections.append(uploads)
+    return sections

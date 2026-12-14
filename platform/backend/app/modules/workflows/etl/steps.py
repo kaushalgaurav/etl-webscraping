@@ -18,6 +18,7 @@ from app.models import utcnow
 from app.modules.census_warehouse import service as census_service
 from app.modules.hmis_warehouse import service as hmis_service
 from app.modules.merging import run as merge_run, survey
+from app.modules.upload_warehouse import service as upload_service
 from app.modules.web_warehouse import service as web_service
 from app.modules.workflows import snapshots
 from app.modules.workflows.checks import compare_runs, count_drops
@@ -143,8 +144,11 @@ def merge(ctx: RunContext) -> StepResult:
         return StepResult("skipped", result={"reason": "no new data"})
     web_tables = [t["web_table_id"] for t in web_service.list_tables(ctx.db, survey_id)
                   if t.get("mergeable")]
+    upload_tables = [t["upload_table_id"] for t in upload_service.list_tables(ctx.db, survey_id)
+                     if t.get("mergeable")]
     request = {"survey_id": survey_id, "connectors": ctx.config.merge.connectors,
-               "web_tables": web_tables, "name": ctx.config.merge.name}
+               "web_tables": web_tables, "upload_tables": upload_tables,
+               "name": ctx.config.merge.name}
     try:
         dataset, summary = merge_run.run_merge(ctx.db, request, ctx.progress)
     except merge_run.MergeRequestError as exc:

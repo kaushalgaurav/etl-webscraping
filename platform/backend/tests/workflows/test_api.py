@@ -169,3 +169,13 @@ def test_website_table_not_saved_yet_is_allowed(db):
     response = client.post("/workflows", json={**body(1515), "config": {
         "survey_id": 1515, "sources": [hmis, web]}})
     assert response.status_code == 201, response.text
+
+
+def test_adopt_one_source_refused_at_once(db):
+    """A survey with only Census can't make a dashboard: the draft itself says so (it used to,
+    before the two-source rule moved to where uploaded tables can be counted)."""
+    db.add(Job(job_type="fetch", status="succeeded",
+               result={"request": {"survey_id": 1502, "type": "api", "url": CENSUS_URL}}))
+    db.commit()
+    adopted = client.post("/workflows/etl_refresh/adopt", params={"survey_id": 1502})
+    assert adopted.status_code == 422 and "at least two sources" in adopted.json()["detail"]

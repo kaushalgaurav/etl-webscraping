@@ -25,6 +25,7 @@ from app.modules.kpi.service import KpiAggregateRequest, aggregate_for_survey
 from app.modules.merging import figure_kinds, survey
 from app.modules.workflows import snapshots
 from app.modules.workflows.etl.adopt import NothingToAdopt, _fetch_source, draft_from_history
+from app.modules.workflows.etl.validate import validate_against_db
 from app.modules.workflows.etl.config import EtlConfig, WebSource, WebTableMapping
 from app.modules.workflows.etl.metrics import (YEAR_COLUMNS, PERIOD_COLUMNS, period_slices,
                                               year_start)
@@ -658,6 +659,10 @@ def propose_setup_refresh(db: Session, scope: AgentScope, args: dict) -> dict:
                                            "sources": [s.model_dump(mode="json") for s in picked]})
     except ValidationError as exc:
         raise ToolError(_error_text(exc))
+    try:
+        validate_against_db(db, config)  # e.g. fewer than two sources, uploaded tables counted
+    except ValueError as exc:
+        raise ToolError(str(exc))
     schedule = _schedule(args.get("schedule") or {"kind": "daily"})
     preview = {"sources": [{"key": s.key, "label": s.label, "refresh": s.refresh}
                            for s in config.sources], "schedule": schedule}

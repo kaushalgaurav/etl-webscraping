@@ -9,6 +9,7 @@ import pytest
 from app.models import WebClean, WebMaster, WebRaw, WebTable
 from app.modules.workflows.etl import adopt, steps, web_refresh
 from app.modules.workflows.etl.config import EtlConfig, WebSource, WebTableMapping
+from app.modules.workflows.etl.validate import validate_against_db
 
 from .conftest import FakeFetcher, fixture_text, state_of
 
@@ -85,8 +86,9 @@ def test_two_web_sources_are_a_valid_setup():
 
 
 def test_one_web_source_alone_is_not(db):
+    config = EtlConfig(survey_id=1, sources=[source()])
     with pytest.raises(ValueError, match="two sources"):
-        EtlConfig(survey_id=1, sources=[source()])
+        validate_against_db(db, config)
 
 
 def test_adopt_feed_tables_every_run(db):
