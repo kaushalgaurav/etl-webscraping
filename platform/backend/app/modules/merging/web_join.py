@@ -23,6 +23,7 @@ from app.models.web_base import parse_key
 from app.modules.merging import figure_kinds
 from app.modules.merging.figure_kinds import WEB_KIND
 from app.modules.web_warehouse import schema as web_schema
+from app.modules.web_warehouse.family import TableFamily, WEB
 
 KEY = "unique_id"
 YEAR = web_schema.YEAR_COL
@@ -74,23 +75,26 @@ def has_live_feed(db: Session, survey_id: int, web_table_ids: list[str]) -> bool
         WebTable.kind == "feed").first() is not None
 
 
-def load_web_frames(db: Session, survey_id: int,
-                    web_table_ids: list[str]) -> tuple[list[pd.DataFrame], pd.DataFrame]:
+def load_table_frames(db: Session, survey_id: int, table_ids: list[str],
+                      family: TableFamily) -> tuple[list[pd.DataFrame], pd.DataFrame]:
     """(one wide frame per table name keyed unique_id + year, the places they name)."""
-    groups: dict[str, list[tuple[WebTable, list[WebMaster]]]] = {}
-    for table_id in web_table_ids:
+    kind = family.figures
+    noun = family.noun[0].upper() + family.noun[1:]
+    id_col = family.table_id(family.master)
+    groups: dict[str, list[tuple[object, list]]] = {}
+    for table_id in table_ids:
         key = parse_key(table_id)
-        table = db.query(WebTable).filter(WebTable.external_id == key).first() if key else None
+        table = db.query(family.table).filter(family.table.external_id == key).first() if key else None
         if table is None or table.survey_id != survey_id:
-            raise WebMergeError(f"Website table '{table_id}' is not part of survey {survey_id}.")
-        rows = db.query(WebMaster).filter(WebMaster.web_table_id == table.id,
-                                          WebMaster.level == "district").all()
+            raise WebMergeError(f"{noun} '{table_id}' is not part of survey {survey_id}.")
+        rows = db.query(family.master).filter(id_col == table.id,
+                                               family.master.level == "district").all()
         if not rows:
-            if table.kind == "feed" and db.query(WebMaster.id).filter(
-                    WebMaster.web_table_id == table.id).first() is not None:
+            if family.is_feed(table) and db.query(family.master.id).filter(
+                    id_col == table.id).first() is not None:
                 continue  # state-level only: it goes to dashboard_state, not here
             raise WebMergeError(
-                f"Website table '{table.name}' has no master rows; rebuild its master first.")
+                f"{noun} '{table.name}' has no master rows; rebuild its master first.")
         groups.setdefault(_slug(table.name), []).append((table, rows))
 
     frames, places = [], []
@@ -106,17 +110,20 @@ def load_web_frames(db: Session, survey_id: int,
         if not clash.empty:
             first = clash.iloc[0]
             raise WebMergeError(
-                f"Two ticked Website tables are both called '{first['name']}' and both have "
+                f"Two ticked {family.noun}s are both called '{first['name']}' and both have "
                 f"'{first['indicator']}' for {first[YEAR]}; rename one.")
         name = members[0][0].name
         wide = long.pivot(index=[KEY, YEAR], columns="indicator", values="value").reset_index()
         wide.columns.name = None
-        wide = wide.rename(columns={c: web_column(name, c) for c in wide.columns if c not in (KEY, YEAR)})
+        wide = wide.rename(columns={
+            c: figure_kinds.table_column(kind, name, c)
+            for c in wide.columns if c not in (KEY, YEAR)
+        })
         for column in wide.columns:
             if column in (KEY, YEAR):
                 continue
             if column in owner:
-                raise WebMergeError(f"Website tables '{owner[column]}' and '{name}' would both fill "
+                raise WebMergeError(f"{noun}s '{owner[column]}' and '{name}' would both fill "
                                     f"column '{column}'; rename one.")
             owner[column] = name
         wide[KEY] = _as_key(wide[KEY])
@@ -124,13 +131,19 @@ def load_web_frames(db: Session, survey_id: int,
         places.append(long[[KEY, "state_name", "district_name", "state_id", "district_id"]])
 
     if not places:
-        return [], pd.DataFrame(columns=[KEY, "web_state_name", "web_district_name",
-                                         "web_state_id", "web_district_id"])
+        return [], pd.DataFrame(columns=[KEY, *kind.place_columns])
     place_frame = (pd.concat(places).drop_duplicates(KEY)
-                   .rename(columns={"state_name": "web_state_name", "district_name": "web_district_name",
-                                    "state_id": "web_state_id", "district_id": "web_district_id"}))
+                   .rename(columns={"state_name": kind.state_name,
+                                    "district_name": kind.district_name,
+                                    "state_id": kind.state_id,
+                                    "district_id": kind.district_id}))
     place_frame[KEY] = _as_key(place_frame[KEY])
     return frames, place_frame
+
+
+def load_web_frames(db: Session, survey_id: int,
+                    web_table_ids: list[str]) -> tuple[list[pd.DataFrame], pd.DataFrame]:
+    return load_table_frames(db, survey_id, web_table_ids, WEB)
 
 
 def _keyed(df: pd.DataFrame, name: str, report: list[str]) -> pd.DataFrame:
@@ -150,10 +163,12 @@ def _suffixed(df: pd.DataFrame, name: str) -> pd.DataFrame:
 
 def join_with_web(census: pd.DataFrame | None, hmis: pd.DataFrame | None,
                   web: list[pd.DataFrame],
-                  places: pd.DataFrame | None = None) -> tuple[pd.DataFrame, list[str]]:
+                  places: pd.DataFrame | list[pd.DataFrame] | None = None,
+                  uploads: list[pd.DataFrame] | None = None) -> tuple[pd.DataFrame, list[str]]:
     """Year-varying sources joined on (unique_id, year), then Census on unique_id."""
     report: list[str] = []
     timed: list[pd.DataFrame] = []
+    uploads = uploads or []
     if hmis is not None:
         h = _keyed(hmis, "hmis", report)
         year = h["report_year"].astype(object)
@@ -161,18 +176,22 @@ def join_with_web(census: pd.DataFrame | None, hmis: pd.DataFrame | None,
         h[YEAR] = year
         timed.append(h)
     timed += [_keyed(frame, "website", report) for frame in web]
+    timed += [_keyed(frame, "upload", report) for frame in uploads]
 
     merged = functools.reduce(
         lambda left, right: pd.merge(left, right, on=[KEY, YEAR], how="outer"), timed)
     if census is not None:
         merged = pd.merge(merged, _suffixed(_keyed(census, "census", report), "census"),
                           on=KEY, how="outer")
-    if places is not None and not places.empty:
-        merged = merged.merge(places, on=KEY, how="left")
+    place_list = places if isinstance(places, list) else ([places] if places is not None else [])
+    for place_frame in place_list:
+        if place_frame is not None and not place_frame.empty:
+            merged = merged.merge(place_frame, on=KEY, how="left")
     merged = merged[[KEY, YEAR] + [c for c in merged.columns if c not in (KEY, YEAR)]]
     sources = (["census"] if census is not None else []) + (["hmis"] if hmis is not None else [])
-    report.append(f"Joined {', '.join(sources + [f'{len(web)} Website table name(s)'])} on "
-                  f"'{KEY}' (+ '{YEAR}' for HMIS and Website) -> {merged.shape[0]:,} rows, "
+    table_counts = [f"{len(web)} Website table name(s)", f"{len(uploads)} uploaded table name(s)"]
+    report.append(f"Joined {', '.join(sources + table_counts)} on "
+                  f"'{KEY}' (+ '{YEAR}' for HMIS, Website and uploads) -> {merged.shape[0]:,} rows, "
                   f"{merged.shape[1]:,} columns.")
     return merged.reset_index(drop=True), report
 
