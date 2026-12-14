@@ -56,7 +56,8 @@ def run_clean(
     # write. Left in, `standardize_columns` strips their leading underscore
     # (`_dataset_id` -> `dataset_id`), so the write adds a fresh `_dataset_id`
     # beside the renamed copy and the table gains two dead columns per clean.
-    df = df.drop(columns=list(survey.META_COLUMNS), errors="ignore")
+    # survey_id stays: a clean of every survey must give each row back its own survey.
+    df = df.drop(columns=[survey.DATASET_COL, survey.INGESTED_COL], errors="ignore")
 
     report_progress(f"cleaning {before[0]:,} row(s)")
     try:
@@ -227,12 +228,6 @@ def run_merge(
     table = survey.DASHBOARD_TABLE if survey_id else None
     if survey_id:
         master_df[census_schema.SURVEY_COL] = survey_id
-        # Checked before the survey's old rows are deleted: a refused merge
-        # must leave the dashboard as it was.
-        try:
-            web_join.check_column_budget(db.connection(), master_df)
-        except web_join.WebMergeError as exc:
-            raise MergeRequestError(str(exc)) from exc
         # Progress first: on SQLite a progress update from another session
         # would wait on the write lock the delete below takes.
         report_progress("writing")

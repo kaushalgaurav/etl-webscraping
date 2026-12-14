@@ -4,7 +4,6 @@ import pytest
 from app.db.session import engine
 from app.models import Dataset
 from app.modules.merging import run, survey, web_join
-from app.modules.web_warehouse import schema as web_schema
 from app.modules.web_warehouse import service
 
 from tests.web_warehouse.helpers import new_survey, saved_table
@@ -130,16 +129,6 @@ def test_web_column_long_and_unicode_names():
     assert hindi.startswith("web_t") and hindi != web_join.web_column("राज्य", "beds")
 
 
-def test_column_budget_refuses(db, monkeypatch):
-    s = new_survey()
-    census(s)
-    t = web(db, s, [["Patna", "5"]], name=f"Budget table {s}")  # adds a new column
-    monkeypatch.setattr(web_schema, "MAX_DASHBOARD_COLUMNS", 5)
-    with pytest.raises(run.MergeRequestError) as e:
-        merged(db, s, ["census"], [t])
-    assert "the limit is 5" in str(e.value) and "Untick some Website tables" in str(e.value)
-
-
 def test_merge_without_web_tables_unchanged(db):
     s = new_survey()
     census(s)
@@ -158,30 +147,6 @@ def test_merge_job_end_to_end(db):
     assert db.get(Dataset, dataset.id).stage == "master" and summary["table"] == "dashboard_master"
     df = survey.load_dashboard(db, s)
     assert sorted(df[COL].dropna()) == [3, 5] and set(df["survey_id"]) == {s}
-
-
-def test_refused_merge_keeps_survey_rows(db, monkeypatch):
-    s = new_survey()
-    census(s)
-    first = web(db, s, [["Patna", "5"]])
-    merged(db, s, ["census"], [first])
-    before = len(survey.load_dashboard(db, s))
-    other = web(db, s, [["Patna", "9"]], name="Brand new table name")
-    from sqlalchemy import inspect
-    existing = len(inspect(db.connection()).get_columns("dashboard_master"))
-    monkeypatch.setattr(web_schema, "MAX_DASHBOARD_COLUMNS", existing)
-    with pytest.raises(run.MergeRequestError):
-        merged(db, s, ["census"], [first, other])
-    assert len(survey.load_dashboard(db, s)) == before
-
-
-def test_budget_allows_merge_adding_no_columns(db, monkeypatch):
-    s = new_survey()
-    census(s)
-    t = web(db, s, [["Patna", "5"]])
-    merged(db, s, ["census"], [t])
-    monkeypatch.setattr(web_schema, "MAX_DASHBOARD_COLUMNS", 3)  # table is already far past it
-    assert len(merged(db, s, ["census"], [t])) >= 1
 
 
 def test_two_names_filling_one_column_refused(db):

@@ -19,9 +19,6 @@ YEAR_COL = "year"
 # Every Website column in dashboard_master starts with this, which is how
 # the KPI code tells them from `_census` / `_hmis` columns.
 COLUMN_PREFIX = "web_"
-# Postgres allows 1,600 columns per table, dropped ones included; Merge
-# refuses to take dashboard_master past this.
-MAX_DASHBOARD_COLUMNS = 1400
 
 
 def is_layer_table(table_name: str | None) -> bool:

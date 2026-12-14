@@ -25,4 +25,4 @@ def test_normalise_year(text, want):
 def test_schema_names():
     assert schema.LAYERS == ("web_raw", "web_clean", "web_master")
     assert schema.is_layer_table("web_clean") and not schema.is_layer_table("web_tables")
-    assert schema.COLUMN_PREFIX == "web_" and schema.MAX_DASHBOARD_COLUMNS == 1400
+    assert schema.COLUMN_PREFIX == "web_"

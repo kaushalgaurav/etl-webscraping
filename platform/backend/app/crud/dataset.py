@@ -16,6 +16,7 @@ from app.models.common import utcnow
 from app.modules.census_warehouse import schema as census_schema
 from app.modules.hmis_warehouse import schema as hmis_schema
 from app.modules.merging import schema as merging_schema
+from app.modules.merging import store as merging_store
 from app.modules.web_warehouse import schema as web_schema
 
 
@@ -176,7 +177,11 @@ def persist_dataframe(
             safe_df[census_schema.SURVEY_COL] = dataset.survey_id
 
     conn = db.connection()
-    if table_name:
+    if table_name and merging_store.is_store_table(dataset.table_name):
+        # dashboard_master / dashboard_state: fixed shape, figures in one bundle column, so a
+        # survey bringing new figures never widens the table every survey shares.
+        merging_store.write(conn, dataset.table_name, safe_df)
+    elif table_name:
         # A shared table is appended to, not replaced, or writing survey 2
         # would drop survey 1's rows along with the table. Appending also means
         # the table keeps whatever columns the first writer gave it, so a later
@@ -284,6 +289,13 @@ def append_dataframe(db: Session, dataset: Dataset, df: pd.DataFrame) -> None:
 
     conn = db.connection()
     insp = inspect(conn)
+    if merging_store.is_store_table(dataset.table_name):
+        merging_store.write(conn, dataset.table_name, df)
+        dataset.row_count += int(df.shape[0])
+        dataset.column_count = int(df.shape[1])
+        db.add(dataset)
+        db.commit()
+        return
     if insp.has_table(dataset.table_name):
         existing = {c["name"] for c in insp.get_columns(dataset.table_name)}
         quote = conn.dialect.identifier_preparer.quote
@@ -355,6 +367,10 @@ def _hide_bookkeeping(df: pd.DataFrame) -> pd.DataFrame:
 def load_dataframe(dataset: Dataset) -> pd.DataFrame:
     if not dataset.table_name:
         raise ValueError(f"Dataset {dataset.id} has no backing table.")
+    if merging_store.is_store_table(dataset.table_name):
+        with engine.connect() as conn:
+            df = merging_store.read(conn, dataset.table_name, dataset_ids=[dataset.id])
+        return _hide_bookkeeping(df)
     where, params = _scope(dataset)
     if not where:
         return pd.read_sql_table(dataset.table_name, engine)
@@ -368,6 +384,12 @@ def load_page(dataset: Dataset, limit: int, offset: int) -> tuple[int, pd.DataFr
     """(total rows, one page) read with LIMIT/OFFSET, so large tables stay on disk."""
     if not dataset.table_name:
         raise ValueError(f"Dataset {dataset.id} has no backing table.")
+    if merging_store.is_store_table(dataset.table_name):
+        with engine.connect() as conn:
+            page = merging_store.page(conn, dataset.table_name, limit=limit, offset=offset,
+                                      dataset_ids=[dataset.id])
+        frame = pd.DataFrame(page["rows"], columns=page["columns"])
+        return int(page["total"]), _hide_bookkeeping(frame)
     table = engine.dialect.identifier_preparer.quote(dataset.table_name)
     where, params = _scope(dataset)
     with engine.connect() as conn:

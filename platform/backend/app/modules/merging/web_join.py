@@ -15,13 +15,11 @@ import hashlib
 import re
 
 import pandas as pd
-from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from app.helpers.dataframe import snake_case
 from app.models import WebMaster, WebTable
 from app.models.web_base import parse_key
-from app.modules.merging.schema import DASHBOARD_TABLE
 from app.modules.web_warehouse import schema as web_schema
 
 KEY = "unique_id"
@@ -181,29 +179,3 @@ def join_with_web(census: pd.DataFrame | None, hmis: pd.DataFrame | None,
                   f"{merged.shape[1]:,} columns.")
     return merged.reset_index(drop=True), report
 
-
-def check_column_budget(conn, df: pd.DataFrame) -> None:
-    """Refuse a write that would take dashboard_master past the column limit.
-
-    Postgres counts dropped columns towards its 1,600, so they are counted too.
-    """
-    insp = inspect(conn)
-    if insp.has_table(DASHBOARD_TABLE):
-        names = {c["name"] for c in insp.get_columns(DASHBOARD_TABLE)}
-        if conn.dialect.name == "postgresql":
-            existing = int(conn.execute(text(
-                "SELECT count(*) FROM pg_attribute "
-                "WHERE attrelid = to_regclass(:t) AND attnum > 0"), {"t": DASHBOARD_TABLE}).scalar_one())
-        else:
-            existing = len(names)
-    else:
-        names, existing = set(), 0
-    new = len([c for c in df.columns if c not in names])
-    total = existing + new
-    limit = web_schema.MAX_DASHBOARD_COLUMNS
-    # A merge that adds no column never makes things worse; refusing it would
-    # stop every survey re-merging once the shared table is past the limit.
-    if new and total > limit:
-        raise WebMergeError(
-            f"This merge would give {DASHBOARD_TABLE} {total:,} columns; the limit is {limit:,}. "
-            "Untick some Website tables or reuse table names.")

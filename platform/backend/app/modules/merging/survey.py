@@ -13,6 +13,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from app.helpers import turn_cache
+from app.modules.merging import store
 from app.modules.census_warehouse import schema as census_schema
 from app.modules.hmis_warehouse import schema as hmis_schema
 from app.modules.merging.schema import (  # noqa: F401  (re-exported)
@@ -88,17 +89,12 @@ def load_dashboard(db: Session, survey_id: int | None = None) -> pd.DataFrame:
 
 def _read_dashboard(db: Session, survey_id: int | None) -> pd.DataFrame:
     conn = db.connection()
-    if not inspect(conn).has_table(DASHBOARD_TABLE):
+    if not store.check_shape(conn, DASHBOARD_TABLE):
         raise SurveyMergeError(
             f"{DASHBOARD_TABLE} does not exist yet — run POST /datasets/merge first."
         )
-    quote = conn.dialect.identifier_preparer.quote
-    sql = f"SELECT * FROM {quote(DASHBOARD_TABLE)}"
-    params: dict = {}
-    if survey_id is not None:
-        sql += f" WHERE {quote(SURVEY_COL)} = :s"
-        params["s"] = survey_id
-    df = pd.read_sql_query(text(sql), conn, params=params)
+    # One column per figure the survey's rows carry (the table keeps them in one bundle).
+    df = store.read(conn, DASHBOARD_TABLE, survey_id=survey_id)
     if df.empty:
         scope = f" for survey {survey_id}" if survey_id is not None else ""
         raise SurveyMergeError(f"{DASHBOARD_TABLE} holds no rows{scope}.")

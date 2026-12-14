@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.crud import dataset as dataset_crud
 from app.models import WebMaster, WebTable
 from app.models.web_base import parse_key
+from app.modules.merging import store
 from app.modules.merging.schema import DASHBOARD_STATE_TABLE
 from app.modules.merging.web_join import merged_column
 
@@ -62,12 +63,10 @@ def column_kinds(db: Session, survey_id: int) -> dict[str, str]:
 
 
 def load(db: Session, survey_id: int) -> pd.DataFrame:
-    from sqlalchemy import inspect, text
     conn = db.connection()
-    if not inspect(conn).has_table(DASHBOARD_STATE_TABLE):
+    if not store.check_shape(conn, DASHBOARD_STATE_TABLE):
         return pd.DataFrame()
-    return pd.read_sql(text(f"SELECT * FROM {DASHBOARD_STATE_TABLE} WHERE survey_id = :s"),
-                       conn, params={"s": survey_id})
+    return store.read(conn, DASHBOARD_STATE_TABLE, survey_id=survey_id)
 
 
 def kpi_values(db: Session, survey_id: int, kpis: list[dict], group_by: list[str],

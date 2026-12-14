@@ -9,7 +9,7 @@ from sqlalchemy import inspect, text
 from app.main import app
 from app.models import WebMaster, WebTable
 from app.modules.live_feeds import state_dashboard
-from app.modules.merging import web_join
+from app.modules.merging import store, web_join
 from app.modules.merging.run import run_merge
 
 client = TestClient(app)
@@ -47,9 +47,9 @@ def test_dashboard_state_rows(db):
     feed(db, s, "NHA cards", [("state", 10, None, 100.0), ("state", 18, None, 50.0),
                               ("district", 10, 1020, 7.0)])
     assert state_dashboard.build(db, s) == 2
-    rows = db.connection().execute(text("SELECT state_id, year, web_nha_cards_cards FROM dashboard_state "
-                             "WHERE survey_id = :s ORDER BY state_id"), {"s": s}).fetchall()
-    assert [tuple(r) for r in rows] == [(10, "2026-2027", 100.0), (18, "2026-2027", 50.0)]
+    got = store.read(db.connection(), "dashboard_state", survey_id=s).sort_values("state_id")
+    rows = list(got[["state_id", "year", "web_nha_cards_cards"]].itertuples(index=False, name=None))
+    assert rows == [(10, "2026-2027", 100.0), (18, "2026-2027", 50.0)]
     assert state_dashboard.build(db, s) == 2  # rebuilt, not stacked
     n = db.connection().execute(text("SELECT COUNT(*) FROM dashboard_state WHERE survey_id = :s"), {"s": s}).scalar()
     assert n == 2
@@ -68,8 +68,7 @@ def test_district_feed_columns_in_dashboard_master(db):
     a = feed(db, s, "ABDM abha", [("district", 10, 1020, 7.0), ("state", 10, None, 70.0)])
     b = feed(db, s, "NHA cards", [("district", 10, 1020, 3.0)])
     dataset, summary = run_merge(db, {"survey_id": s, "web_tables": [a.key, b.key], "connectors": []})
-    df = pd.read_sql(text("SELECT * FROM dashboard_master WHERE survey_id = :s"), db.connection(),
-                     params={"s": s})
+    df = store.read(db.connection(), "dashboard_master", survey_id=s)
     assert {"web_abdm_abha_cards", "web_nha_cards_cards"} <= set(df.columns)
     assert summary["state_rows"] == 1
 
