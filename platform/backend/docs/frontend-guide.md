@@ -356,6 +356,10 @@ These are the sources' own state figures (latest per state and year).
 - A merge with only website tables is allowed.
 - Website columns in the merged table are named `web_<table name>_<indicator>`.
 - Latest merge: `GET /datasets/merge?survey_id=7&limit=1` → `{ runs: [...], total, columns: [...] , … }`.
+- Since 2026-12-11, `columns` (and each row) lists only the figures **this survey** has. Before, other
+  surveys' columns came along, empty. Read columns by name; a figure the survey lacks is simply absent
+  (treat it as empty). A filter on a figure only another survey has returns no rows; an unknown name is a 400.
+  Merge no longer refuses a survey for having too many columns.
 - `/kpi/aggregate` replies now also have a `state_values` block (live-feed state figures).
 
 ---
