@@ -351,6 +351,7 @@ leading dots dropped, at most 120 characters). Show that one from now on.
 | 415 | A kind of file that can't be read, naming it; pictures get "Pictures can't be read yet. Upload the spreadsheet, or a PDF whose text can be selected." |
 | 422 | "Pick at least one file.", "Upload at most 20 files at once.", "district_data.csv is empty.", "Two files are named district_data.csv; rename one." |
 | 429 | "Too many uploads are waiting to start; try again in a while." |
+| 503 | Storage can't be reached right now (also on start). Try again later. |
 
 ### 1a.3 Send each file to S3
 For each file, a `multipart/form-data` POST to its `upload.url`: every entry of `upload.fields`
@@ -364,7 +365,10 @@ async function sendToStorage(upload, file) {
   let res;
   try { res = await fetch(upload.url, { method: "POST", body: form }); }
   catch { throw new Error("no answer from storage (network or CORS)"); }
-  if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);   // S3 answers in XML
+  if (!res.ok) {                                   // S3 answers in XML: show its <Message>
+    const xml = await res.text();
+    throw new Error((xml.match(/<Message>([^<]*)<\/Message>/) || [, `storage answered ${res.status}`])[1]);
+  }
 }
 const results = await Promise.allSettled(created.files.map((f, i) => sendToStorage(f.upload, picked[i])));
 ```
@@ -374,6 +378,7 @@ const results = await Promise.allSettled(created.files.map((f, i) => sendToStora
 - The file never goes through Laravel or our API.
 - **When one or more files fail**, list them with the reason and offer two buttons:
   - **Try again**: send the failed ones again with the same links, while they still work.
+    After 15 minutes S3 refuses them ("Policy expired"): then start over with `POST /uploads`.
   - **Skip and continue**: start without them (`skip`, §1a.5).
 - **A `fetch` that throws** (no answer at all) is almost always the bucket's CORS rule. Say so:
   "check the bucket's CORS rule".
@@ -402,6 +407,7 @@ Reply **202** + job (`job_type: "upload_read"`).
 | 409 | "district_data.csv hasn't reached storage yet; send it again or skip it." Offer Try again / Skip and continue. Also: "This upload was already started." |
 | 422 | A skipped `file_id` isn't in this upload, or "Every file was skipped; there is nothing to read." |
 | 404 | Upload expired or deleted |
+| 503 | Storage can't be reached right now. Try again later. |
 
 ### 1a.6 Wait, then the review screen: `GET /uploads/{upload_id}`
 Poll `GET /jobs/{job_id}` as for a Website search (§0) and show `progress`
@@ -445,17 +451,21 @@ Poll `GET /jobs/{job_id}` as for a Website search (§0) and show `progress`
 - **Group the tables by file** (`tables[].file_id` → `files[].file_id`). Under each file name
   show its status and an **open original** link to `files[].link`. Hide that link for a
   skipped file.
-- **`link` goes through our API** (`GET /uploads/{upload_id}/files/{file_id}`). It answers 302
-  to a short-lived S3 link. Use it as a plain link; it works any time, also after Save.
-- **Each table is drawn exactly like a Website search's table (§1.4).** Use the same tick box,
-  `suggested`, `signals.joinable`, preview and "See all rows". A table with
+- **`link` is a path under our API** (`GET /uploads/{upload_id}/files/{file_id}`), not a full
+  address. Put the portal's forwarding prefix in front of it (for example `/etl-ingest`), and
+  have Laravel pass our 302 to a short-lived S3 link through to the browser. It works any time,
+  also after Save. The same goes for `file_link` in §1a.8.
+- **Each table is drawn like a Website search's table (§1.4).** Use the same tick box,
+  `suggested`, `signals.joinable`, preview and "See all rows". There is no Download CSV link
+  (no Download CSV for uploads; use **open original**). A table with
   `imported_table_id` set was already saved: show it disabled.
 - **`text`** lists text found in a file (`title`, `characters`, `snippet`, `file_id`), for
   information only.
 - **`blocked`** lists problems with advice, as in a search (`code`, `message`, `suggestion`).
   Example: `no_tables_in_file`.
 - **See all rows**: `GET /uploads/{upload_id}/findings/{finding_id}/rows?limit=200&offset=0`.
-  It returns:
+  After Save it gives 409 "This upload was saved; open the saved tables instead." (the tables
+  found are deleted then); hide the button on a saved upload. It returns:
 <!-- response: GET /uploads/{upload_id}/findings/{finding_id}/rows -->
 ```json
 { "total": 2, "columns": ["District", "Beds"], "rows": [ { "District": "Patna", "Beds": "10" } ] }
@@ -505,8 +515,8 @@ A list beside Website tables (§2), with the same columns.
   ```
   Both reply as the Website ones do, including `tables[].quality`. Reload the list afterwards;
   the table is then `cleaned` / `mergeable: true`.
-- **Rename**: `PATCH /warehouse/upload/tables/{upload_table_id}` with `{ "name": "…" }`. Errors
-  are 404 and 409 (name taken).
+- **Rename**: `PATCH /warehouse/upload/tables/{upload_table_id}` with `{ "name": "…" }`. Errors:
+  404, 409 (name taken) and 422 (empty or too long name).
 - **Quality**: `GET /warehouse/upload/quality?survey_id=7&table=…`. Rows:
   `GET /warehouse/upload/rows?survey_id=7&layer=upload_clean` (layers `upload_raw`,
   `upload_clean`, `upload_master`).
@@ -520,7 +530,8 @@ The Merge screen lists **Uploaded tables** in their own section under Website ta
   { "survey_id": 7, "connectors": ["census", "hmis"], "web_tables": ["c3d4…"],
     "upload_tables": ["8d77eb88-…"], "name": "HMIS + district data" }
   ```
-- One uploaded table counts as one source. A merge needs two sources in all, of any kind.
+- One uploaded table counts as one source. A merge needs two sources in all, of any kind,
+  unless a Website live feed is ticked (a live feed is enough on its own).
 - With "rebuild master" ticked, call `POST /warehouse/upload/master?survey_id=…` before
   merging, as for Website tables.
 

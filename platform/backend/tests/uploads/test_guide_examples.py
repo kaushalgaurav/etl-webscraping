@@ -102,3 +102,17 @@ def test_guide_examples_match_api(db, monkeypatch, request):
     assert set(named) <= set(real), set(named) - set(real)
     for route, example in named.items():
         assert not missing_keys(example, real[route]), (route, missing_keys(example, real[route]))
+
+
+def test_guide_states_what_the_portal_needs():
+    """Final review: statements the Laravel team would otherwise get wrong."""
+    section = uploads_section()
+    assert "Use it as a plain link" not in section
+    assert "forwarding prefix" in section          # link / file_link are paths under our API
+    assert "<Message>" in section                  # the example shows S3's message, not its XML
+    assert "no Download CSV" in section            # uploads have no download route
+    assert "| 503 |" in section                    # storage unreachable
+    assert "This upload was saved" in section      # rows after Save give 409
+    assert "start over with `POST /uploads`" in section  # links expire after 15 minutes
+    assert "live feed" in section                  # merge rule's exception
+    assert "Errors are 404 and 409" not in section
