@@ -11,6 +11,8 @@ from pathlib import Path
 _TMP = Path(tempfile.mkdtemp(prefix="platform-tests-"))
 os.environ["PLATFORM_DATABASE_URL"] = f"sqlite:///{(_TMP / 'test.db').as_posix()}"
 os.environ["PLATFORM_SCRAPE_DIR"] = str(_TMP / "staging")
+os.environ["PLATFORM_UPLOAD_STAGING_DIR"] = str(_TMP / "upload_staging")
+os.environ["PLATFORM_UPLOADS_LOCAL_DIR"] = str(_TMP / "uploads")
 os.environ["PLATFORM_SCRAPE_HOST_INTERVAL_SECONDS"] = "0"
 # Browser tests opt in (the `browser_ok` fixture); the rest stay plain HTTP.
 os.environ["PLATFORM_SCRAPE_BROWSER_ENABLED"] = "false"

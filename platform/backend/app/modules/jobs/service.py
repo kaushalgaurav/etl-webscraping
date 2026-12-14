@@ -106,6 +106,10 @@ def _run(job_id: str, payload: dict | None = None) -> None:
                 _run_scrape_scan_job(db, job, payload or {})
             elif job.job_type == "scrape_import":
                 _run_scrape_import_job(db, job, payload or {})
+            elif job.job_type == "upload_read":
+                _run_upload_read_job(db, job, payload or {})
+            elif job.job_type == "upload_import":
+                _run_upload_import_job(db, job, payload or {})
             elif job.job_type == "state_reports":
                 _run_state_reports_job(db, job, payload or {})
             elif job.job_type == "dashboard_prepare":
@@ -440,6 +444,43 @@ def _run_scrape_import_job(db: Session, job: Job, payload: dict) -> None:
 
     summary = importer.run_import(db, payload["scan_id"], payload["survey_id"],
                                   payload["items"], progress)
+    items = summary["items"]
+    _update(
+        db, job, status="succeeded",
+        dataset_id=items[0]["dataset_id"] if items else None,
+        progress=f"Done: saved {len(items)} table(s)",
+        result={"request": payload, **summary}, finished_at=_now(),
+    )
+
+
+def _run_upload_read_job(db: Session, job: Job, payload: dict) -> None:
+    """File uploads: read an upload's files into findings."""
+    from app.modules.uploads import reading
+
+    def progress(message: str) -> None:
+        with _lock:
+            _update(db, job, progress=message)
+
+    summary = reading.run_read(db, payload["upload_id"], progress)
+    counts = summary.get("summary") or {}
+    _update(
+        db, job, status="succeeded",
+        progress=f"Done: {counts.get('tables', 0)} table(s) in {counts.get('files', 0)} file(s), "
+                 f"{counts.get('unreadable', 0)} couldn't be read",
+        result={"request": payload, **summary}, finished_at=_now(),
+    )
+
+
+def _run_upload_import_job(db: Session, job: Job, payload: dict) -> None:
+    """File uploads Save: each ticked table becomes an uploaded table."""
+    from app.modules.uploads import saving
+
+    def progress(message: str) -> None:
+        with _lock:
+            _update(db, job, progress=message)
+
+    summary = saving.run_import(db, payload["upload_id"], payload["survey_id"],
+                                payload["items"], progress)
     items = summary["items"]
     _update(
         db, job, status="succeeded",

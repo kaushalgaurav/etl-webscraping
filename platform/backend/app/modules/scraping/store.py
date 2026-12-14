@@ -7,6 +7,9 @@
 Lives outside data/raw so cleanup.purge_all() never deletes a scan under
 review. Every path read back goes through resolve(), which refuses anything
 outside the scan's own folder.
+
+Uploads stage the same way under their own folder: every function takes `base`
+(default `settings.scrape_dir`), e.g. `settings.upload_staging_dir`.
 """
 import shutil
 from pathlib import Path
@@ -18,12 +21,16 @@ from app.crud.dataset import safe_column_names
 from app.modules.ingestion.connectors.hmis_reports import safe_filename
 
 
-def scan_dir(scan_id: str) -> Path:
-    return Path(settings.scrape_dir) / scan_id
+def _root(base: Path | None) -> Path:
+    return Path(base if base is not None else settings.scrape_dir)
 
 
-def resolve(scan_id: str, rel: str) -> Path:
-    root = Path(settings.scrape_dir).resolve()
+def scan_dir(scan_id: str, base: Path | None = None) -> Path:
+    return _root(base) / scan_id
+
+
+def resolve(scan_id: str, rel: str, base: Path | None = None) -> Path:
+    root = _root(base).resolve()
     base = (root / scan_id).resolve()
     path = (base / rel).resolve()
     if base.parent != root or base not in path.parents:
@@ -31,8 +38,8 @@ def resolve(scan_id: str, rel: str) -> Path:
     return path
 
 
-def _write(scan_id: str, rel: str) -> Path:
-    path = resolve(scan_id, rel)
+def _write(scan_id: str, rel: str, base: Path | None) -> Path:
+    path = resolve(scan_id, rel, base)
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -62,27 +69,28 @@ def prepare_for_parquet(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def write_table(scan_id: str, finding_id: str, df: pd.DataFrame) -> str:
+def write_table(scan_id: str, finding_id: str, df: pd.DataFrame, base: Path | None = None) -> str:
     rel = f"tables/{finding_id}.parquet"
-    df.to_parquet(_write(scan_id, rel), index=False)
+    df.to_parquet(_write(scan_id, rel, base), index=False)
     return rel
 
 
-def read_table(scan_id: str, rel: str) -> pd.DataFrame:
-    return pd.read_parquet(resolve(scan_id, rel))
+def read_table(scan_id: str, rel: str, base: Path | None = None) -> pd.DataFrame:
+    return pd.read_parquet(resolve(scan_id, rel, base))
 
 
-def write_bytes(scan_id: str, position: int, filename: str, content: bytes) -> str:
+def write_bytes(scan_id: str, position: int, filename: str, content: bytes,
+                base: Path | None = None) -> str:
     rel = f"files/{position:03d}_{safe_filename(filename)}"
-    _write(scan_id, rel).write_bytes(content)
+    _write(scan_id, rel, base).write_bytes(content)
     return rel
 
 
-def write_text(scan_id: str, finding_id: str, text: str) -> str:
+def write_text(scan_id: str, finding_id: str, text: str, base: Path | None = None) -> str:
     rel = f"texts/{finding_id}.txt"
-    _write(scan_id, rel).write_text(text, encoding="utf-8")
+    _write(scan_id, rel, base).write_text(text, encoding="utf-8")
     return rel
 
 
-def delete_scan_dir(scan_id: str) -> None:
-    shutil.rmtree(scan_dir(scan_id), ignore_errors=True)
+def delete_scan_dir(scan_id: str, base: Path | None = None) -> None:
+    shutil.rmtree(scan_dir(scan_id, base), ignore_errors=True)

@@ -5,11 +5,9 @@ import json
 from pathlib import Path
 from urllib.parse import unquote
 
-import boto3
 import pytest
 import requests
 from botocore.exceptions import ClientError
-from moto import mock_aws
 
 from app.core import s3
 from app.core.config import settings
@@ -19,18 +17,6 @@ from app.modules.uploads import storage
 from app.modules.uploads.names import clean_name, kind_refusal
 
 HINDI = "जिला डेटा 2023 (final)+v2.xlsx"
-
-
-@pytest.fixture
-def bucket(monkeypatch):
-    s3.client.cache_clear()   # a client made outside moto must not be reused inside it
-    with mock_aws():
-        client = boto3.client("s3", region_name="ap-south-1")
-        client.create_bucket(Bucket="test-bucket",
-                             CreateBucketConfiguration={"LocationConstraint": "ap-south-1"})
-        monkeypatch.setattr(settings, "aws_bucket", "test-bucket")
-        yield client
-    s3.client.cache_clear()
 
 
 def s3_file(db, name="a.csv", position=1):

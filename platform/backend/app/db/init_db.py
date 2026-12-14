@@ -57,6 +57,10 @@ def init_db() -> None:
         from app.modules.scraping import service as scraping_service
 
         scraping_service.startup_cleanup(db)
+        # File uploads: unsaved batches past their hold are deleted (rows and staging, never S3).
+        from app.modules.uploads import service as uploads_service
+
+        uploads_service.startup_cleanup(db)
         _reap_agent_actions(db)
     finally:
         db.close()

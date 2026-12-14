@@ -17,6 +17,7 @@ from app.modules.merging.router import router as merging_router
 from app.modules.reports.router import router as reports_router
 from app.modules.scraping.router import router as scraping_router
 from app.modules.sources.router import router as sources_router
+from app.modules.uploads.router import router as uploads_router
 from app.modules.warehouse.router import router as warehouse_router
 from app.modules.workflows.router import router as workflows_router
 
@@ -28,6 +29,7 @@ api_router.include_router(sources_router)
 api_router.include_router(jobs_router)
 api_router.include_router(ai_data_router)
 api_router.include_router(scraping_router)
+api_router.include_router(uploads_router)
 api_router.include_router(workflows_router)
 api_router.include_router(agent_router)
 api_router.include_router(dashboard_report_router)
