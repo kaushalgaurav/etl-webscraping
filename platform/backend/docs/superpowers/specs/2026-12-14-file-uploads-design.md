@@ -1,6 +1,6 @@
 # File uploads: their own tables, files straight to S3 (design)
 
-Date: 2026-12-14. Status: approved (user, 2026-12-14: "proceed with the planning"); parts 1–2 built. Replaces the uncommitted draft
+Date: 2026-12-14. Status: approved (user, 2026-12-14: "proceed with the planning"); parts 1–3 built. Replaces the uncommitted draft
 `2026-12-10-file-upload-design.md` (lost from disk) and this file's earlier "uploads become Website
 tables" version.
 
