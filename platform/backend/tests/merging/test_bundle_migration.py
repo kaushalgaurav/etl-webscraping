@@ -177,3 +177,14 @@ def test_downgrade_refuses_too_many_figures(engine):
     with pytest.raises(RuntimeError, match="too many figures"):
         run(engine, "downgrade")
     assert tables(engine) == {MASTER, STATE}
+
+
+def test_infinity_becomes_empty_and_does_not_block(engine):
+    frame = old_master()
+    frame.loc[0, "deliveries_hmis"] = float("inf")
+    frame.loc[1, "deliveries_hmis"] = 4.0
+    put_old(engine, frame)
+    run(engine, "upgrade")
+    with engine.connect() as conn:
+        got = store.read(conn, MASTER, survey_id=5)["deliveries_hmis"]
+        assert pd.isna(got[0]) and got[1] == 4.0

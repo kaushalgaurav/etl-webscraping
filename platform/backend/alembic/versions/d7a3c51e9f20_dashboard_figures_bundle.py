@@ -69,6 +69,7 @@ def _bundle_table(name: str) -> sa.Table:
         sa.Column(FIGURES, sa.JSON().with_variant(JSONB(), "postgresql"), nullable=False),
         sa.Index(f"ix_{name}_bundle_survey_id", "survey_id"),
         sa.Index(f"ix_{name}_bundle_dataset_id", "_dataset_id"),
+        sqlite_autoincrement=True,  # ids never reused, as on Postgres
     )
 
 
@@ -117,7 +118,7 @@ def _json_value(value, kind: str):
     if kind == "bool":
         return bool(value)
     if kind == "date":
-        return pd.Timestamp(value).isoformat()
+        return _utc_clock(value).isoformat()
     return str(value)
 
 
@@ -171,14 +172,16 @@ def _unpack(name: str, rows) -> pd.DataFrame:
 
 
 def _normalised(df: pd.DataFrame) -> pd.DataFrame:
-    out = df.dropna(axis=1, how="all").reset_index(drop=True).copy()
+    out = df.reset_index(drop=True).copy()
     for column in out.columns:
         series = out[column]
         if column in NUMBER_IDS:
             out[column] = pd.to_numeric(series, errors="coerce")
+        elif pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+            out[column] = series.replace([math.inf, -math.inf], math.nan)  # stored as empty
         elif column == "_ingested_at" or pd.api.types.is_datetime64_any_dtype(series):
             out[column] = series.map(lambda v: None if _missing(v) else _utc_clock(v).isoformat())
-    return out
+    return out.dropna(axis=1, how="all")  # empty everywhere = not stored
 
 
 def _same(a: pd.Series, b: pd.Series) -> pd.Series:

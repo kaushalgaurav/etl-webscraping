@@ -11,6 +11,7 @@ Spec: docs/superpowers/specs/2026-12-11-dashboard-figures-bundle-design.md
 """
 import json
 import math
+from collections import OrderedDict
 from collections.abc import Iterable
 
 import pandas as pd
@@ -64,6 +65,9 @@ def _table(name: str, *place: Column) -> Table:
         Column(FIGURES_COL, JSON().with_variant(JSONB(), "postgresql"), nullable=False),
         Index(f"ix_{name}_bundle_survey_id", "survey_id"),
         Index(f"ix_{name}_bundle_dataset_id", "_dataset_id"),
+        # Ids are never reused (Postgres sequences never are), so the newest id tells whether
+        # the table changed: the figure-list cache below relies on it.
+        sqlite_autoincrement=True,
     )
 
 
@@ -154,7 +158,7 @@ def _json_value(value, kind: str):
     if kind == "bool":
         return bool(value)
     if kind == "date":
-        return pd.Timestamp(value).isoformat()
+        return _utc_clock(value).isoformat()
     return str(value)
 
 
@@ -300,9 +304,34 @@ def _address_param(column: str, value):
     return str(value)
 
 
+# Answers that scan the whole scope (which figures exist), kept until the table gets new rows.
+# Paging through a survey, or exporting it 1,000 rows at a time, then lists its figures once.
+_CACHE_SIZE = 256
+_cache: OrderedDict[tuple, tuple] = OrderedDict()
+
+
+def _newest_id(conn, quoted: str):
+    return conn.execute(text(f"SELECT max(id) FROM {quoted}")).scalar()
+
+
+def _remembered(conn, quoted: str, key: tuple, compute):
+    key = (str(conn.engine.url), quoted, *key)
+    newest = _newest_id(conn, quoted)
+    hit = _cache.get(key)
+    if hit is not None and hit[0] == newest:
+        _cache.move_to_end(key)
+        return hit[1]
+    value = compute()
+    _cache[key] = (newest, value)
+    while len(_cache) > _CACHE_SIZE:
+        _cache.popitem(last=False)
+    return value
+
+
 def _has_figure(conn, quoted: str, figure: str) -> bool:
     sql = f"SELECT 1 FROM {quoted} AS t WHERE {_figure_sql(conn, 'k', as_text=True)} IS NOT NULL LIMIT 1"
-    return conn.execute(text(sql), {"k": figure}).first() is not None
+    return _remembered(conn, quoted, ("has", figure),
+                       lambda: conn.execute(text(sql), {"k": figure}).first() is not None)
 
 
 def _where(conn, name: str, quoted: str, *, survey_id=None, dataset_ids=None,
@@ -349,7 +378,9 @@ def figure_names(conn, name: str, *, survey_id: int | None = None,
         sql = f"SELECT DISTINCT jsonb_object_keys(t.{FIGURES_COL}) FROM {quoted} AS t{where}"
     else:
         sql = f"SELECT DISTINCT j.key FROM {quoted} AS t, json_each(t.{FIGURES_COL}) AS j{where}"
-    return figure_order(r[0] for r in conn.execute(text(sql), params))
+    scope = ("names", where, tuple(sorted((k, repr(v)) for k, v in params.items())))
+    return list(_remembered(conn, quoted, scope,
+                            lambda: tuple(figure_order(r[0] for r in conn.execute(text(sql), params)))))
 
 
 def page(conn, name: str, *, limit: int = 50, offset: int = 0,
@@ -411,14 +442,16 @@ def page(conn, name: str, *, limit: int = 50, offset: int = 0,
 # ---- parity --------------------------------------------------------------------------------
 
 def _normalised(df: pd.DataFrame) -> pd.DataFrame:
-    out = df.dropna(axis=1, how="all").reset_index(drop=True).copy()
+    out = df.reset_index(drop=True).copy()
     for column in out.columns:
         series = out[column]
         if column in _NUMBER_ADDRESS:
             out[column] = pd.to_numeric(series, errors="coerce")
+        elif pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+            out[column] = series.replace([math.inf, -math.inf], math.nan)  # JSON holds no inf
         elif column == "_ingested_at" or pd.api.types.is_datetime64_any_dtype(series):
             out[column] = series.map(lambda v: None if _missing(v) else _utc_clock(v).isoformat())
-    return out
+    return out.dropna(axis=1, how="all")  # empty everywhere = not stored
 
 
 def _same(a: pd.Series, b: pd.Series) -> pd.Series:

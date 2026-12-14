@@ -1,7 +1,7 @@
 """store.page / store.figure_names: the Merged Data view and layer exports over the bundle."""
 import pandas as pd
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, text
 
 from app.modules.merging import store
 
@@ -141,3 +141,45 @@ def test_missing_table_refused(tmp_path):
     with engine.begin() as conn, pytest.raises(store.StoreReadError, match="does not exist yet"):
         store.page(conn, MASTER)
     engine.dispose()
+
+
+def _statements(conn, action):
+    seen = []
+
+    def listener(_conn, _cursor, statement, *_):
+        seen.append(statement)
+
+    event.listen(conn.engine, "before_cursor_execute", listener)
+    try:
+        action()
+    finally:
+        event.remove(conn.engine, "before_cursor_execute", listener)
+    return seen
+
+
+def test_paging_lists_figures_once(conn):
+    def pages():
+        for offset in (0, 2, 4):
+            page(conn, filters={"survey_id": S, "level_census": "district"}, limit=2, offset=offset)
+
+    seen = _statements(conn, pages)
+    assert sum("DISTINCT j.key" in q for q in seen) == 1      # the figure list, once for all pages
+    assert sum("IS NOT NULL LIMIT 1" in q for q in seen) == 1  # "is level_census a figure?", once
+
+
+def test_figure_list_follows_new_rows(conn):
+    assert "new_hmis" not in page(conn, filters={"survey_id": S})["columns"]
+    store.write(conn, MASTER, pd.DataFrame({"unique_id": [9.0], "new_hmis": [1.0],
+                                            "survey_id": [S], "_dataset_id": ["m9"]}))
+    assert "new_hmis" in page(conn, filters={"survey_id": S})["columns"]
+
+
+def test_rewritten_survey_gets_fresh_figure_list(conn):
+    """Delete a survey's rows and write the same number back with other figures: the list changes
+    (ids are never reused, so the table's newest id moves on)."""
+    first = page(conn, filters={"survey_id": OTHER})["columns"]
+    conn.execute(text("DELETE FROM dashboard_master WHERE survey_id = :s"), {"s": OTHER})
+    store.write(conn, MASTER, pd.DataFrame({"unique_id": [1028.0], "swapped_hmis": [2.0],
+                                            "survey_id": [OTHER], "_dataset_id": ["m2b"]}))
+    second = page(conn, filters={"survey_id": OTHER})["columns"]
+    assert "other_only_hmis" in first and "other_only_hmis" not in second and "swapped_hmis" in second

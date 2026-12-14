@@ -155,3 +155,35 @@ def test_state_dashboard_round_trip(db, monkeypatch):
     assert list(got["state_id"]) == [10.0, 18.0]
     assert list(got["web_nha_cards_cards"]) == [100.0, 50.0]
     assert "figures" not in got.columns
+
+
+def test_refused_state_write_keeps_old_rows(db, monkeypatch):
+    s = new_survey()
+    frame = pd.DataFrame({"state_id": [10], "state_name": ["Bihar"], "year": ["2026-2027"],
+                          "web_nha_cards_cards": [100.0]})
+    monkeypatch.setattr(state_dashboard, "state_frame", lambda db, sid, ids=None: frame.copy())
+    state_dashboard.build(db, s)
+
+    def refuse(*args, **kwargs):
+        raise store.StoreShapeError("old shape")
+
+    monkeypatch.setattr(store, "write", refuse)
+    with pytest.raises(store.StoreShapeError):
+        state_dashboard.build(db, s)
+    db.rollback()
+    assert len(state_dashboard.load(db, s)) == 1
+
+
+def test_old_shape_answers_503_with_the_message(db, monkeypatch):
+    s = new_survey()
+    merge(db, s)
+
+    def refuse(conn, name):
+        raise store.StoreShapeError(store.SHAPE_MESSAGE.format(table=name))
+
+    monkeypatch.setattr(store, "check_shape", refuse)  # what every door hits before the migration
+    got = client.get("/datasets/merge", params={"survey_id": s})
+    got2 = client.get(f"/dashboards/{s}/filters")
+    for resp in (got, got2):
+        assert resp.status_code == 503, resp.text
+        assert "alembic upgrade head" in resp.json()["detail"]

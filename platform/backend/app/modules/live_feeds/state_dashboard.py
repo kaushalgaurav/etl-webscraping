@@ -43,8 +43,11 @@ def state_frame(db: Session, survey_id: int, web_table_ids: list[str] | None = N
 def build(db: Session, survey_id: int, web_table_ids: list[str] | None = None) -> int:
     """Replace the survey's dashboard_state rows; returns how many were written."""
     frame = state_frame(db, survey_id, web_table_ids)
-    dataset_crud.clear_survey(db, DASHBOARD_STATE_TABLE, survey_id)
+    # Not committed on its own: persist_dataframe commits the delete and the new rows together,
+    # so a write that fails (or is refused) leaves the survey's state rows as they were.
+    dataset_crud.clear_survey(db, DASHBOARD_STATE_TABLE, survey_id, commit=False)
     if frame.empty:
+        db.commit()
         return 0
     dataset_crud.persist_dataframe(
         db, frame, name=f"Dashboard state - survey {survey_id}", stage="master",

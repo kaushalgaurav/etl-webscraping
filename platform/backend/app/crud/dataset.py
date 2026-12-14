@@ -210,7 +210,7 @@ def persist_dataframe(
 
 
 
-def clear_survey(db: Session, table_name: str, survey_id: int) -> int:
+def clear_survey(db: Session, table_name: str, survey_id: int, *, commit: bool = True) -> int:
     """Delete a survey's rows from a shared layer, and retire its old datasets.
 
     Re-running a survey replaces it rather than stacking a second copy beside
@@ -234,7 +234,8 @@ def clear_survey(db: Session, table_name: str, survey_id: int) -> int:
         Dataset.survey_id == survey_id, Dataset.table_name == table_name).all()]
     if stale:
         db.query(Dataset).filter(Dataset.id.in_(stale)).delete(synchronize_session=False)
-    db.commit()
+    if commit:
+        db.commit()
     return int(removed or 0)
 
 

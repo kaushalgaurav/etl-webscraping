@@ -5,13 +5,15 @@ the aggregated router. All behaviour lives in app/modules/<section>/.
 """
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.api_docs import APP_DESCRIPTION, OPENAPI_TAGS
 from app.db.init_db import init_db
 from app.modules.agent.rag.indexer import start_background_indexing
 from app.modules.jobs.service import shutdown as shutdown_jobs
+from app.modules.merging.store import StoreShapeError
 from app.modules.workflows import lifecycle as workflows
 from app.routes import api_router
 
@@ -37,6 +39,13 @@ app.add_middleware(
 )
 
 app.include_router(api_router)
+
+
+@app.exception_handler(StoreShapeError)
+def merged_tables_not_migrated(_request: Request, exc: StoreShapeError) -> JSONResponse:
+    """New code on the old dashboard_master / dashboard_state shape: say which migration to apply
+    rather than a bare 500 (the message is otherwise only in the server log)."""
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @app.get("/health", tags=["meta"])

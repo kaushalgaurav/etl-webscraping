@@ -201,3 +201,18 @@ def test_aware_ingested_at_kept_as_utc_clock_time(conn):
     store.write(conn, MASTER, df)
     got = store.read(conn, MASTER, survey_id=16)
     assert got["_ingested_at"][0] == pd.Timestamp("2026-12-01 04:30")
+
+
+def test_aware_date_figure_round_trips_as_utc_clock(conn):
+    df = frame(17).head(1)
+    df["ingested_at_hmis"] = pd.Series(pd.to_datetime(["2026-12-01 10:00"]).tz_localize("UTC"))
+    store.write(conn, MASTER, df)
+    got = store.read(conn, MASTER, survey_id=17)
+    assert list(got["ingested_at_hmis"]) == ["2026-12-01T10:00:00"]
+    assert store.compare(df, got) == []
+
+
+def test_infinite_values_count_as_empty():
+    old = pd.DataFrame({"survey_id": [1, 1], "x_hmis": [float("inf"), 2.0]})
+    new = pd.DataFrame({"survey_id": [1, 1], "x_hmis": [float("nan"), 2.0]})
+    assert store.compare(old, new) == []
