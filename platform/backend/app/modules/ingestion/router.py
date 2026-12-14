@@ -11,6 +11,7 @@ from app.modules.ingestion.detector import probe_url
 from app.modules.ingestion.schemas import FetchRequest, IngestUrlRequest, ProbeRequest
 from app.modules.jobs import service as jobs_service
 from app.modules.jobs.schemas import JobOut
+from app.modules.uploads.names import clean_name
 from app.schemas import DatasetOut
 
 router = APIRouter(tags=["ingestion"])
@@ -95,20 +96,27 @@ def ingest_url(body: IngestUrlRequest, db: Session = Depends(get_db)):
     return service.store_result(db, result, body.name)
 
 
-@router.post("/ingest/upload", response_model=DatasetOut)
-async def ingest_upload(
+@router.post("/ingest/upload", response_model=DatasetOut, deprecated=True)
+def ingest_upload(
     file: UploadFile = File(...),
     connector: str | None = Form(default=None),
     name: str | None = Form(default=None),
     db: Session = Depends(get_db),
 ):
-    raw = await file.read()
-    if len(raw) > settings.max_upload_mb * 1024 * 1024:
+    """**Deprecated:** use `POST /uploads` (files go straight to S3, several at once, every
+    sheet read, saved into a survey). Kept while the portal still calls it.
+
+    One file, read here and saved as its own `ds_<id>` dataset. The file name's folders are
+    dropped and the size limit (`PLATFORM_MAX_UPLOAD_MB`) applies while reading."""
+    try:
+        raw = service.read_capped(file.file, settings.max_upload_mb * 1024 * 1024)
+    except ValueError as exc:
         raise HTTPException(
             status_code=413, detail=f"File exceeds {settings.max_upload_mb}MB limit."
-        )
+        ) from exc
     try:
-        result = service.ingest_from_upload(file.filename, raw, connector_override=connector)
+        result = service.ingest_from_upload(clean_name(file.filename), raw,
+                                            connector_override=connector)
     except ConnectorError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return service.store_result(db, result, name)

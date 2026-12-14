@@ -18,6 +18,7 @@ from app.modules.hmis_warehouse import schema as hmis_schema
 from app.modules.merging import schema as merging_schema
 from app.modules.merging import store as merging_store
 from app.modules.upload_warehouse import schema as upload_schema
+from app.modules.uploads.names import clean_name
 from app.modules.web_warehouse import schema as web_schema
 
 
@@ -113,9 +114,11 @@ def to_sql_method(conn):
 
 
 def save_raw_file(dataset_id: str, raw: bytes, filename: str) -> str:
+    """Keep a source file under RAW_DIR/<dataset_id>/, by its own name only: a name with
+    folders in it ("../../x.csv", "/tmp/x.csv") can't write anywhere else."""
     folder = RAW_DIR / dataset_id
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / filename
+    path = folder / clean_name(filename)
     path.write_bytes(raw)
     return str(path)
 
