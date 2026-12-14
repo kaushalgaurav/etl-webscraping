@@ -4,7 +4,8 @@
   receive_local    store a file sent to our own API (no bucket configured)
   start            check every file arrived, then hand the batch to the reading job
   manifest / table_rows / original   the review screen and the original files
-  delete_batch / purge_expired / startup_cleanup   unsaved batches go; S3 is never touched
+  delete_batch / purge_expired / reap_interrupted / startup_cleanup
+                   unsaved batches go, interrupted ones fail; S3 is never touched
 
 Every id that leaves this module is a row's `key` (its external UUID as text).
 """
@@ -370,10 +371,31 @@ def purge_expired(db: Session, now: datetime | None = None) -> int:
     return purged
 
 
+RESTARTED_MESSAGE = "The server restarted while reading; upload the files again."
+
+
+def reap_interrupted(db: Session) -> int:
+    """At startup: a restart killed the jobs. A batch left reading is failed (its files stay
+    in storage); one left saving goes back to `done`, keeping what was saved."""
+    count = 0
+    for batch in db.query(UploadBatch).filter(UploadBatch.status.in_(BUSY)):
+        if batch.status == "reading":
+            batch.status, batch.error, batch.finished_at = "failed", RESTARTED_MESSAGE, utcnow()
+        else:
+            batch.status = "done"
+            if has_saved_tables(db, batch):
+                batch.expires_at = None
+        count += 1
+    if count:
+        db.commit()
+    return count
+
+
 def startup_cleanup(db: Session) -> bool:
-    """Purge expired batches at startup; never block startup (the tables may not exist
-    until the user applies the migration)."""
+    """Reap interrupted batches and purge expired ones at startup; never block startup (the
+    tables may not exist until the user applies the migration)."""
     try:
+        reap_interrupted(db)
         purge_expired(db)
         return True
     except SQLAlchemyError as exc:
