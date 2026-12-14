@@ -98,6 +98,18 @@ class Settings(BaseSettings):
     # Ask the assistant (PLATFORM_LLM_*) to match live feed figures to the page's chart titles.
     scrape_suggest_names: bool = True
 
+    # File uploads (app/modules/uploads). Files go to S3 under `uploads_s3_prefix`
+    # (same bucket and keys as the reports), or to `uploads_local_dir` with no bucket.
+    # Staging lives outside RAW_DIR for the same reason as the scrape staging.
+    upload_max_files: int = 20  # files in one upload
+    upload_max_pending: int = 50  # unsaved batches held at once
+    upload_max_seconds: int = 1800  # time for reading one batch
+    upload_max_cells: int = 2_000_000  # rows x kept columns of one saved table
+    uploads_s3_prefix: str = "nimbli-uploads/"
+    upload_link_seconds: int = 900
+    upload_staging_dir: Path = DATA_DIR / "upload_staging"
+    uploads_local_dir: Path = DATA_DIR / "uploads"
+
     # Workflow engine (scheduled refreshes). The scheduler thread checks for
     # due workflows every `workflow_tick_seconds`; schedule times are read in
     # `workflow_timezone`. Turn the scheduler off where another process runs it.

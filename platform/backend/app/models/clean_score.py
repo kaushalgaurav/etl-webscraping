@@ -21,9 +21,11 @@ class CleanScore(WebTableBase, Base):
     partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
                                             default=default_partner_id)
     survey_id: Mapped[int] = mapped_column(Integer, index=True)
-    connector: Mapped[str] = mapped_column(String(16))  # census | hmis | web
+    connector: Mapped[str] = mapped_column(String(16))  # census | hmis | web | upload
     web_table_id: Mapped[int | None] = mapped_column(
         BIGINT_ID, ForeignKey("web_tables.id", ondelete="CASCADE"), nullable=True, index=True)
+    upload_table_id: Mapped[int | None] = mapped_column(
+        BIGINT_ID, ForeignKey("upload_tables.id", ondelete="CASCADE"), nullable=True, index=True)
     score_before: Mapped[int | None] = mapped_column(Integer, nullable=True)
     score_after: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rows_before: Mapped[int] = mapped_column(Integer, default=0)

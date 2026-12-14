@@ -9,6 +9,8 @@ from app.models.kpi import KpiRequest
 from app.models.report_translation import ReportTranslation
 from app.models.scrape import ScrapeFinding, ScrapeScan
 from app.models.source import Source
+from app.models.upload import (UploadBatch, UploadClean, UploadFile, UploadFinding,
+                               UploadMaster, UploadRaw, UploadTable)
 from app.models.web_warehouse import WebClean, WebMaster, WebRaw, WebTable
 from app.models.workflow import MetricSnapshot, Workflow, WorkflowRun, WorkflowStep
 
@@ -33,6 +35,13 @@ __all__ = [
     "ScrapeFinding",
     "ScrapeScan",
     "Source",
+    "UploadBatch",
+    "UploadClean",
+    "UploadFile",
+    "UploadFinding",
+    "UploadMaster",
+    "UploadRaw",
+    "UploadTable",
     "WebClean",
     "WebMaster",
     "WebRaw",
