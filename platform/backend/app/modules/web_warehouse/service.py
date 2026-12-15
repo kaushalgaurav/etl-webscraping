@@ -155,10 +155,22 @@ def _rebuild(db: Session, table, family: TableFamily = WEB
     return frame, {v: h for h, v in slot.items()}, raw_ids, repeated
 
 
+YEAR_MARK = "year|"
+
+
 def _clean_frame(frame: pd.DataFrame, operations: list[str]) -> pd.DataFrame:
     rest = [op for op in operations if op not in ROW_OPERATIONS]
+    # A year is a label, not a number: marked so number parsing can't turn 2000 into 2000.0
+    # (unreadable as a year) or blank a part year like "2024 (till April)".
+    marked = YEAR in frame.columns
+    if marked:
+        frame = frame.assign(**{YEAR: frame[YEAR].map(
+            lambda v: v if _blank(v) else f"{YEAR_MARK}{str(v).strip()}")})
     if rest:  # an empty list would make clean_dataframe apply its defaults
         frame, _notes = cleaning.clean_dataframe(frame, rest)
+    if marked:
+        frame = frame.assign(**{YEAR: frame[YEAR].map(
+            lambda v: v[len(YEAR_MARK):] if isinstance(v, str) and v.startswith(YEAR_MARK) else v)})
     content = [c for c in frame.columns if c != ROW]
     if "drop_empty_rows" in operations and content:
         frame = frame.dropna(how="all", subset=content)

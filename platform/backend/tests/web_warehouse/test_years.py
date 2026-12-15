@@ -89,3 +89,14 @@ def test_future_years_are_not_years():
 
 def test_title_month_completes_a_bare_till():
     assert years.read_year("2024 Till", part_note="till April") == "2024 (till April)"
+
+
+def test_clean_keeps_numeric_looking_and_part_years(db):
+    """Clean's number parsing must not turn a Year column of 2000, 2001… into 2000.0 or drop a part year."""
+    s = new_survey()
+    rows = [[d, str(2000 + i % 24), str(i)] for i, d in enumerate(["Patna", "Gaya"] * 30)]
+    rows += [["Patna", "2024 (till April)", "7"], ["Gaya", "2024 (till April)", "8"]]
+    t = saved_table(db, s, ["District", "Year", "Beds"], rows, year=None, year_column="Year")
+    service.build_clean(db, survey_id=s)
+    got = {r.year for r in db.query(WebClean).filter_by(web_table_id=t.id)}
+    assert got == {str(y) for y in range(2000, 2024)} | {"2024 (till April)"}
