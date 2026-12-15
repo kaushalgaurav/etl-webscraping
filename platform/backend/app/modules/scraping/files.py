@@ -95,6 +95,38 @@ def _headings(df: pd.DataFrame) -> list[str]:
     return [re.sub(r"\s+", "", str(c)).lower() for c in df.columns]
 
 
+def _by_position(page, table, rows: list[list]) -> list[list]:
+    """A merged cell (a year or state printed once over many rows, with no lines inside) comes out
+    of the PDF reader as one lump or not at all. For such columns, put each word in the row whose
+    band holds it (rows are the last column's cells, columns the header's), so a label printed
+    mid-block lands on a row inside its block."""
+    try:
+        header = table.rows[0].cells
+        bands = {}
+        for i, row in enumerate(table.rows[1:], start=1):
+            cell = next((c for c in reversed(row.cells) if c), None)
+            if cell is not None and i < len(rows):
+                bands[i] = (cell[1], cell[3])
+        if not bands:
+            return rows
+        height = sorted(b[1] - b[0] for b in bands.values())[len(bands) // 2]
+        words = page.extract_words()
+        for j, head in enumerate(header):
+            if head is None or j >= len(rows[0]):
+                continue
+            cells = [table.rows[i].cells[j] if j < len(table.rows[i].cells) else None for i in bands]
+            if not any(c is None or (c[3] - c[1]) > 1.5 * height for c in cells):
+                continue   # ordinary one-row cells: the reader's own text is right
+            for i, (y0, y1) in bands.items():
+                mine = [w for w in words if head[0] <= (w["x0"] + w["x1"]) / 2 <= head[2]
+                        and y0 <= (w["top"] + w["bottom"]) / 2 < y1]
+                mine.sort(key=lambda w: (round(w["top"]), w["x0"]))
+                rows[i][j] = " ".join(w["text"] for w in mine)
+    except Exception:  # noqa: BLE001 - fall back to the reader's own cells
+        return rows
+    return rows
+
+
 def _from_rows(rows: list[list]) -> pd.DataFrame | None:
     """First row as header (PDF / Word tables)."""
     rows = [[("" if c is None else str(c).strip()) for c in r] for r in rows if r]
@@ -264,8 +296,9 @@ class _Reader:
                     texts.append(text)
                 first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "") \
                     if number == 1 or not self._pending else ""
-                for i, rows in enumerate(page.extract_tables()):
-                    df = _from_rows(rows)
+                found = page.find_tables()
+                for i, tbl in enumerate(found):
+                    df = _from_rows(_by_position(page, tbl, tbl.extract()))
                     if df is not None:
                         self.offer("pdf_table", f"{self.prefix} - page {number} table {i + 1}",
                                    df, number, {"page": number, "table_index": i},

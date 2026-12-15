@@ -85,3 +85,7 @@ def test_clean_keeps_calendar_year(db):
 def test_future_years_are_not_years():
     assert years.read_year("9999") is None and years.read_year("2100-2101") is None
     assert years.read_year(str(date.today().year)) == str(date.today().year)
+
+
+def test_title_month_completes_a_bare_till():
+    assert years.read_year("2024 Till", part_note="till April") == "2024 (till April)"

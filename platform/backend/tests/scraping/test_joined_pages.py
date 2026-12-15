@@ -107,3 +107,23 @@ def test_old_page_locator_matches_joined():
     assert feeds.locator_matches({"source": "file", "file_url": "u", "page": 2, "table_index": 0}, found)
     assert not feeds.locator_matches({"source": "file", "file_url": "u", "page": 5, "table_index": 0}, found)
     assert feeds.locator_matches(found, {**found, "pages": [1, 4]})
+
+
+def test_year_in_a_merged_cell_is_not_lost():
+    """A year printed once in a tall merged cell (no lines inside it) still reaches the Year column."""
+    from reportlab.platypus import Table as T
+    rows = [["Year", "State", "District", "Cases"],
+            ["2000", "Bihar", "Patna", "1"], ["", "", "Gaya", "2"], ["", "", "Nalanda", "3"],
+            ["2001", "Bihar", "Patna", "4"], ["", "", "Gaya", "5"], ["", "", "Nalanda", "6"]]
+    t = T(rows)
+    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.5, colors.black),
+                           ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.black),
+                           ("LINEAFTER", (0, 0), (-1, -1), 0.5, colors.black),
+                           ("GRID", (2, 0), (-1, -1), 0.5, colors.black), ("SPAN", (0, 1), (0, 3)), ("SPAN", (0, 4), (0, 6)),
+                           ("SPAN", (1, 1), (1, 3)), ("SPAN", (1, 4), (1, 6)),
+                           ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+    buf = io.BytesIO()
+    SimpleDocTemplate(buf, pagesize=A4).build([t])
+    df = read(buf.getvalue()).tables[0].df
+    assert {y for y in df["Year"] if str(y).strip()} == {"2000", "2001"}
+    assert len(df) == 6

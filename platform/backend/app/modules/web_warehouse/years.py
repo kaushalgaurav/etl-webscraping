@@ -65,6 +65,8 @@ def read_year(text, part_note: str | None = None) -> str | None:
     note = None
     if word:
         note = " ".join(word.lower().split()) + (f" {month}" if month else "")
+        if not month and part_note and part_note.split()[0].lower() == word.lower().split()[0]:
+            note = None   # the title says which month: "2024 Till" + "(till April)"
     note = note or (" ".join(part_note.split()) if part_note else None)
     return f"{year} ({note})" if note else year
 
