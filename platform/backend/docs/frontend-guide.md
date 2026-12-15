@@ -968,6 +968,8 @@ Disable both buttons while the call runs. Errors:
 
 ## 7. Checklist of changes since the last frontend build
 
+> **2026-12-15: Save without forms** — see §10 (proposals, `fill_merged`, `years_in_headings`, calendar and part years).
+
 **Removed**
 - `partner_id` query parameter on every `/workflows` and `/agent` call. Stop sending it.
 - `partner_id` field in workflow responses.
@@ -1085,3 +1087,85 @@ query (server setting `PLATFORM_AGENT_DATA_TOOLS=query`), `method` is a list of 
 numbers were worked out. **Don't show it to users by default**: they get the answer only, and if they
 ask "how did you get that?", Nima explains it in the chat. Use `method` for logs, audits or an admin
 view. `null` otherwise. Nothing else changes.
+
+---
+
+## 10. Save without forms (2026-12-15): what changed for the frontend
+
+Summary for the Laravel / portal team. Everything below is **backwards compatible**: a Save body
+that doesn't use the new fields works as before. The test portal (`app/static/ui/app.js`) is a
+working reference for the screens.
+
+### 10.1 New: the server proposes every Save choice (`signals.proposal`)
+Both reviews (`GET /scrape/scans/{id}` and `GET /uploads/{id}`) now give each table
+`signals.proposal` (can be `null`: then show the old full form).
+```json
+{ "choices": { "place_column": {"value": "District", "how": "rule", "evidence": "666 of 959 places match the district list"},
+               "state_column": {"value": "State", "how": "rule", "evidence": "its values are states"},
+               "year_column":  {"value": "Year",  "how": "rule", "evidence": "100% of its filled values are years; found 2000 to 2024, inside the title's 2000 to 2024"},
+               "columns":      {"value": ["Total Cases", "Total Deaths"], "how": "rule", "evidence": "2 columns are mostly numbers"},
+               "fill_merged":  {"value": ["state", "year"], "how": "rule", "evidence": "filled from merged cells: 15,621 rows"} },
+  "needs": [], "years": ["2000", "…", "2024 (till April)"],
+  "fill": { "year": {"filled": 16755, "left_empty": 0} }, "matched": 584, "total": 851, "part_note": "till April" }
+```
+- **Screen:** one block per ticked table (not a form). One line per `choices` entry: label, `value`, `evidence`.
+  `how: "assistant"` → badge **"assistant's guess — check"**. `needs` → red **"needs a choice: the year"**
+  (values: `place_column`, `state`, `year`, `columns`). `years` and `matched of total` as a small footer.
+- **Change…** button opens the existing form (§1.5), filled from the proposal. Once opened, that table is saved from the form.
+- **Save is blocked** while a ticked table that wasn't changed still has `needs`: show
+  "1 table needs a choice" (N tables need a choice). The user presses Change…, or unticks it.
+- **Save sends one item per table** = the proposal's `choices` as item fields. Rule: key = item field, value = `value`,
+  except `year_column` with value `"(column headings)"` → send `years_in_headings: true` and **no** year column.
+  Add `finding_id` and `name`. Nothing is saved until the user presses Save; reading never saves.
+- Live feeds: no proposal; unchanged (§1.6).
+- The proposal arrives when reading finishes. The assistant (model) may fill some `needs` before the review is shown
+  (`how: "assistant"`); with no model key the choices simply stay open.
+
+### 10.2 New Save fields (Website `/scrape/scans/{id}/import` and uploads `/uploads/{id}/import`)
+| Field | Meaning | 422 messages |
+|---|---|---|
+| `fill_merged: ["state","year"]` | spread a State / Year printed once over many rows to the rows it covers | "Filling merged cells needs the district / state / year column." |
+| `years_in_headings: true` | the kept columns' headings are years (`2019-20`, `2020-21`); send no `year`/`year_column` | "Years in the headings means no year and no year column." · "Column 'X' is not a year, so it can't be a year heading." |
+
+Also: `year` now accepts `2019`, `2019-2020` **and part years** `"2024 (till April)"` (error: "Year must look like 2019 or 2019-2020.").
+The record card note adds "merged cells filled: state, year" when used.
+Fill is skipped, not guessed, when it would be ambiguous (a district repeated inside one year with several labels):
+then `needs` contains `year` and the user picks the year column/value in Change….
+
+### 10.3 Years are kept as written (everywhere)
+- `2019` calendar · `2019-2020` April–March (`2019-20`, `2019/20`, `FY 2019-20` are normalised to it) · `2024 (till April)` part year.
+  Accepted from 1990 to next year. "Q2 2019", "Jan-Mar", future years are not years.
+- `GET /warehouse/web/years` now returns **both kinds**: `["1990","1990-1991",…,"2026","2026-2027"]` (use it for every year drop-down).
+- Treat `year` as a **free string up to 40 characters** (it was 9). Don't parse it as a number; show it as is.
+- `GET /warehouse/web/tables`, `/warehouse/upload/tables`: `year` can be any of the three forms; `year_column` can be
+  `"(column headings)"` (show "years in the headings"). `reason: "no year recognised"` means no row of the cleaned
+  table had a readable year; **Clean again** after a fix, the saved rows are not lost.
+
+### 10.4 Tables that run over pages are one table
+A PDF/Word table that continues on following pages (same headings, consecutive pages) is **one** `tables[]` entry.
+- `locator`: `{"source":"file","file_url":…,"joined":true,"title":…,"headings":[…],"pages":[1,347]}` (not-joined tables keep `page`/`table_index`).
+- Show `title` as given (the first text line of the first page); a fallback title reads "<file> - pages 1–347".
+- Re-uploading the same file with more pages and saving **replaces** the earlier table (`replaced: true`).
+- PDF labels printed once in a tall merged cell (a year or state over many rows) are placed on a row inside their block; the fill then spreads them.
+
+### 10.5 Dashboard, reports, Nima: years of different kinds
+Spec: `docs/superpowers/specs/2026-12-15-save-without-forms-design.md` §9.
+- **Period filter** (`GET /dashboards/{id}/filters` → `periods`): lists `2019`, `2019-2020`, `2024 (till April)` separately; show `label`.
+  A period with no HMIS data now reads **"… (no HMIS data)"** (was "(Website data only)"). Match on `key`, never on the label text.
+- "Previous year", trends, findings and PDF reports compare a year only with years **of the same kind**.
+  A **part year is never compared** (no "change" finding, no projection point); it is shown labelled.
+- **Merge** (`POST /datasets/merge`): when the merged tables' years mix kinds, the merge record's `notes` say
+  "Years written two ways (2019 and 2019-2020) were not joined on year: …". Calendar and April–March years never join on year.
+- **Nima**: answers add cautions ("2024 is a part year (till April); don't compare it with full years." and
+  "Calendar years (2019) and April–March years (2019-2020) are different periods."). No API change.
+
+### 10.6 Clean fix (no API change)
+Clean no longer turns a Year column into numbers (`2000` → `2000.0`) or blanks a part year. Tables saved before the fix
+only need **Clean + master** pressed again.
+
+### 10.7 Deploy notes (backend team)
+- **Migration `b4d82f6e1a93`** widens `year` to 40 characters on `web_tables`, `web_clean`, `web_master`, `upload_tables`,
+  `upload_clean`, `upload_master`. Apply it before part years are saved on Postgres (`alembic upgrade head`; applied by hand).
+- Settings: `PLATFORM_SCRAPE_SUGGEST_CHOICES` (default true; the assistant fills open choices), `PLATFORM_SCRAPE_SUGGEST_CHOICES_MAX` (20 tables per reading).
+- **Known limits:** Auto refresh does not yet remember `fill_merged` / `years_in_headings` for Website tables; joined tables cannot be un-joined;
+  a long part note (over 40 characters) fails to save on Postgres.
