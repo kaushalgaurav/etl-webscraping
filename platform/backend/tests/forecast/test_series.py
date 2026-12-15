@@ -158,3 +158,19 @@ def test_break_years_uses_india_when_few_districts():
     assert breaks.break_years({"india": {"2016": 10.0, "2017": 40.0}}, "") == {"2017"}
     assert breaks.break_years({"india": {"2016": 10.0, "2017": 30.0}}, "%") == set()
     assert breaks.break_years({"india": {"2016": 10.0, "2017": 40.0}}, "%") == {"2017"}
+
+
+def test_gap_in_years_cuts_history():
+    """Survey 5 on the real data had 2018-19, 2019-20 and then 2026-27: never forecast across a gap."""
+    years = ("2012-2013", "2013-2014", "2014-2015", "2016-2017", "2017-2018", "2018-2019", "2019-2020", "2020-2021")
+    ctx = h.context(h.merged_frame(years=years))
+    series, _ = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
+    india = next(x for x in series if x.place_key == "india")
+    assert india.labels == list(years[3:]) and india.targets == ["2021-2022", "2022-2023"]
+
+
+def test_a_lone_year_after_a_long_gap_is_too_few():
+    years = ("2018-2019", "2019-2020", "2026-2027")
+    ctx = h.context(h.merged_frame(years=years))
+    series, refusals = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
+    assert not series and {r.reason for r in refusals} <= {"too_few"}

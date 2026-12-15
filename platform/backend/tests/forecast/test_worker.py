@@ -1,5 +1,12 @@
 """Runs the real Chronos worker. Skipped in the app's environment (no chronos installed);
-run it in the forecast environment: venv-forecast/bin/python -m pytest tests/forecast/test_worker.py -m forecast"""
+run it in the forecast environment, which has no FastAPI, so without the app's conftest:
+
+    venv-forecast/bin/python -m pytest --noconftest -m forecast tests/forecast/test_worker.py
+"""
+import importlib.util
+import os
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
@@ -7,9 +14,19 @@ pytest.importorskip("chronos")
 pytestmark = pytest.mark.forecast
 
 
-def test_worker_writes_ordered_quantiles(tmp_path):
-    from app.core.config import settings
-    from app.modules.forecast import worker
+BACKEND = Path(__file__).resolve().parents[2]
+
+
+def _worker():
+    spec = importlib.util.spec_from_file_location("forecast_worker", BACKEND / "app/modules/forecast/worker.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)       # standalone: it imports nothing from `app`
+    return module
+
+
+def test_worker_writes_ordered_quantiles(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    worker = _worker()
 
     rows = []
     for item in ("a|india", "a|s:Bihar", "a|s:Goa"):
@@ -19,7 +36,8 @@ def test_worker_writes_ordered_quantiles(tmp_path):
     inp = tmp_path / "in.parquet"
     pd.DataFrame(rows).to_parquet(inp)
     out = tmp_path / "out"
-    code = worker.main(["--model", settings.forecast_model, "--model-dir", str(settings.forecast_model_dir),
+    code = worker.main(["--model", os.environ.get("PLATFORM_FORECAST_MODEL", "amazon/chronos-3-mini"),
+                        "--model-dir", os.environ.get("PLATFORM_FORECAST_MODEL_DIR", str(BACKEND / "data" / "models")),
                         "--input", str(inp), "--out-dir", str(out)])
     assert code == 0
     files = sorted(out.glob("chunk_*.parquet"))

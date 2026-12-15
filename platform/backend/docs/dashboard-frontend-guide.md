@@ -75,6 +75,8 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 │ ┌──────────────────────────── full ───────────────────────────┐           │
 │ └─────────────────────────────────────────────────────────────┘           │
 ├───────────────────────────────────────────────────────────────────────────┤
+│ Looking ahead       sections.ahead    (0–6 estimate panels + footnote)    │
+├───────────────────────────────────────────────────────────────────────────┤
 │ Data notes (notes)                                       Merged on …      │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
@@ -83,7 +85,7 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 
 1. **Load:** read the filters from the page's query string → `GET /dashboards/{id}/filters`
    with them → draw the filter bar → `POST /dashboards/{id}/view` with them.
-2. **Draw:** findings, cards, `sections.act`, `sections.explore`, notes. Each panel by its
+2. **Draw:** findings, cards, `sections.act`, `sections.explore`, `sections.ahead` (§6.4a), notes. Each panel by its
    `renderer` (§7): ApexCharts box, Leaflet map (outlines fetched once per name, §8) or table.
 3. **Filter change or chart click:** merge the new filter (§5.3), put the result in the query
    string, destroy the old charts and maps, call `/filters` and `/view` again. Keep the old
@@ -106,12 +108,14 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 | `GET /dashboards/{survey_id}/config` | Configure: the survey's settings + `version` |
 | `PATCH /dashboards/{survey_id}/config` | Configure: save changes (409 when stale) |
 | `POST /dashboards/{survey_id}/prepare` | Configure: "Re-check figure details" (202 + `job_id`) |
+| `POST /dashboards/{survey_id}/forecast` | Re-run the estimates (202 + `job_id`); they also run by themselves after every merge |
+| `GET /dashboards/{survey_id}/forecast` | The current estimates run: `status` (`none`, `succeeded`, `partial`), `up_to_date`, `counts`, `finished_at` |
 
 `/view` request body:
 
 ```json
 { "filters": { "period": "2019-2020|MonthUpToMarch", "state": "Bihar", "indicator": "KPI-10" },
-  "sections": ["findings", "cards", "act", "explore", "notes"] }
+  "sections": ["findings", "cards", "act", "explore", "ahead", "notes"] }
 ```
 
 Both keys are optional. `filters: {}` gives the default page. `sections` limits what is
@@ -120,7 +124,7 @@ built (leave it out for the full page). No AI model runs during `/view`, `/panel
 
 `sections` may also name **`insights`** (§6.7). It is **opt-in**: leaving `sections` out
 does *not* include it. For the full page plus insights in one call, send
-`["findings", "cards", "act", "explore", "notes", "insights"]`. An unknown section name is a 422.
+`["findings", "cards", "act", "explore", "ahead", "notes", "insights"]`. An unknown section name is a 422.
 
 ---
 
@@ -308,6 +312,36 @@ Panel `type`s you may see (for icons/analytics only; draw them all the same way)
 `cross_section`, `breakdown`, `funnel`, `table`, `people_affected`. New types may appear
 without any Laravel change.
 
+### 6.4a Looking ahead (`sections.ahead` and `ahead`)
+
+After every merge the backend estimates the next two years of each figure at each place with a
+forecasting model (Chronos), stores them, and `/view` only reads them back (the model never
+runs while a page loads). `sections.ahead` holds up to **6** panels for the place in the
+filters, the selected indicator first, then the cards' figures, then the figures with the
+longest history. `ahead` says whether and how to show them:
+
+```json
+"ahead": { "status": "ready",
+           "footnote": "Estimates from past values by a forecasting model (Chronos). Not a certainty: real values depend on what changes.",
+           "notes": [] }
+"sections": { "ahead": [ { "key": "ahead.KPI-10", "type": "estimate", "renderer": "apexcharts",
+   "title": "Institutional Delivery Rate", "figure": "KPI-10", "status": "ok",
+   "sentence": "Estimate for 2020-2021: about 86.9% (likely 84.1%–89.7%, about 8 in 10), up from 83.2% in 2019-2020. That would be an improvement.",
+   "numbers": […], "option": { …ApexCharts: Actual, Estimate, Likely low, Likely high… } } ] }
+```
+
+| `ahead.status` | Meaning | Show |
+|---|---|---|
+| `ready` | Estimates for this place | The panels, then `footnote` once under them, word for word |
+| `updating` | No run yet, or a newer merge than the stored run | "Estimates are being updated." Never old numbers (`sections.ahead` is `[]`) |
+| `older_period` | The chosen year is not the latest | The `notes` line ("Estimates are shown for the latest year only."); no panels. A part year of the latest year still shows panels |
+| `none` | Nothing for this place (too little history, or the feature is not set up) | Leave the section out |
+
+Rules: show `sentence` as it is and the `footnote`; draw `option` with the generic box (§7.1);
+never compute, round or reword an estimate. A panel with `status: "irregular"` has a
+`sentence` saying the figure is too irregular to estimate and draws its past values only.
+Leave `ahead` out of `sections` to skip it.
+
 ### 6.5 Notes (`notes`)
 
 ```json
@@ -377,13 +411,13 @@ and every number in it is listed in its `numbers`.
   ],
   "projections": [
     { "figure": "KPI-10", "label": "Institutional Delivery Rate", "unit": "%",
-      "sentence": "At the current pace (+2.0 pts a year), Institutional Delivery Rate would reach 86.9% in 2020-2021 (likely 84.1%–89.7%).",
-      "numbers": […], "slope": 2.0, "r2": 0.97, "n": 4,
+      "sentence": "Estimate for 2020-2021: about 86.9% (likely 84.1%–89.7%, about 8 in 10), up from 83.2% in 2019-2020. That would be an improvement.",
+      "numbers": […], "n": 4,
       "points":    [{ "label": "2016-2017", "value": 78.9 }, …],
       "projected": [{ "label": "2020-2021", "value": 86.9, "low": 84.1, "high": 89.7 },
                     { "label": "2021-2022", "value": 88.9, "low": 85.6, "high": 92.2 }] }
   ],
-  "notes": ["Projections are shown for the latest full period only."]
+  "notes": ["Estimates are shown for the latest year only."]
 }
 ```
 
@@ -394,8 +428,8 @@ and every number in it is listed in its `numbers`.
 | `focus.district` | Only when the scope is one district: `{sentence, numbers}` describing it among its state's districts (then `places` is empty); else `null` | One highlighted line |
 | `focus.indicators` (0–3) | Indicators needing attention: furthest behind the parent and/or got worse | Bullets. Clicking = `mergeFilter(current, {indicator: figure})` |
 | `indicators` (0–12) | One block per indicator, the cards' figures first, then the selected indicator and other figures: big `value_text` + 2–3 `insights[].sentence` (the first is its level; when the place's own value is flagged, e.g. a percentage above 100%, the first is a `data_warning` line instead and nothing compares or projects that value). A card's figure and the source column it is built on count as one indicator | A grid of small blocks. `trend` (values in period order) may be drawn as a tiny line like a card's `spark`, only with 3+ points; no calculation |
-| `projections` (0–4) | Straight-line projection 1 and 2 periods ahead with a likely range (90%), only when the past fits a line well (`r2` ≥ 0.5, `n` ≥ 3 periods) and only for the latest full period | "Looking ahead": each `sentence`, labelled **Projection**, with this footnote, word for word: *"Straight-line trend of the last N periods; not a forecast model; real values depend on what changes."* (N = `n`) |
-| `notes` | Why something is missing (an older period has no projections; figures without a readable name were left out) | Small grey lines under the section |
+| `projections` (0–4) | The stored estimates (§6.4a) for 1 and 2 years ahead with a likely range, only for the latest year and only when the model judged the figure regular enough | "Looking ahead": each `sentence`, labelled **Estimate**, with this footnote, word for word: *"Estimates from past values by a forecasting model (Chronos). Not a certainty: real values depend on what changes."* |
+| `notes` | Why something is missing (an older year has no estimates; figures without a readable name were left out) | Small grey lines under the section |
 
 Rules:
 
@@ -1043,7 +1077,7 @@ Laravel doesn't build or change anything in the PDF; this is for describing it t
 3. **Overall insights** and **Where to focus**: places that need attention (place · behind on ·
    worse on · why) and the indicators that need attention.
 4. **Indicator by indicator**: each indicator's value with 2–3 insight sentences and a small trend.
-5. **Looking ahead** (when there is a projection): the projections with the main indicator's
+5. **Looking ahead** (when there is an estimate): the estimates with the main indicator's
    chart and the footnote of §6.7.
 6. **Evidence in brief**: the main indicator's map, ranking and full table.
 7. **Notes & sources**, then the back cover. Page numbers "page X of N" in the footer.

@@ -97,14 +97,20 @@ def _year_of(label: str) -> int:
 
 
 def _years(ctx: Context) -> list[str]:
-    """Whole years the survey has slices for, oldest first, all of the latest year's kind."""
+    """Whole years the survey has slices for, oldest first: the latest year's kind, consecutive up to it."""
     seen = {s.year for s in ctx.slices if s.year and not years_mod.is_part_year(s.year)
             and next_years(s.year, 1) is not None}
     ordered = sorted(seen, key=lambda y: (fr._year_start(y), y))
     if not ordered:
         return []
     kind = years_mod.year_kind(ordered[-1])
-    return [y for y in ordered if years_mod.year_kind(y) in (kind, None)]
+    same = [y for y in ordered if years_mod.year_kind(y) in (kind, None)]
+    run = [same[-1]]       # only the run of consecutive years that ends at the latest one:
+    for year in reversed(same[:-1]):   # never forecast across a gap in the years
+        if next_years(year, 1) != [run[0]]:
+            break
+        run.insert(0, year)
+    return run
 
 
 def _slice(ctx: Context, year: str, periods: tuple) -> fr.Slice | None:
