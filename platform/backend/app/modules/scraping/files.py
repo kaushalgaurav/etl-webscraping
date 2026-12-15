@@ -7,6 +7,7 @@ raised, so one bad file cannot sink a whole scan.
 import csv
 import io
 import json
+import re
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import PurePosixPath
@@ -89,6 +90,11 @@ def _clean(df: pd.DataFrame) -> pd.DataFrame:
     return df.set_axis([str(c).strip() for c in df.columns], axis=1)
 
 
+def _headings(df: pd.DataFrame) -> list[str]:
+    """Headings as compared across pages: spaces removed, lower case ("Sta te" = "State")."""
+    return [re.sub(r"\s+", "", str(c)).lower() for c in df.columns]
+
+
 def _from_rows(rows: list[list]) -> pd.DataFrame | None:
     """First row as header (PDF / Word tables)."""
     rows = [[("" if c is None else str(c).strip()) for c in r] for r in rows if r]
@@ -152,6 +158,7 @@ class _Reader:
         self.locator = base_locator or {"source": "file", "file_url": url}
         self.prefix = title_prefix or filename
         self.out = FileExtract(description=UNSUPPORTED)
+        self._pending: dict | None = None
 
     def expired(self) -> bool:
         if self.deadline is not None and self.deadline.expired():
@@ -160,7 +167,7 @@ class _Reader:
             return True
         return False
 
-    def table(self, kind: str, title: str, df: pd.DataFrame, **loc) -> None:
+    def table(self, kind: str, title: str, df: pd.DataFrame, /, **loc) -> None:
         df = _clean(df)
         if df.empty or df.shape[1] == 0:
             return
@@ -170,6 +177,43 @@ class _Reader:
             self.on_table(item)
         else:
             self.out.tables.append(item)
+
+    # joining tables that run over pages -----------------------------------
+    def offer(self, kind: str, title: str, df: pd.DataFrame, position: int, loc: dict,
+              first_line: str = "") -> None:
+        """Hand over a table that may continue the pending one (same headings, next page or
+        next Word table). At most one table waits here, so streaming still streams."""
+        df = _clean(df)
+        if df.empty or df.shape[1] == 0:
+            return
+        heads = _headings(df)
+        pend = self._pending
+        if pend and pend["kind"] == kind and pend["last"] == position - 1 and pend["heads"] == heads:
+            pend["parts"].append(df)
+            pend["last"] = position
+            return
+        self.flush()
+        self._pending = {"kind": kind, "title": title, "loc": loc, "heads": heads, "parts": [df],
+                         "first": position, "last": position, "line": first_line}
+
+    def flush(self) -> None:
+        pend, self._pending = self._pending, None
+        if not pend:
+            return
+        if len(pend["parts"]) == 1:
+            self.table(pend["kind"], pend["title"], pend["parts"][0], **pend["loc"])
+            return
+        first = pend["parts"][0].columns
+        df = pd.concat([p.set_axis(first, axis=1) for p in pend["parts"]], ignore_index=True)
+        repeats = [[re.sub(r"\s+", "", str(c)).lower() for c in row] == pend["heads"]
+                   for row in df.values.tolist()]
+        df = df[[not r for r in repeats]].reset_index(drop=True)
+        unit = "pages" if pend["kind"] == "pdf_table" else "tables"
+        line = pend["line"]
+        usable = bool(line) and re.sub(r"\s+", "", line).lower() not in pend["heads"]
+        title = line if usable else f"{self.prefix} - {unit} {pend['first']}–{pend['last']}"
+        self.table(pend["kind"], title, df, joined=True, title=line if usable else self.prefix,
+                   headings=pend["heads"], pages=[pend["first"], pend["last"]])
 
     def text(self, text: str) -> None:
         text = text.strip()
@@ -218,11 +262,15 @@ class _Reader:
                 if text.strip():
                     has_text = True
                     texts.append(text)
+                first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "") \
+                    if number == 1 or not self._pending else ""
                 for i, rows in enumerate(page.extract_tables()):
                     df = _from_rows(rows)
                     if df is not None:
-                        self.table("pdf_table", f"{self.prefix} - page {number} table {i + 1}",
-                                   df, page=number, table_index=i)
+                        self.offer("pdf_table", f"{self.prefix} - page {number} table {i + 1}",
+                                   df, number, {"page": number, "table_index": i},
+                                   first_line if i == 0 else "")
+            self.flush()
         if "timeout" in self.out.flags:
             return f"PDF, {_plural(pages, 'page')}, stopped early"
         if not has_text and not self.count:
@@ -244,7 +292,9 @@ class _Reader:
         for i, t in enumerate(doc.tables):
             df = _from_rows([[cell.text for cell in row.cells] for row in t.rows])
             if df is not None:
-                self.table("docx_table", f"{self.prefix} - table {i + 1}", df, table_index=i)
+                self.offer("docx_table", f"{self.prefix} - table {i + 1}", df, i + 1,
+                           {"table_index": i})
+        self.flush()
         parts = ["Word"]
         if self.count:
             parts.append(_plural(self.count, "table"))
