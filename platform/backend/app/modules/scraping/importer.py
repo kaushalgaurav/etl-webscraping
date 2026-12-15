@@ -45,7 +45,7 @@ from app.modules.scraping.service import (
 from app.modules.web_warehouse import schema as web_schema
 from app.modules.web_warehouse import service as web_service
 from app.modules.web_warehouse.family import WEB, TableFamily
-from app.modules.web_warehouse.years import financial_years
+from app.modules.web_warehouse.years import known_years
 
 # datasets.name is VARCHAR(255).
 MAX_NAME = 240
@@ -106,8 +106,8 @@ def check_item(finding: ScrapeFinding, item: dict) -> None:
         return  # place, state and time come from the feed itself
     if bool(item.get("year")) == bool(item.get("year_column")):
         raise ScanRequestError(YEAR_MESSAGE)
-    if item.get("year") and item["year"] not in financial_years():
-        raise ScanRequestError("Year must be a financial year like 2019-2020.")
+    if item.get("year") and item["year"] not in known_years():
+        raise ScanRequestError("Year must look like 2019 or 2019-2020.")
     named = [item.get("place_column"), item.get("state_column"), item.get("year_column"),
              item.get("indicator_column"), *(item.get("columns") or [])]
     known = set(finding.column_names or [])

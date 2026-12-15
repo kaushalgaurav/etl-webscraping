@@ -63,12 +63,12 @@ def test_clean_one_table_leaves_others(db):
 
 def test_clean_year_column_unrecognised_reported(db):
     s = new_survey()
-    t = saved_table(db, s, ["District", "Year", "Beds"], [["Patna", "2019-20", "1"], ["Gaya", "2019", "2"]],
+    t = saved_table(db, s, ["District", "Year", "Beds"], [["Patna", "2019-20", "1"], ["Gaya", "Q2 2019", "2"]],
                     year_column="Year")
     service.build_clean(db, survey_id=s)
     db.refresh(t)
     assert {r.district_name: r.year for r in clean_rows(db, t)} == {"Patna": "2019-2020", "Gaya": None}
-    assert t.match_summary["year_unrecognised"] == ["2019"]
+    assert t.match_summary["year_unrecognised"] == ["Q2 2019"]
 
 
 def test_clean_state_column_and_duplicates_reported(db):

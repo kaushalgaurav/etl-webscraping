@@ -26,7 +26,7 @@ from app.modules.upload_warehouse import service as upload_service
 from app.modules.web_warehouse import schema as web_schema
 from app.modules.web_warehouse import service as web_service
 from app.modules.web_warehouse.family import UPLOAD, WEB
-from app.modules.web_warehouse.years import financial_years
+from app.modules.web_warehouse.years import known_years
 
 router = APIRouter(prefix="/warehouse", tags=["warehouse"])
 
@@ -165,8 +165,8 @@ def web_table_rename(web_table_id: str, body: TableRename, db: Session = Depends
 @router.get("/web/years", summary="Years a Website table can be saved under",
             responses={200: example(["2005-2006", "…", "2025-2026"])})
 def web_years() -> list[str]:
-    """The financial years a Website table can be saved under, in HMIS's form."""
-    return financial_years()
+    """The years a Website table can be saved under: calendar (2019) and April–March (2019-2020)."""
+    return known_years()
 
 
 # Static upload routes, also before "/{connector}/...".

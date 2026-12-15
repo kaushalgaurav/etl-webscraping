@@ -44,7 +44,7 @@ def test_list_tables_reasons(db):
     saved_table(db, s, ["District", "Beds"], [["Patna", "1"]], name="Not cleaned")
     saved_table(db, s, ["Menu", "Links"], [["Home", "About"]], name="No place", place=None)
     saved_table(db, s, ["District", "Beds"], [["Nowhere", "1"]], name="No match")
-    saved_table(db, s, ["District", "Year", "Beds"], [["Patna", "2019", "1"]], name="No year", year_column="Year")
+    saved_table(db, s, ["District", "Year", "Beds"], [["Patna", "Q2 2019", "1"]], name="No year", year_column="Year")
     for name in ("Good", "No place", "No match", "No year"):
         t = db.query(WebTable).filter_by(survey_id=s, name=name).one()
         service.build_clean(db, survey_id=s, table=t.key)

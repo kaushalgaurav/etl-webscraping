@@ -198,7 +198,7 @@ def test_indicator_column_validation(db, httpserver, loopback_ok, extra, message
 @pytest.mark.parametrize("extra,message", [
     ({"year": None}, "Choose a year, or the column that holds the year."),
     ({"year_column": "Year"}, "Choose a year, or the column that holds the year."),
-    ({"year": "2019-20"}, "Year must be a financial year like 2019-2020."),
+    ({"year": "2019-20"}, "Year must look like 2019 or 2019-2020."),
     ({"place_column": "Nope"}, "Column 'Nope' is not in this table."),
     ({"columns": ["Beds", "Nope"]}, "Column 'Nope' is not in this table."),
     ({"state_name": None}, "Choose the state, or the column that holds it."),

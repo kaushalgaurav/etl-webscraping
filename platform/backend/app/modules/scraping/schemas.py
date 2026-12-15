@@ -34,7 +34,7 @@ class ImportItem(BaseModel):
         "Column holding each row's state. Defaults to the guessed signals.joinable.state_column. "
         "Send this or state_name."))
     year: str | None = Field(default=None, description=(
-        "Financial year like 2019-2020 (see GET /warehouse/web/years). Give this or year_column."),
+        "A calendar year like 2019 or a financial year like 2019-2020 (see GET /warehouse/web/years). Give this or year_column."),
         examples=["2019-2020"])
     year_column: str | None = Field(default=None, description="Column holding each row's year.")
     indicator_column: str | None = Field(default=None, description=(

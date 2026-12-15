@@ -2,8 +2,13 @@ from datetime import date
 
 import pytest
 
-from app.modules.web_warehouse import schema
+from app.models import WebClean
+from app.modules.scraping import importer
+from app.modules.scraping.service import ScanRequestError
+from app.modules.web_warehouse import schema, service, years
 from app.modules.web_warehouse.years import financial_years, normalise_year
+
+from tests.web_warehouse.helpers import new_survey, saved_table
 
 
 def test_financial_years_run_to_the_current_one():
@@ -26,3 +31,52 @@ def test_schema_names():
     assert schema.LAYERS == ("web_raw", "web_clean", "web_master")
     assert schema.is_layer_table("web_clean") and not schema.is_layer_table("web_tables")
     assert schema.COLUMN_PREFIX == "web_"
+
+
+@pytest.mark.parametrize("text,year", [
+    ("2019", "2019"), ("2019-20", "2019-2020"), ("FY 2019/20", "2019-2020"),
+    ("1999", "1999"), ("2024 Till April", "2024 (till April)"), ("2024\nTill", "2024 (till)"),
+    ("Q2 2019", None), ("", None), ("2019-21", None), ("1989", None)])
+def test_read_year(text, year):
+    assert years.read_year(text) == year
+
+
+def test_title_part_note():
+    assert years.read_year("2024", part_note="till April") == "2024 (till April)"
+
+
+def test_kinds():
+    got = [years.year_kind(y) for y in ("2019", "2019-2020", "2024 (till April)", None)]
+    assert got == ["calendar", "financial", "calendar", None]
+    assert years.is_part_year("2024 (till April)") and not years.is_part_year("2024")
+    assert years.base_year("2024 (till April)") == "2024"
+
+
+def test_known_years():
+    ys = years.known_years(date(2026, 12, 15))
+    assert ys[:2] == ["1990", "1990-1991"] and "2026" in ys and "2026-2027" in ys
+
+
+def test_save_accepts_calendar_year(db):
+    s = new_survey()
+    t = saved_table(db, s, ["District", "Beds"], [["Patna", "1"]], year="2019-2020")
+    from app.models import ScrapeFinding
+    finding = ScrapeFinding(column_names=["District", "Beds"])
+    importer.check_item(finding, {"place_column": "District", "state_name": "Bihar", "year": "2003"})
+    with pytest.raises(ScanRequestError, match="Year must look like 2019 or 2019-2020"):
+        importer.check_item(finding, {"place_column": "District", "state_name": "Bihar", "year": "2003-05"})
+
+
+def test_years_route_lists_both_kinds():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    got = TestClient(app).get("/warehouse/web/years").json()
+    assert "2003" in got and "2003-2004" in got
+
+
+def test_clean_keeps_calendar_year(db):
+    s = new_survey()
+    t = saved_table(db, s, ["District", "Year", "Beds"], [["Patna", "2019", "5"]],
+                    year=None, year_column="Year")
+    service.build_clean(db, survey_id=s)
+    assert {r.year for r in db.query(WebClean).filter_by(web_table_id=t.id)} == {"2019"}

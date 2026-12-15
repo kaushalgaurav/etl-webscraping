@@ -35,7 +35,7 @@ def test_router_web_tables_and_years(db):
     assert listed.status_code == 200 and [t["name"] for t in listed.json()] == ["Listed"]
     assert client.get("/warehouse/web/tables").status_code == 422
     years = client.get("/warehouse/web/years").json()
-    assert years[0] == "2005-2006" and years[-1] == financial_years()[-1]
+    assert years[:2] == ["1990", "1990-1991"] and financial_years()[-1] in years
     assert client.post("/warehouse/web/clean?survey_id=99999999").status_code == 400
 
 

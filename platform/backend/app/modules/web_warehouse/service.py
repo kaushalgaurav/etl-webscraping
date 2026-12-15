@@ -32,7 +32,7 @@ from app.modules.cleaning import service as cleaning
 from app.modules.scraping.scoring import parse_number
 from app.modules.web_warehouse import unmatched
 from app.modules.web_warehouse.family import WEB, TableFamily
-from app.modules.web_warehouse.years import normalise_year
+from app.modules.web_warehouse.years import read_year
 
 LIST_LIMIT = 20
 # Applied here rather than by clean_dataframe: the rebuilt table carries
@@ -273,7 +273,7 @@ def _clean_table(db: Session, table, operations: list[str],
         if table.year:
             year = table.year
         else:
-            year = normalise_year(record.get(YEAR))
+            year = read_year(record.get(YEAR))
             text = record.get(YEAR)
             if year is None and not _blank(text) and str(text) not in unrecognised:
                 unrecognised.append(str(text))
