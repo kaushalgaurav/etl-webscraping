@@ -59,6 +59,14 @@ def test_older_period_note_replaces_projections(db, ctx, monkeypatch):
     assert ins["projections"] == [] and estimate.OLDER_YEAR_NOTE in ins["notes"]
 
 
+def test_outdated_data_note_is_also_in_the_insights(db, ctx, monkeypatch):
+    from app.modules.forecast import display
+    _fake_estimates(monkeypatch, status="outdated", with_estimate=False)
+    monkeypatch.setattr(display, "outdated_note", lambda db, sid, scope: "No estimates: the latest data is for 2019-2020.")
+    ins = service.view(db, 1, Filters(state="Kerala"), list(service.SECTIONS) + ["insights"])["insights"]
+    assert ins["projections"] == [] and "No estimates: the latest data is for 2019-2020." in ins["notes"]
+
+
 def test_unknown_section_still_refused(db, ctx):
     with pytest.raises(FilterError):
         service.view(db, 1, Filters(), ["nope"])

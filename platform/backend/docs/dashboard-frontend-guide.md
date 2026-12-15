@@ -483,7 +483,7 @@ and every number in it is listed in its `numbers`.
 | `focus.indicators` (0–3) | Indicators needing attention: furthest behind the parent and/or got worse | Bullets. Clicking = `mergeFilter(current, {indicator: figure})` |
 | `indicators` (0–12) | One block per indicator, the cards' figures first, then the selected indicator and other figures: big `value_text` + 2–3 `insights[].sentence` (the first is its level; when the place's own value is flagged, e.g. a percentage above 100%, the first is a `data_warning` line instead and nothing compares or projects that value). A card's figure and the source column it is built on count as one indicator | A grid of small blocks. `trend` (values in period order) may be drawn as a tiny line like a card's `spark`, only with 3+ points; no calculation |
 | `projections` (0–4) | The stored estimates (§6.4a) for 1 and 2 years ahead with a likely range, only for the latest year and only when the model judged the figure regular enough | "Looking ahead": each `sentence`, labelled **Estimate**, with this footnote, word for word: *"Estimates from past values by a forecasting model (Chronos). Not a certainty: real values depend on what changes."* |
-| `notes` | Why something is missing (an older year has no estimates; figures without a readable name were left out) | Small grey lines under the section |
+| `notes` | Why something is missing (an older year has no estimates; data too old to estimate has the same "No estimates: the latest data is for …" line as `ahead.notes`; figures without a readable name were left out) | Small grey lines under the section |
 
 Rules:
 

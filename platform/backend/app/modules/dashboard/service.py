@@ -271,6 +271,11 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
         out["insights"] = ins.build(cands, scope, trends, estimates=estimates, estimates_status=est_status,
                                     previous_label=prev.label if prev else None,
                                     dismissed=dismissed, main_indicator=st.indicator)
+        if est_status == "outdated":
+            from app.modules.forecast import display
+            note = display.outdated_note(st.db, st.survey_id, st.scope)
+            if note:
+                out["insights"]["notes"].append(note)
     maps = sorted({m for sec in out["sections"].values() for p in sec for m in p.get("maps", [])})
     shown = [c.fid for c in cands]
     out["meta"] = {"prepared": _prepared(db, survey_id),
