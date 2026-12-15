@@ -105,14 +105,16 @@ FIXED: dict[str, dict[str, str]] = {"hi": {
     # indicators, projections, evidence
     "Indicator by indicator": "संकेतकवार विवरण",
     "Looking ahead": "आगे की दिशा",
-    "Projection": "अनुमान",
     "Estimate": "अनुमान",
     "Actual": "वास्तविक",
     "Likely low": "संभावित न्यूनतम",
     "Likely high": "संभावित अधिकतम",
-    "Straight-line trend of the last {n} periods; not a forecast model; real values depend on what changes.":
-        "पिछली {n} अवधियों की सीधी रेखा वाली प्रवृत्ति; यह पूर्वानुमान मॉडल नहीं है; "
-        "वास्तविक मान आगे होने वाले बदलावों पर निर्भर करेंगे।",
+    "Estimates from past values by a forecasting model (Chronos). Not a certainty: real values depend on what changes.":
+        "पिछले मानों से एक पूर्वानुमान मॉडल (Chronos) द्वारा अनुमान। यह निश्चित नहीं है: "
+        "वास्तविक मान इस पर निर्भर करते हैं कि क्या बदलता है।",
+    "Estimates are shown for the latest year only.": "अनुमान केवल नवीनतम वर्ष के लिए दिखाए जाते हैं।",
+    "That would be an improvement.": "यह एक सुधार होगा।",
+    "That would be a step back.": "यह एक गिरावट होगी।",
     "Evidence in Brief": "साक्ष्य संक्षेप में",
     "Figure {n}": "चित्र {n}",
     "Value": "मान",

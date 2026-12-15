@@ -2,7 +2,9 @@
 import pandas as pd
 import pytest
 
-from app.modules.dashboard import projection
+from types import SimpleNamespace
+
+from app.modules.forecast import series as forecast_series
 from app.modules.dashboard_report import frame as fr
 from tests.dashboard import helpers
 
@@ -44,12 +46,13 @@ def test_website_only_year_is_labelled_no_hmis_data():
     assert not any("Website data only" in label for label in labels)
 
 
-def test_projection_skips_part_year():
-    p = projection.project([("2020", 1.0), ("2021", 2.0), ("2022", 3.0), ("2023 (till April)", 90.0)], "")
-    assert p.n == 3 and p.labels == ["2023", "2024"] and p.values == pytest.approx([4.0, 5.0])
+def _years(*labels):
+    return forecast_series._years(SimpleNamespace(slices=[S(y) for y in labels]))
 
 
-def test_projection_uses_one_kind():
-    pts = [("2019", 50.0), ("2019-2020", 1.0), ("2020-2021", 2.0), ("2021-2022", 3.0)]
-    p = projection.project(pts, "")
-    assert p.n == 3 and p.labels[0] == "2022-2023"
+def test_estimates_skip_part_year():
+    assert _years("2020", "2021", "2022", "2023 (till April)") == ["2020", "2021", "2022"]
+
+
+def test_estimates_use_one_kind_of_year():
+    assert _years("2019", "2019-2020", "2020-2021", "2021-2022") == ["2019-2020", "2020-2021", "2021-2022"]

@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from app.modules.dashboard import findings as fd
-from app.modules.dashboard import projection, rules, stats, trust
+from app.modules.dashboard import rules, stats, trust
 from app.modules.dashboard.scope import Scope
 from app.modules.dashboard_report import fmt
 from app.modules.dashboard_report.summary import change_of
+
+if TYPE_CHECKING:
+    from app.modules.forecast.display import FigureEstimate
 
 INDICATOR_BLOCKS = 12
 PER_INDICATOR = 3
@@ -216,64 +220,29 @@ def _detector_insights(c: fd.Candidate, scope: Scope) -> list[Insight]:
     return out
 
 
-def _slope_text(slope: float, unit: str, change_kind: str) -> str:
-    if (unit or "").strip() == "%" or change_kind == "pp":
-        return fmt.change(slope, unit, "pp")
-    r = round(float(slope), 2) + 0.0
-    sign = "+" if r > 0 else ""
-    return f"{sign}{fmt.value(r, unit)}"
-
-
-def _projection_data(c: fd.Candidate, trend: list[tuple[str, str, float | None]],
-                     *, latest: bool) -> tuple[Insight, dict] | None:
-    if not latest or c.figure.census_only or c.figure.undated or any(f.type == "no_period" for f in c.flags):
+def _projection_data(c: fd.Candidate, estimates: dict[str, FigureEstimate]) -> tuple[Insight, dict] | None:
+    """The stored estimate for this figure (forecast.display), as an insight and a report item.
+    No estimate, or one judged too irregular, gives nothing."""
+    fe = estimates.get(c.fid)
+    if fe is None or fe.status != "ok" or c.figure.census_only or c.figure.undated:
         return None
-    pts = [(k.split("|")[0], float(v)) for k, _, v in trend if stats.is_number(v)]
-    proj = projection.project(pts, c.figure.unit)
-    if proj is None:
-        return None
-
-    used = pts[-proj.n:]
-    target_year = proj.labels[0]
-    target_val, target_lo, target_hi = proj.values[0], proj.low[0], proj.high[0]
-
-    t = fd._Text()
-    slope_str = _slope_text(proj.slope, c.figure.unit, c.figure.change_kind)
-    slope_num = t.num(slope_str, round(proj.slope, 2 if c.figure.unit != "%" else 1), "slope")
-    val_num = t.value(target_val, c.figure.unit, "projection")
-    lo_num = t.value(target_lo, c.figure.unit, "low")
-    hi_num = t.value(target_hi, c.figure.unit, "high")
-
-    if not c.directed:
-        verb = "would be about"
-    else:
-        bad = (proj.slope < 0) if c.meaning.direction == "up" else (proj.slope > 0)
-        verb = "would fall to" if bad else "would reach"
-
-    sentence = (f"At the current pace ({slope_num} a year), {c.label} {verb} {val_num} "
-                f"in {target_year} (likely {lo_num}–{hi_num}).")
-
-    insight = Insight("projection", sentence, t.numbers, 0.7, [c.fid])
-    proj_dict = {
+    insight = Insight("projection", fe.sentence, fe.numbers, 0.7, [c.fid])
+    item = {
         "figure": c.fid,
         "label": c.label,
         "unit": c.figure.unit,
-        "sentence": sentence,
-        "numbers": t.numbers,
-        "slope": round(proj.slope, 4),
-        "r2": round(proj.r2, 4),
-        "n": proj.n,
-        "points": [{"label": lbl, "value": round(v, 4)} for lbl, v in used],
-        "projected": [
-            {"label": lbl, "value": round(v, 4), "low": round(lo, 4), "high": round(hi, 4)}
-            for lbl, v, lo, hi in zip(proj.labels, proj.values, proj.low, proj.high)
-        ],
+        "sentence": fe.sentence,
+        "numbers": fe.numbers,
+        "n": len(fe.history),
+        "points": [{"label": lbl, "value": round(v, 4)} for lbl, v in fe.history],
+        "projected": [{"label": e.target, "value": round(e.value, 4), "low": round(e.low, 4),
+                       "high": round(e.high, 4)} for e in fe.estimates],
     }
-    return insight, proj_dict
+    return insight, item
 
 
 def indicator_block(c: fd.Candidate, scope: Scope, trend: list[tuple[str, str, float | None]], *,
-                    latest: bool, previous_label: str | None) -> dict | None:
+                    estimates: dict[str, FigureEstimate], previous_label: str | None) -> dict | None:
     """Build one indicator's block (value, ≤3 insights, trend, optional projection).
     Returns None when the indicator's label is unreadable."""
     if not readable(c.label):
@@ -287,7 +256,7 @@ def indicator_block(c: fd.Candidate, scope: Scope, trend: list[tuple[str, str, f
             others.append(item)
     others.extend(_detector_insights(c, scope))
     flagged_own = level is not None and level.type == "data_warning"
-    proj_res = None if flagged_own else _projection_data(c, trend, latest=latest)
+    proj_res = None if flagged_own else _projection_data(c, estimates)
     proj_dict = None
     if proj_res is not None:
         proj_insight, proj_dict = proj_res
@@ -756,8 +725,8 @@ def _without_duplicates(cands: list[fd.Candidate]) -> list[fd.Candidate]:
 
 def build(cands: list[fd.Candidate], scope: Scope,
           trends: dict[str, list[tuple[str, str, float | None]]], *,
-          latest: bool, previous_label: str | None, dismissed: set[str],
-          main_indicator: str | None = None, has_full_periods: bool = True) -> dict:
+          estimates: dict[str, FigureEstimate], estimates_status: str, previous_label: str | None,
+          dismissed: set[str], main_indicator: str | None = None) -> dict:
     """Build the opt-in `insights` section of `dashboard.service.view()`."""
     readable_cands = [c for c in cands if readable(c.label)]
     unnamed = len(cands) - len(readable_cands)
@@ -768,19 +737,19 @@ def build(cands: list[fd.Candidate], scope: Scope,
     for c in readable_cands:
         t = trends.get(c.fid, [])
         if len(blocks) < INDICATOR_BLOCKS:
-            b = indicator_block(c, scope, t, latest=latest, previous_label=previous_label)
+            b = indicator_block(c, scope, t, estimates=estimates, previous_label=previous_label)
             if b is not None:
                 blocks.append(b)
                 if b["projection"] is not None:
                     projs.append(b["projection"])
         else:
-            res = _projection_data(c, t, latest=latest)
+            res = _projection_data(c, estimates)
             if res is not None:
                 projs.append(res[1])
 
     projs.sort(key=lambda p: (
         p["figure"] != main_indicator if main_indicator else False,
-        -(p["r2"] * p["n"]),
+        -p["n"],
         p["figure"],
     ))
 
@@ -788,8 +757,9 @@ def build(cands: list[fd.Candidate], scope: Scope,
     if unnamed > 0:
         notes.append(f"{unnamed} {'figure has' if unnamed == 1 else 'figures have'} "
                      "no readable name yet; rename them in Website tables.")
-    if not latest and has_full_periods:
-        notes.append("Projections are shown for the latest full period only.")
+    if estimates_status == "older_period":
+        from app.modules.forecast.estimate import OLDER_YEAR_NOTE   # forecast.series imports this module
+        notes.append(OLDER_YEAR_NOTE)
 
     return {
         "overall": overall(readable_cands, scope, previous_label, dismissed),

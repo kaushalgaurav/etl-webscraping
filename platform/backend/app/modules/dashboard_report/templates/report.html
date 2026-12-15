@@ -169,14 +169,14 @@
   <h1>{{ t("Looking ahead") }}</h1>
   <ul class="proj-list">
     {% for p in projections %}
-    <li><span class="proj-tag">{{ t("Projection") }}</span> {{ p.sentence }}</li>
+    <li><span class="proj-tag">{{ t("Estimate") }}</span> {{ p.sentence }}</li>
     {% endfor %}
   </ul>
   <figure class="panel">
     <p class="cap"><b>{{ projections[0].label }}</b></p>
     <div class="chart" data-chart="projection" style="height: 230px"></div>
   </figure>
-  <p class="proj-footnote">{{ t("Straight-line trend of the last {n} periods; not a forecast model; real values depend on what changes.", n=projections[0].n) }}</p>
+  <p class="proj-footnote">{{ t(footnote) }}</p>
 </section>
 {% endif %}
 

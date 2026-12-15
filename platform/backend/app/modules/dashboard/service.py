@@ -262,17 +262,15 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
         others = [rules.Other(c.figure, c.meaning, c.places, rules.scope_value(sv, scope, c.fid), c.place_flags)
                   for c in cands if c.fid != st.indicator]
         out["sections"]["explore"] = arrange([p.public() for p in st.explore(overrides, others)], st.config)
+    est_status, estimates = _estimates(st, cand_figs) if wanted & {"ahead", "insights"} else ("none", {})
     if "ahead" in wanted:
-        out["sections"]["ahead"], out["ahead"] = _ahead(st, cand_figs)
+        out["sections"]["ahead"], out["ahead"] = _ahead(st, est_status, estimates)
     if "notes" in wanted:
         out["notes"] = _notes(st, cands)
     if "insights" in wanted:
-        distinct = rules.distinct_slices(ctx, ctx.slices[-1]) if ctx.slices else []
-        latest = bool(distinct) and scope.period.key == distinct[-1].key
-        out["insights"] = ins.build(cands, scope, trends, latest=latest,
+        out["insights"] = ins.build(cands, scope, trends, estimates=estimates, estimates_status=est_status,
                                     previous_label=prev.label if prev else None,
-                                    dismissed=dismissed, main_indicator=st.indicator,
-                                    has_full_periods=bool(distinct))
+                                    dismissed=dismissed, main_indicator=st.indicator)
     maps = sorted({m for sec in out["sections"].values() for p in sec for m in p.get("maps", [])})
     shown = [c.fid for c in cands]
     out["meta"] = {"prepared": _prepared(db, survey_id),
@@ -287,16 +285,21 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
     return out
 
 
-def _ahead(st: _State, cand_figs: list[figs.Figure]) -> tuple[list[dict], dict]:
-    """"Looking ahead": stored estimates for the scope's place (never computed here)."""
-    from app.modules.forecast import display, estimate
+def _estimates(st: _State, cand_figs: list[figs.Figure]):
+    """(status, {figure id: FigureEstimate}) for the scope's place: stored, never computed here."""
+    from app.modules.forecast import display
     try:
-        status, found = display.for_scope(st.db, st.ctx, st.survey_id, st.scope, cand_figs, st.meanings)
-        panels = [display.panel(found[f]) for f in display.order(found, st.indicator, st.cards)]
+        return display.for_scope(st.db, st.ctx, st.survey_id, st.scope, cand_figs, st.meanings)
     except Exception:  # noqa: BLE001 - a view never fails because of estimates
         log.exception("estimates not shown for survey %s", st.survey_id)
         st.db.rollback()
-        status, panels = "none", []
+        return "none", {}
+
+
+def _ahead(st: _State, status: str, found: dict) -> tuple[list[dict], dict]:
+    """"Looking ahead": up to six panels, selected indicator first."""
+    from app.modules.forecast import display, estimate
+    panels = [display.panel(found[f]) for f in display.order(found, st.indicator, st.cards)]
     info = {"status": status, "footnote": estimate.FOOTNOTE,
             "notes": [estimate.OLDER_YEAR_NOTE] if status == "older_period" else []}
     return arrange(panels, st.config), info

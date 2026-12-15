@@ -160,3 +160,18 @@ def test_worse_on_is_a_dash_without_an_earlier_period(db, ctx):
     out = render.html(v, design="blocks", survey_name="S", maps={})
     table = out.split("Where to focus", 1)[1].split("</table>", 1)[0]
     assert "<td>—</td>" in table and "None" not in table
+
+
+def test_looking_ahead_page_shows_the_estimate_footnote(db, ctx):
+    from app.modules.forecast import estimate
+    v = service.view(db, 1, Filters(state="Bihar"), list(service.SECTIONS) + ["insights"])
+    v["insights"]["projections"] = [{
+        "figure": "KPI-10", "label": "Institutional delivery rate", "unit": "%",
+        "sentence": "Estimate for 2020-2021: about 70% (likely 66%–74%, about 8 in 10).", "numbers": [], "n": 2,
+        "points": [{"label": "2018-2019", "value": 60.0}, {"label": "2019-2020", "value": 62.0}],
+        "projected": [{"label": "2020-2021", "value": 70.0, "low": 66.0, "high": 74.0}]}]
+    out = render.html(v, design="blocks", survey_name="S", maps={})
+    assert "Looking ahead" in out and estimate.FOOTNOTE in out and "Straight-line" not in out
+    names = [s["name"] for s in next(c for c in render._charts(v)
+                                      if c["id"] == "projection")["panel"]["option"]["series"]]
+    assert names == ["Actual", "Estimate", "Likely low", "Likely high"]
