@@ -1,6 +1,8 @@
 """Fill merged cells: a state or year label printed once over several rows is spread to the rows it
 covers, from the table's own labels only. Nothing is invented: a row no label reaches stays empty
 and is counted. None of these functions changes the frame it is given."""
+from functools import lru_cache
+
 import pandas as pd
 
 from app.constants import district_crosswalk
@@ -46,12 +48,17 @@ def _labels(values: list) -> list[dict]:
     return out
 
 
+@lru_cache(maxsize=4096)
+def _state_ids(district: str) -> frozenset:
+    return frozenset(e["state_id"] for e in district_crosswalk.find_district(district))
+
+
 def _fits(district, state_id: int) -> bool:
     """A row can belong to the state's run: its district is unknown, or is in that state."""
     if _empty(district):
         return True
-    found = district_crosswalk.find_district(_text(district))
-    return not found or any(e["state_id"] == state_id for e in found)
+    ids = _state_ids(_text(district))
+    return not ids or state_id in ids
 
 
 def fill_states(df: pd.DataFrame, district_col: str, state_col: str) -> tuple[pd.DataFrame, dict]:

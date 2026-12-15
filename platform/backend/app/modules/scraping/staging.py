@@ -9,13 +9,16 @@ summary on its own finding row (`scrape_findings` or `upload_findings`).
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 
 import pandas as pd
 
 from app.core.config import settings
-from app.modules.scraping import scoring, store
+from app.modules.scraping import scoring, store, understand
 from app.modules.scraping.items import TableItem
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -34,6 +37,15 @@ def preview(df: pd.DataFrame) -> list[list]:
     return json.loads(part.to_json(orient="values", date_format="iso", force_ascii=False))
 
 
+def _proposal(df: pd.DataFrame, title: str) -> dict | None:
+    """The server's Save choices for this table. Reading never fails because of it."""
+    try:
+        return understand.propose(df, title)
+    except Exception:
+        log.exception("proposal failed for %r", title)
+        return None
+
+
 def staged_table(item: TableItem) -> StagedTable:
     """The table ready to stage, with its signals. The item lets go of its frame, so only
     the staged copy stays in memory."""
@@ -45,6 +57,7 @@ def staged_table(item: TableItem) -> StagedTable:
     item.df = None
     signals = scoring.score(df)
     signals["truncated"] = truncated
+    signals["proposal"] = _proposal(df, item.title)
     signals.update(item.extra_signals or {})
     return StagedTable(df=df, signals=signals, rows=int(df.shape[0]), columns=int(df.shape[1]),
                        column_names=[str(c) for c in df.columns], preview=preview(df),
