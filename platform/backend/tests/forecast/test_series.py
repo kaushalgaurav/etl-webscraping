@@ -1,0 +1,160 @@
+import pandas as pd
+import pytest
+
+from app.modules.dashboard_report import frame as fr
+from app.modules.dashboard_report.summary import scope_values
+from app.modules.forecast import breaks, series as series_mod
+from tests.dashboard import helpers as h
+
+SIX = ("2014-2015", "2015-2016", "2016-2017", "2017-2018", "2018-2019", "2019-2020")
+FOUR = SIX[2:]
+JUNE, SEP, DEC, MAR = "MonthUpToJune", "MonthUpToSeptember", "MonthUpToDecember", "MonthUpToMarch"
+ALL4 = (JUNE, SEP, DEC, MAR)
+
+
+def _fig(ctx, fid):
+    return next(f for f in ctx.figures if f.id == fid)
+
+
+def _count_figure(ctx):
+    return _fig(ctx, "deliveries_hmis")
+
+
+def _by_key(series):
+    return {(s.figure_id, s.place_key): s for s in series}
+
+
+def test_series_values_equal_scope_values():
+    ctx = h.context(h.merged_frame(years=SIX))
+    fig = _count_figure(ctx)
+    series, _ = series_mod.build(ctx, [fig])
+    s = next(x for x in series if x.place_key == "s:Bihar" and x.freq == "year")
+    last = [sl for sl in ctx.slices if sl.year == SIX[-1] and sl.period == fr.FULL_YEAR][0]
+    assert s.values[-1] == scope_values(ctx, last, None, [fig]).places[fig.id]["Bihar"]
+    india = next(x for x in series if x.place_key == "india")
+    assert india.values[-1] == scope_values(ctx, last, None, [fig]).overall[fig.id]
+    d = next(x for x in series if x.place_key == "d:Bihar|Patna")
+    sv = scope_values(ctx, last, None, [fig], level="district")
+    assert d.values[-1] == sv.places[fig.id]["Patna, Bihar"]
+
+
+def test_state_only_survey_has_no_district_series():
+    ctx = h.state_only_context()
+    series, refusals = series_mod.build(ctx, ctx.figures)
+    assert not [x for x in series + refusals if x.place_key.startswith("d:")]
+
+
+def test_four_years_refused_too_few():
+    ctx = h.context(h.merged_frame(years=FOUR))
+    series, refusals = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
+    assert not series
+    assert refusals and {r.reason for r in refusals} == {"too_few"}
+
+
+def test_flagged_point_dropped():
+    df = h.merged_frame(years=SIX)
+    # Every district's first-year % is 140: the India value is over 100 too, 5 points left.
+    df.loc[(df["year"] == SIX[0]) & (df["period_hmis"] == fr.FULL_YEAR), "pct_anc4_hmis"] = 140.0
+    ctx = h.context(df)
+    series, _ = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
+    india = next(x for x in series if x.place_key == "india")
+    assert len(india.values) == 5 and india.labels[0] == SIX[1]
+
+
+def test_break_cuts_history():
+    df = h.merged_frame(years=SIX)
+    df.loc[df["year"].isin(SIX[3:]), "deliveries_hmis"] *= 10      # recording changes in 2017-2018
+    ctx = h.context(df)
+    series, refusals = series_mod.build(ctx, [_count_figure(ctx)])
+    assert not series
+    assert {r.reason for r in refusals} == {"break"}
+    assert all(r.history for r in refusals)
+
+
+def test_break_cut_leaves_enough_points():
+    df = h.merged_frame(years=SIX + ("2020-2021",))
+    df.loc[df["year"].isin(SIX[1:]) | (df["year"] == "2020-2021"), "deliveries_hmis"] *= 10
+    ctx = h.context(df)
+    series, refusals = series_mod.build(ctx, [_count_figure(ctx)])
+    s = next(x for x in series if x.place_key == "india")
+    assert s.labels[0] == SIX[1] and len(s.labels) == 6
+
+
+def _quarterly_ctx(scales_by_year, years):
+    return h.context(h.merged_frame(years=years, periods=scales_by_year))
+
+
+def test_quarterly_differencing():
+    # cumulative 10, 25, 45, 60 -> quarters 10, 15, 20, 15 (scaled to the frame's own counts)
+    years = SIX
+    cum = {JUNE: 10, SEP: 25, DEC: 45, MAR: 60}
+    ctx = _quarterly_ctx({y: dict(cum) for y in years}, years)
+    fig = _count_figure(ctx)
+    series, _ = series_mod.build(ctx, [fig])
+    s = next(x for x in series if x.place_key == "india" and x.freq == "quarter")
+    assert s.labels[:4] == [f"{years[0]} Q1", f"{years[0]} Q2", f"{years[0]} Q3", f"{years[0]} Q4"]
+    q = [v / s.values[0] for v in s.values[:4]]
+    assert [round(x, 6) for x in q] == [1.0, 1.5, 2.0, 1.5]
+    assert s.horizon == 8 and s.quarter_steps == [4, 4] and s.known == 0.0
+    assert s.targets == series_mod.next_years(years[-1], 2)
+
+
+def test_partial_year_targets_current():
+    years = SIX
+    periods = {y: ALL4 for y in years[:-1]}
+    periods[years[-1]] = (JUNE, SEP)
+    ctx = _quarterly_ctx(periods, years)
+    series, _ = series_mod.build(ctx, [_count_figure(ctx)])
+    s = next(x for x in series if x.place_key == "india" and x.freq == "quarter")
+    assert s.targets[0] == years[-1] and s.targets[1] == series_mod.next_years(years[-1], 1)[0]
+    assert s.labels[-1] == f"{years[-1]} Q2"
+    assert s.known == pytest.approx(s.values[-1] + s.values[-2])
+    assert s.quarter_steps == [2, 4] and s.horizon == 6
+
+
+def test_partial_year_yearly_is_not_a_point():
+    years = SIX
+    df = h.merged_frame(years=years, periods={years[-1]: (JUNE, SEP)})
+    ctx = h.context(df)
+    series, _ = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
+    s = next(x for x in series if x.place_key == "india")
+    assert s.freq == "year" and s.labels[-1] == years[-2]
+    assert s.targets == [years[-1], series_mod.next_years(years[-1], 1)[0]]
+
+
+def test_census_and_running_total_not_eligible():
+    ctx = h.context(h.merged_frame(years=SIX))
+    ids = {f.id for f in series_mod.eligible(ctx.figures)}
+    assert "KPI-01" not in ids and "deliveries_hmis" in ids
+    import dataclasses
+    running = dataclasses.replace(_count_figure(ctx), period_type="running_total")
+    assert series_mod.eligible([running]) == []
+
+
+def test_next_years_formats():
+    assert series_mod.next_years("2019-2020", 2) == ["2020-2021", "2021-2022"]
+    assert series_mod.next_years("2019-20", 1) == ["2020-21"]
+    assert series_mod.next_years("2020", 1) == ["2021"]
+
+
+def test_place_key():
+    assert series_mod.place_key() == "india"
+    assert series_mod.place_key("Bihar") == "s:Bihar"
+    assert series_mod.place_key("Bihar", "Patna") == "d:Bihar|Patna"
+
+
+def test_break_years_judged_on_districts():
+    by_place = {"india": {"2016": 100.0, "2017": 1000.0}}
+    for i in range(12):
+        by_place[f"d:S|D{i}"] = {"2016": 10.0, "2017": 100.0}
+    assert breaks.break_years(by_place, "") == {"2017"}
+    by_place = {"india": {"2016": 100.0, "2017": 1000.0}}
+    for i in range(12):   # national jump but districts did not move: not a break
+        by_place[f"d:S|D{i}"] = {"2016": 10.0, "2017": 10.5}
+    assert breaks.break_years(by_place, "") == set()
+
+
+def test_break_years_uses_india_when_few_districts():
+    assert breaks.break_years({"india": {"2016": 10.0, "2017": 40.0}}, "") == {"2017"}
+    assert breaks.break_years({"india": {"2016": 10.0, "2017": 30.0}}, "%") == set()
+    assert breaks.break_years({"india": {"2016": 10.0, "2017": 40.0}}, "%") == {"2017"}
