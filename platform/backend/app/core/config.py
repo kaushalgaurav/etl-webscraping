@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     scrape_feed_pages: int = 50
     # Ask the assistant (PLATFORM_LLM_*) to match live feed figures to the page's chart titles.
     scrape_suggest_names: bool = True
+    # Ask the assistant for the Save choices the rules left open (one call per table, capped).
+    scrape_suggest_choices: bool = True
+    scrape_suggest_choices_max: int = 20
 
     # File uploads (app/modules/uploads). Files go to S3 under `uploads_s3_prefix`
     # (same bucket and keys as the reports), or to `uploads_local_dir` with no bucket.

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import UploadBatch, UploadFile, UploadFinding
 from app.models.common import utcnow
-from app.modules.scraping import files, staging, store
+from app.modules.scraping import files, staging, store, understand_model
 from app.modules.scraping.fetcher import Deadline
 from app.modules.scraping.items import FileExtract, TableItem, TextItem
 from app.modules.uploads import service, storage
@@ -112,6 +112,10 @@ class _BatchReader:
     def finish(self, read: list[UploadFile]) -> None:
         self.say("Judging tables")
         staging.judge(self.tables)
+        understand_model.complete(
+            self.tables,
+            lambda f: store.read_table(self.batch.key, f.storage_path, settings.upload_staging_dir),
+            self.deadline)
         self.db.add_all(self.tables + self.texts)
         blocked = [] if self.tables else [dict(NO_TABLES)]
         now = utcnow()

@@ -31,7 +31,7 @@ from app.modules.live_feeds import discover as live_discover
 from app.modules.live_feeds import labels as page_labels
 from app.modules.live_feeds import naming as live_naming
 from app.modules.scraping import (blocked, discover_browser, discover_http, feeds, files, staging,
-                                  store, powerbi, tableau)
+                                  store, powerbi, tableau, understand_model)
 from app.modules.scraping.fetcher import Fetched, Fetcher
 from app.modules.scraping.items import TableItem, TextItem
 from app.modules.scraping.safety import ScrapeBlocked
@@ -434,6 +434,9 @@ class _Run:
     def finish_tables(self) -> None:
         self.say("Judging tables")
         staging.judge(self.tables)
+        understand_model.complete(
+            self.tables, lambda f: store.read_table(self.scan.key, f.storage_path),
+            self.fetcher.deadline)
         self.findings.extend(self.tables)
 
     def finish(self) -> None:
