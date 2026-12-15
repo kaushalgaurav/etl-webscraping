@@ -6,7 +6,6 @@ import csv
 import hashlib
 import io
 import json
-import logging
 import math
 from datetime import datetime
 
@@ -14,6 +13,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.constants import district_crosswalk
+from app.core.log import get_logger
 from app.models import DashPrepareRun
 from app.modules.dashboard import config as cfg
 from app.modules.dashboard import filters as filter_options
@@ -31,7 +31,7 @@ from app.modules.dashboard_report import geo
 from app.modules.dashboard_report import languages as report_languages
 from app.modules.dashboard_report.summary import IST, Context, ScopeValues, scope_values
 
-log = logging.getLogger(__name__)
+log = get_logger(__name__)
 SECTIONS = ("findings", "cards", "act", "explore", "ahead", "notes")
 OPT_IN = ("insights",)
 MAX_CANDIDATES = 40

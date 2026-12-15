@@ -6,19 +6,19 @@ view or a report: a missing forecast environment ends the run `unavailable`, a c
 """
 from __future__ import annotations
 
-import logging
 import time
 
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.log import get_logger
 from app.models import Job
 from app.modules.dashboard import config, context
 from app.modules.dashboard_report.summary import SummaryError
 from app.modules.forecast import estimate, runner, series as series_mod, store
 
 JOB_TYPE = "dashboard_forecast"
-log = logging.getLogger(__name__)
+log = get_logger(__name__)
 
 
 def enqueue(db: Session, survey_id: int | None) -> None:
@@ -79,11 +79,15 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
     except SummaryError:
         return {"status": "skipped"}
     row = store.start_run(db, survey_id, merged, job_id, settings.forecast_model)
+    log.info("forecast survey %s: started (merge %s, model %s)", survey_id, merged, settings.forecast_model)
     counts = {"series": 0, "estimated": 0, "irregular": 0, "too_few": 0, "break": 0}
 
     def end(status: str, error: str | None = None) -> dict:
         seconds = round(time.monotonic() - started, 1)
         store.finish(db, row, status, counts, seconds, error)
+        (log.info if status in ("succeeded", "partial") else log.warning)(
+            "forecast survey %s: %s in %ss — %s%s", survey_id, status, seconds, counts,
+            f" — {error}" if error else "")
         return {"run_id": row.id, "status": status, "counts": counts, "seconds": seconds}
 
     try:
@@ -94,6 +98,12 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
         for r in refusals:
             counts[r.reason] += 1
         chunks = _chunks(ctx.figures, built)
+        log.info("forecast survey %s: %s series to estimate in %s chunks; %s refused (%s too short, %s recording break); "
+                 "built in %.1fs", survey_id, len(built), len(chunks), len(refusals), counts["too_few"],
+                 counts["break"], time.monotonic() - started)
+        if not chunks:
+            log.info("forecast survey %s: nothing to estimate (needs %s yearly points or %s quarters)",
+                     survey_id, series_mod.MIN_YEARS, series_mod.MIN_QUARTERS)
         results, timed_out = (runner.run(chunks, budget_seconds or settings.forecast_timeout_seconds)
                               if chunks else ({}, False))
         rows = []
@@ -124,5 +134,5 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
         return end("unavailable", str(exc))
     except Exception as exc:  # noqa: BLE001 - recorded, never raised
         db.rollback()
-        log.exception("dashboard_forecast failed for survey %s", survey_id)
+        log.exception("forecast survey %s: failed", survey_id)
         return end("failed", str(exc)[:2000])

@@ -10,12 +10,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.api_docs import APP_DESCRIPTION, OPENAPI_TAGS
+from app.core.log import setup_logging
 from app.db.init_db import init_db
 from app.modules.agent.rag.indexer import start_background_indexing
 from app.modules.jobs.service import shutdown as shutdown_jobs
 from app.modules.merging.store import StoreShapeError
 from app.modules.workflows import lifecycle as workflows
 from app.routes import api_router
+
+
+setup_logging()
 
 
 @asynccontextmanager

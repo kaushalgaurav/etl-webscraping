@@ -23,6 +23,9 @@ for _dir in (RAW_DIR, EXPORTS_DIR, WAREHOUSE_DIR):
 class Settings(BaseSettings):
     """Runtime settings, overridable via environment variables."""
 
+    # Terminal logging (app/core/log.py): DEBUG, INFO, WARNING or ERROR.
+    log_level: str = "INFO"
+
     # These two intentionally use the plain (unprefixed) env var names since
     # ANTHROPIC_API_KEY is the conventional name used across the ecosystem.
     anthropic_api_key: str | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")

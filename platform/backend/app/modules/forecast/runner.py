@@ -10,14 +10,17 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable
 
 import pandas as pd
 
 from app.core.config import settings
+from app.core.log import get_logger
 from app.modules.forecast.series import Series
 
+log = get_logger(__name__)
 WORKER = Path(__file__).with_name("worker.py")
 COLUMNS = ["item_id", "chunk", "freq", "timestamp", "target", "horizon"]
 _QUARTER_START = {1: (0, "04"), 2: (0, "07"), 3: (0, "10"), 4: (1, "01")}
@@ -115,12 +118,25 @@ def _default_backend(frame: pd.DataFrame, timeout_seconds: float):
         timed_out = False
         with open(tmp_path / "stderr.txt", "wb") as err:
             proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=err)
-            try:
-                code = proc.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-                timed_out, code = True, None
+            total, started = frame["chunk"].nunique(), time.monotonic()
+            log.info("forecast worker started: %s series in %s chunks (the first call loads the model)",
+                     frame["item_id"].nunique(), total)
+            done = 0
+            while True:
+                try:
+                    code = proc.wait(timeout=min(5.0, max(0.1, timeout_seconds - (time.monotonic() - started))))
+                    break
+                except subprocess.TimeoutExpired:
+                    now = len(list(out_dir.glob("chunk_*.parquet"))) if out_dir.exists() else 0
+                    if now != done:
+                        done = now
+                        log.info("forecast worker: %s of %s chunks done (%.0fs)", done, total, time.monotonic() - started)
+                    if time.monotonic() - started >= timeout_seconds:
+                        log.warning("forecast worker: time budget of %ss reached, stopping it", timeout_seconds)
+                        proc.kill()
+                        proc.wait()
+                        timed_out, code = True, None
+                        break
         files = sorted(out_dir.glob("chunk_*.parquet")) if out_dir.exists() else []
         if code not in (0, None) and not files:
             tail = (tmp_path / "stderr.txt").read_text(errors="replace")[-2000:]

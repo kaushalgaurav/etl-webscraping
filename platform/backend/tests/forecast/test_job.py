@@ -175,3 +175,21 @@ def test_non_finite_model_output_is_dropped(db, six_year_ctx, fake_backend):
                                                               DashForecast.status == "ok")}
     from app.modules.dashboard import config
     assert config.key_maps(db, 1, six_year_ctx["ctx"].figures)[0]["KPI-10"] not in keys
+
+
+def test_progress_is_logged_for_the_terminal(db, six_year_ctx, fake_backend, caplog):
+    import logging
+    fake_backend.auto = True
+    with caplog.at_level(logging.INFO, logger="app"):
+        job.run(db, 105)
+    text = caplog.text
+    assert "forecast survey 105: started" in text and "series to estimate" in text and "succeeded" in text
+
+
+def test_unavailable_is_logged_as_a_warning(db, six_year_ctx, monkeypatch, caplog):
+    import logging
+    runner.set_backend(None)
+    monkeypatch.setattr(settings, "forecast_python", "")
+    with caplog.at_level(logging.INFO, logger="app"):
+        job.run(db, 106)
+    assert any(r.levelno == logging.WARNING and "unavailable" in r.getMessage() for r in caplog.records)

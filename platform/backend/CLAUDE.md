@@ -38,6 +38,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt   # Windows: .
 ## Backend architecture
 
 ### Module structure
+- **Logging:** `app/core/log.py` is the one place logging is set up (`setup_logging()` is called in `main.py`; `PLATFORM_LOG_LEVEL`, default INFO). Modules use `from app.core.log import get_logger; log = get_logger(__name__)`; lines show in the server terminal. The forecast job logs its progress there; other modules still using `logging.getLogger(__name__)` get the same output (all sit under `app`).
 - `app/main.py` only builds the app. Every endpoint lives in `app/modules/<section>/` (`router.py`, `service.py`, `schemas.py`).
 - `app/routes/__init__.py` combines all routers, and **the order matters**: `merging` (prefix `/datasets`, with static `/datasets/merge` paths) must be included before `datasets` (`/datasets/{dataset_id}`), or "merge" gets read as a dataset id.
 
