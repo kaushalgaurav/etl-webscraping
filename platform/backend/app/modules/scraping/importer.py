@@ -31,7 +31,7 @@ from app.modules.live_feeds import replay as live_replay, snapshot as live_snaps
 from app.modules.live_feeds.replay import FetchAll
 from app.modules.live_feeds import naming as live_naming
 from app.modules.live_feeds.template import FeedTemplate
-from app.modules.scraping import feeds, store
+from app.modules.scraping import feeds, fill, store, understand
 from app.modules.scraping.fetcher import Deadline, Fetcher
 from app.modules.scraping.service import (
     TABLE_KINDS,
@@ -45,7 +45,7 @@ from app.modules.scraping.service import (
 from app.modules.web_warehouse import schema as web_schema
 from app.modules.web_warehouse import service as web_service
 from app.modules.web_warehouse.family import WEB, TableFamily
-from app.modules.web_warehouse.years import known_years
+from app.modules.web_warehouse.years import known_years, read_year
 
 # datasets.name is VARCHAR(255).
 MAX_NAME = 240
@@ -100,15 +100,51 @@ def feed_fetcher() -> Fetcher:
     return Fetcher(deadline=Deadline(settings.scrape_scan_seconds))
 
 
+def _check_fill_and_headings(finding: ScrapeFinding, item: dict) -> None:
+    which = item.get("fill_merged") or []
+    if which:
+        missing = [name for name, ok in (
+            ("district", place_column(finding, item)),
+            ("state", state_column(finding, item) if "state" in which else True),
+            ("year", item.get("year_column") if "year" in which and not item.get("years_in_headings")
+             else (True if "year" not in which else None))) if not ok]
+        if missing:
+            raise ScanRequestError(f"Filling merged cells needs the {missing[0]} column.")
+    if item.get("years_in_headings"):
+        for column in value_columns(finding, item):
+            if read_year(column) is None:
+                raise ScanRequestError(f"Column '{column}' is not a year, so it can't be a year heading.")
+
+
+def filled_frame(finding, item: dict, df: pd.DataFrame) -> pd.DataFrame:
+    """The staged table with its merged state / year cells filled, when the item asks."""
+    which = item.get("fill_merged") or []
+    if not which:
+        return df
+    part_note = ((finding.signals or {}).get("proposal") or {}).get("part_note")
+    out, _report = fill.fill_merged(df, place_column(finding, item), state_column(finding, item),
+                                    item.get("year_column"), which, part_note=part_note)
+    return out
+
+
+def fill_note(item: dict) -> str:
+    which = item.get("fill_merged") or []
+    return f", merged cells filled: {', '.join(which)}" if which else ""
+
+
 def check_item(finding: ScrapeFinding, item: dict) -> None:
     """The item's column, state and year choices fit this table (ScanRequestError if not)."""
     if live_info(finding):
         return  # place, state and time come from the feed itself
-    if bool(item.get("year")) == bool(item.get("year_column")):
+    if item.get("years_in_headings"):
+        if item.get("year") or item.get("year_column") not in (None, "", understand.YEAR_HEADINGS):
+            raise ScanRequestError("Years in the headings means no year and no year column.")
+    elif bool(item.get("year")) == bool(item.get("year_column")):
         raise ScanRequestError(YEAR_MESSAGE)
     if item.get("year") and item["year"] not in known_years():
         raise ScanRequestError("Year must look like 2019 or 2019-2020.")
-    named = [item.get("place_column"), item.get("state_column"), item.get("year_column"),
+    named = [item.get("place_column"), item.get("state_column"),
+             None if item.get("years_in_headings") else item.get("year_column"),
              item.get("indicator_column"), *(item.get("columns") or [])]
     known = set(finding.column_names or [])
     for column in named:
@@ -119,6 +155,7 @@ def check_item(finding: ScrapeFinding, item: dict) -> None:
         raise ScanRequestError("Choose the state, or the column that holds it.")
     if item.get("state_name") and district_crosswalk.lookup_state(item["state_name"]) is None:
         raise ScanRequestError(f"Unknown state '{item['state_name']}'.")
+    _check_fill_and_headings(finding, item)
     indicator = item.get("indicator_column")
     if indicator and indicator in {place_column(finding, item), state_column(finding, item),
                                    item.get("year_column")}:
@@ -199,7 +236,8 @@ def _value_name(indicator: str | None, column: str, several: bool) -> str:
 
 def raw_rows(df: pd.DataFrame, table, survey_id: int, values: list[str],
              place: str | None, state: str | None, year_col: str | None,
-             indicator_col: str | None = None, id_column: str = "web_table_id") -> list[dict]:
+             indicator_col: str | None = None, id_column: str = "web_table_id",
+             years_in_headings: bool = False) -> list[dict]:
     """One raw row per value, as found. `table` is a saved table of either family
     (`web_tables` or `upload_tables`); `id_column` is its id column in the raw layer."""
     rows = []
@@ -216,6 +254,10 @@ def raw_rows(df: pd.DataFrame, table, survey_id: int, values: list[str],
             "year_text": _text(record.get(year_col)) if year_col else table.year,
         }
         for column in values:
+            if years_in_headings:  # each heading is a year; the figure is named after the table
+                rows.append({**common, "year_text": read_year(column), "column_name": table.name,
+                             "value_text": _text(record.get(column))})
+                continue
             rows.append({**common, "column_name": _value_name(indicator, column, len(values) > 1),
                          "value_text": _text(record.get(column))})
     return rows
@@ -318,7 +360,8 @@ def _save_one(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
     table.place_column = place
     table.state_name = item.get("state_name") or None
     table.state_column = state
-    table.year_column = item.get("year_column") or None
+    table.year_column = (understand.YEAR_HEADINGS if item.get("years_in_headings")
+                         else item.get("year_column") or None)
     table.kept_columns = item.get("columns") or None
     table.indicator_column = item.get("indicator_column") or None
     table.status = "saved"
@@ -328,18 +371,20 @@ def _save_one(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
     card = dataset_crud.create_dataset_shell(
         db, name=name, stage="raw", connector=CONNECTOR_FOR_KIND[finding.kind],
         source_ref=_source_ref(scan, finding), table_name=web_schema.RAW, survey_id=survey_id)
-    df = store.read_table(scan.key, finding.storage_path)
+    df = filled_frame(finding, item, store.read_table(scan.key, finding.storage_path))
     card.row_count, card.column_count = int(df.shape[0]), int(df.shape[1])
     card.notes = (f"Website scan {scan.key}, finding {finding.key} ({finding.kind}), "
                   f"{finding.rows} rows x {finding.columns} columns, "
-                  f"table hash {finding.content_hash}")
+                  f"table hash {finding.content_hash}{fill_note(item)}")
     table.dataset_id = card.id
     if old_card:
         retire_card(db, old_card)
 
     count = bulk_insert(db.connection(), WebRaw,
-                        raw_rows(df, table, survey_id, values, place, state, item.get("year_column"),
-                                  item.get("indicator_column")))
+                        raw_rows(df, table, survey_id, values, place, state,
+                                 None if item.get("years_in_headings") else item.get("year_column"),
+                                 item.get("indicator_column"),
+                                 years_in_headings=bool(item.get("years_in_headings"))))
     finding.imported_dataset_id = card.id
     db.commit()
     return {"finding_id": finding.key, "web_table_id": table.key, "dataset_id": card.id,

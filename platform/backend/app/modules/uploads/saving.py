@@ -22,7 +22,7 @@ from app.core.config import settings
 from app.crud import dataset as dataset_crud
 from app.models import UploadBatch, UploadFile, UploadFinding, UploadRaw, UploadTable
 from app.models.web_base import bulk_insert, parse_key
-from app.modules.scraping import importer, store
+from app.modules.scraping import importer, store, understand
 from app.modules.scraping.service import ScanRequestError
 from app.modules.upload_warehouse import schema as upload_schema
 from app.modules.uploads import service
@@ -94,13 +94,13 @@ def _source_ref(file: UploadFile, finding: UploadFinding) -> str:
 
 
 def _record_card(db: Session, batch: UploadBatch, file: UploadFile, finding: UploadFinding,
-                 name: str, survey_id: int, shape: tuple[int, int]):
+                 name: str, survey_id: int, shape: tuple[int, int], note: str = ""):
     card = dataset_crud.create_dataset_shell(
         db, name=name, stage="raw", connector=CONNECTOR, source_ref=_source_ref(file, finding),
         table_name=upload_schema.RAW, survey_id=survey_id, commit=False)
     card.row_count, card.column_count = shape
     card.notes = (f"Upload {batch.key}, file {file.name}, finding {finding.key} ({finding.kind}), "
-                  f"{finding.rows} rows x {finding.columns} columns")
+                  f"{finding.rows} rows x {finding.columns} columns{note}")
     return card
 
 
@@ -125,21 +125,24 @@ def _save_one(db: Session, batch: UploadBatch, finding: UploadFinding, item: dic
     table.file_id, table.finding_id, table.name = file.id, finding.id, name
     table.place_column, table.state_column = place, state
     table.state_name = item.get("state_name") or None
-    table.year_column = item.get("year_column") or None
+    table.year_column = (understand.YEAR_HEADINGS if item.get("years_in_headings")
+                         else item.get("year_column") or None)
     table.indicator_column = item.get("indicator_column") or None
     table.kept_columns = item.get("columns") or None
     table.status, table.match_summary = "saved", None
     db.flush()
 
-    df = service.read_staged_table(batch, finding)
+    df = importer.filled_frame(finding, item, service.read_staged_table(batch, finding))
     card = _record_card(db, batch, file, finding, name, survey_id,
-                        (int(df.shape[0]), int(df.shape[1])))
+                        (int(df.shape[0]), int(df.shape[1])), importer.fill_note(item))
     table.dataset_id = card.id
     if old_card:
         importer.retire_card(db, old_card)
     count = bulk_insert(db.connection(), UploadRaw, importer.raw_rows(
         df, table, survey_id, importer.value_columns(finding, item), place, state,
-        item.get("year_column"), item.get("indicator_column"), id_column=ID_COLUMN))
+        None if item.get("years_in_headings") else item.get("year_column"),
+        item.get("indicator_column"), id_column=ID_COLUMN,
+        years_in_headings=bool(item.get("years_in_headings"))))
     finding.imported_table_id = table.id
     db.commit()
     return {"finding_id": finding.key, "upload_table_id": table.key, "dataset_id": card.id,

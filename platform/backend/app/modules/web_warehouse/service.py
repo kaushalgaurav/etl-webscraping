@@ -42,6 +42,7 @@ ROW_OPERATIONS = ("drop_duplicates", "drop_empty_rows")
 # header can collide with these, standardize_columns leaves them alone, and
 # standardize_states sees `state`.
 ROW, DISTRICT, STATE, YEAR = "row_number", "district", "state", "year"
+ROW_SPLIT = 10**9
 
 
 def select_tables(db: Session, survey_id: int | None, table: str | None,
@@ -125,11 +126,19 @@ def _rebuild(db: Session, table, family: TableFamily = WEB
     headers = list(dict.fromkeys(r.column_name for r in raws))
     slot = {h: f"v{i}" for i, h in enumerate(headers)}
     rows: dict = {}
+    used_rows: set[int] = set()
     raw_ids = {}
     repeated: list[str] = []
     for r in raws:
-        key = (r.place_text, r.state_text, r.year_text) if table.indicator_column else r.row_number
-        row = rows.setdefault(key, {ROW: r.row_number})
+        key = ((r.place_text, r.state_text, r.year_text) if table.indicator_column
+               else (r.row_number, r.year_text))
+        row = rows.get(key)
+        if row is None:
+            number = r.row_number
+            while number in used_rows:  # one source row with a value per year: a number each
+                number += ROW_SPLIT
+            used_rows.add(number)
+            row = rows[key] = {ROW: number}
         if table.place_column:
             row[DISTRICT] = r.place_text
         if table.state_column:
