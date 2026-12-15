@@ -92,6 +92,11 @@ def _district_key(name: str, states: dict[str, str]) -> str | None:
     return place_key(state, name[: -(len(state) + 2)])
 
 
+def _quarter_index(label: str) -> int:
+    """Quarters counted from year 0: orders "2019-2020 Q3" against any other quarter label."""
+    return _year_of(label) * 4 + int(label.rsplit("Q", 1)[1])
+
+
 def _year_of(label: str) -> int:
     return fr._year_start(label.split(" ")[0])
 
@@ -175,9 +180,14 @@ def build(ctx: Context, figures: list[figs.Figure]) -> tuple[list[Series], list[
         by_place = {p: yearly[(f.id, p)] for p in places if (f.id, p) in yearly}
         cut = max((fr._year_start(y) for y in breaks.break_years(by_place, f.unit)), default=None)
         quarterly = f.id in quarterly_ids
+        qpoints = ({p: _quarter_points(cum.get((f.id, p), {}), years, latest, latest_complete) for p in places}
+                   if quarterly else {})
+        newest = max((_quarter_index(v[0][-1][0]) for v in qpoints.values() if v[0]), default=None)
         for p in places:
             if quarterly:
-                points, targets, known, steps = _quarter_points(cum.get((f.id, p), {}), years, latest, latest_complete)
+                points, targets, known, steps = qpoints[p]
+                if not points or _quarter_index(points[-1][0]) != newest:
+                    continue   # a place whose quarters stop early is not forecast
             else:
                 points = [(y, v) for y, v in sorted(yearly.get((f.id, p), {}).items(),
                                                     key=lambda kv: fr._year_start(kv[0]))]

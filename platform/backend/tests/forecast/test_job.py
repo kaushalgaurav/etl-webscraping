@@ -42,10 +42,10 @@ def test_named_figures_go_first_and_districts_in_their_own_chunk(db, six_year_ct
 def test_budget_hit_keeps_partial(db, six_year_ctx, fake_backend):
     fake_backend.auto = True
     fake_backend.timed_out_after_chunks = 1
-    result = job.run(db, 1)
+    result = job.run(db, 104)            # a survey with no earlier run: the partial one is accepted
     assert result["status"] == "partial"
     assert db.query(DashForecast).filter(DashForecast.run_id == result["run_id"]).count() > 0
-    assert store.current(db, 1).id == result["run_id"]
+    assert store.current(db, 104).id == result["run_id"]
 
 
 def test_time_out_with_no_estimate_is_failed(db, six_year_ctx, fake_backend):
@@ -118,3 +118,60 @@ def test_api_post_and_get(db, six_year_ctx, fake_backend, no_workers):
     assert got["status"] in ("succeeded", "partial") and got["up_to_date"] is True
     six_year_ctx["merge"] = "m2"
     assert client.get("/dashboards/1/forecast").json()["up_to_date"] is False
+
+
+def test_availability_is_checked_before_the_expensive_build(db, six_year_ctx, monkeypatch):
+    from app.modules.forecast import series as series_mod
+    runner.set_backend(None)
+    monkeypatch.setattr(settings, "forecast_python", "")
+    monkeypatch.setattr(series_mod, "build", lambda *a: (_ for _ in ()).throw(AssertionError("built first")))
+    assert job.run(db, 1)["status"] == "unavailable"
+
+
+def test_no_chunks_means_the_worker_is_not_started(db, six_year_ctx, fake_backend, monkeypatch):
+    from app.modules.forecast import series as series_mod
+    monkeypatch.setattr(series_mod, "build", lambda ctx, figs: ([], []))
+    fake_backend.last_input = None
+    assert job.run(db, 1)["status"] == "succeeded" and fake_backend.last_input is None
+
+
+def test_run_is_stamped_with_the_merge_read_before_loading(db, six_year_ctx, fake_backend, monkeypatch):
+    fake_backend.auto = True
+    real = context.get_context
+
+    def loading_while_a_newer_merge_lands(db_, sid):
+        six_year_ctx["merge"] = "m2"          # a merge commits while the context loads
+        return real(db_, sid)
+    monkeypatch.setattr(context, "get_context", loading_while_a_newer_merge_lands)
+    six_year_ctx["merge"] = "m1"
+    result = job.run(db, 1)
+    assert db.get(DashForecastRun, result["run_id"]).merged_dataset_id == "m1"
+
+
+def test_a_weaker_partial_run_keeps_the_previous_good_one(db, six_year_ctx, fake_backend):
+    fake_backend.auto = True
+    good = job.run(db, 2 + 100)       # survey id 102: its own history
+    assert good["status"] == "succeeded"
+    fake_backend.timed_out_after_chunks = 1
+    weak = job.run(db, 102)
+    assert weak["status"] == "failed" and "kept" in db.get(DashForecastRun, weak["run_id"]).error
+    assert store.current(db, 102).id == good["run_id"]
+
+
+def test_partial_run_records_why(db, six_year_ctx, fake_backend):
+    fake_backend.auto = True
+    fake_backend.timed_out_after_chunks = 1
+    result = job.run(db, 103)         # nothing earlier: partial is accepted
+    assert result["status"] == "partial" and db.get(DashForecastRun, result["run_id"]).error
+
+
+def test_non_finite_model_output_is_dropped(db, six_year_ctx, fake_backend):
+    nan = float("nan")
+    fake_backend.reply = {"KPI-10|india": [(nan, nan, nan)] * 2}
+    fake_backend.auto = True
+    result = job.run(db, 1)
+    keys = {r.figure_key for r in db.query(DashForecast).filter(DashForecast.run_id == result["run_id"],
+                                                              DashForecast.place_key == "india",
+                                                              DashForecast.status == "ok")}
+    from app.modules.dashboard import config
+    assert config.key_maps(db, 1, six_year_ctx["ctx"].figures)[0]["KPI-10"] not in keys

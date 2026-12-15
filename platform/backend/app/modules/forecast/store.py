@@ -55,6 +55,14 @@ def current(db: Session, survey_id: int) -> DashForecastRun | None:
             .order_by(DashForecastRun.id.desc()).first())
 
 
+def latest(db: Session, survey_id: int) -> DashForecastRun | None:
+    """The newest run that has ended, whatever its status (to tell "unavailable" from "updating")."""
+    return (db.query(DashForecastRun)
+            .filter(DashForecastRun.survey_id == survey_id,
+                    DashForecastRun.status.notin_(("running", "queued")))
+            .order_by(DashForecastRun.id.desc()).first())
+
+
 def rows_for_place(db: Session, run_id: int, place_key: str) -> list[DashForecast]:
     return (db.query(DashForecast)
             .filter(DashForecast.run_id == run_id, DashForecast.place_key == place_key)

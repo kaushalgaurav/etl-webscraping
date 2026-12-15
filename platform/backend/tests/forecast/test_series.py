@@ -174,3 +174,14 @@ def test_a_lone_year_after_a_long_gap_is_too_few():
     ctx = h.context(h.merged_frame(years=years))
     series, refusals = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
     assert not series and {r.reason for r in refusals} <= {"too_few"}
+
+
+def test_quarterly_place_that_stopped_reporting_is_not_forecast():
+    years = SIX
+    df = h.merged_frame(years=years, periods={y: ALL4 for y in years})
+    # Patna reports nothing in the latest year: its quarters end a year early.
+    df = df[~((df["unique_id"] == 1028) & (df["year"] == years[-1]))]
+    ctx = h.context(df)
+    series, refusals = series_mod.build(ctx, [_count_figure(ctx)])
+    assert not [s for s in series if s.place_key == "d:Bihar|Patna"]
+    assert [s for s in series if s.place_key == "d:Bihar|Gaya"]

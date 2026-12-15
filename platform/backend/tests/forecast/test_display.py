@@ -88,3 +88,20 @@ def test_irregular_has_history_and_no_estimate_numbers(db, ctx_with_run):
     _, found = _for(db)
     fe = found["pct_anc4_hmis"]
     assert fe.status == "irregular" and fe.sentence.startswith("Too irregular to estimate")
+
+
+def test_unavailable_run_shows_none_not_updating_forever(db, ctx_with_run):
+    """Review fix: a run that ended unavailable/failed for the latest merge must not read as 'being updated'."""
+    run = store.start_run(db, 77, "m1", None, "m")
+    store.finish(db, run, "unavailable", {}, 0.1, "The forecast environment is not set up.")
+    st = _state(db)
+    assert display.for_scope(db, st.ctx, 77, st.scope, st.figures, st.meanings) == ("none", {})
+    assert display.for_scope(db, st.ctx, 78, st.scope, st.figures, st.meanings) == ("updating", {})   # never run
+
+
+def test_summary_reports_the_last_failed_run_when_nothing_is_current(db, six_year_ctx):
+    from app.modules.forecast import job
+    run = store.start_run(db, 79, "m1", None, "m")
+    store.finish(db, run, "unavailable", {}, 0.1, "not set up")
+    got = job.summary(db, 79)
+    assert got["status"] == "unavailable" and got["error"] == "not set up" and got["up_to_date"] is False

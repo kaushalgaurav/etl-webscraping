@@ -5,6 +5,7 @@ The app process never imports torch or chronos: the worker is run as a subproces
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -57,7 +58,7 @@ def build_input(chunks: list[list[Series]]) -> pd.DataFrame:
 
 
 def _roll_up(s: Series, steps: list[tuple[float, float, float]]):
-    if len(steps) < s.horizon:
+    if len(steps) < s.horizon or not all(math.isfinite(x) for step in steps[:s.horizon] for x in step):
         return None
     if s.freq == "year":
         return [steps[0], steps[1]]
@@ -87,12 +88,21 @@ def run(chunks: list[list[Series]], timeout_seconds: float):
     return result, timed_out
 
 
-def _default_backend(frame: pd.DataFrame, timeout_seconds: float):
-    python = settings.forecast_python
+def check_available() -> None:
+    """Raises ForecastUnavailable unless estimates can run (a test backend counts as available).
+    The job asks first, so nothing heavy is built for an environment that is not there."""
+    if _backend is not None:
+        return
     if not settings.forecast_enabled:
         raise ForecastUnavailable("Predictive estimates are turned off (PLATFORM_FORECAST_ENABLED).")
+    python = settings.forecast_python
     if not python or not os.access(python, os.X_OK):
         raise ForecastUnavailable("The forecast environment is not set up (PLATFORM_FORECAST_PYTHON).")
+
+
+def _default_backend(frame: pd.DataFrame, timeout_seconds: float):
+    check_available()
+    python = settings.forecast_python
     with tempfile.TemporaryDirectory(prefix="forecast-") as tmp:
         tmp_path = Path(tmp)
         frame.to_parquet(tmp_path / "in.parquet", index=False)

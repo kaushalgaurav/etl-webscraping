@@ -46,6 +46,10 @@ def start(db: Session, survey_id: int) -> dict:
 def summary(db: Session, survey_id: int) -> dict:
     run = store.current(db, survey_id)
     if run is None:
+        last = store.latest(db, survey_id)       # e.g. unavailable: say so instead of "none"
+        if last is not None:
+            return {"status": last.status, "merged_dataset_id": last.merged_dataset_id, "up_to_date": False,
+                    "counts": last.counts, "finished_at": last.finished_at, "error": last.error}
         return {"status": "none", "merged_dataset_id": None, "up_to_date": False,
                 "counts": None, "finished_at": None, "error": None}
     return {"status": run.status, "merged_dataset_id": run.merged_dataset_id,
@@ -69,11 +73,12 @@ def _chunks(figures, series: list[series_mod.Series]) -> list[list[series_mod.Se
 def run(db: Session, survey_id: int, job_id: str | None = None,
         budget_seconds: float | None = None) -> dict:
     started = time.monotonic()
+    merged = context.latest_merge(db, survey_id)     # read before loading: a merge landing meanwhile reads as stale
     try:
         ctx = context.get_context(db, survey_id)
     except SummaryError:
         return {"status": "skipped"}
-    row = store.start_run(db, survey_id, context.latest_merge(db, survey_id), job_id, settings.forecast_model)
+    row = store.start_run(db, survey_id, merged, job_id, settings.forecast_model)
     counts = {"series": 0, "estimated": 0, "irregular": 0, "too_few": 0, "break": 0}
 
     def end(status: str, error: str | None = None) -> dict:
@@ -82,13 +87,15 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
         return {"run_id": row.id, "status": status, "counts": counts, "seconds": seconds}
 
     try:
+        runner.check_available()
         keys = config.key_maps(db, survey_id, ctx.figures)[0]
         built, refusals = series_mod.build(ctx, ctx.figures)
         counts["series"] = len(built)
         for r in refusals:
             counts[r.reason] += 1
         chunks = _chunks(ctx.figures, built)
-        results, timed_out = runner.run(chunks, budget_seconds or settings.forecast_timeout_seconds)
+        results, timed_out = (runner.run(chunks, budget_seconds or settings.forecast_timeout_seconds)
+                              if chunks else ({}, False))
         rows = []
         for s in built:
             quantiles = results.get((s.figure_id, s.place_key))
@@ -99,10 +106,19 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
             rows += estimate.rows(s, estimates, keys[s.figure_id][:255])
         if timed_out and not rows:
             return end("failed", "The time budget ran out before any estimate was made.")
+        note = None
+        if timed_out:
+            made = counts["estimated"] + counts["irregular"]
+            before = store.current(db, survey_id)
+            had = ((before.counts or {}).get("estimated", 0) + (before.counts or {}).get("irregular", 0)) if before else 0
+            if before is not None and before.merged_dataset_id == merged and had >= made:
+                return end("failed", f"Time budget reached with {made} estimates, fewer than the previous run's "
+                                     f"{had}; the previous run was kept.")
+            note = f"Time budget reached: {made} of {counts['series']} series estimated."
         for r in refusals:
             rows += estimate.rows(r, None, keys[r.figure_id][:255])
         store.save(db, row, rows)
-        return end("partial" if timed_out else "succeeded")
+        return end("partial" if timed_out else "succeeded", note)
     except runner.ForecastUnavailable as exc:
         db.rollback()
         return end("unavailable", str(exc))

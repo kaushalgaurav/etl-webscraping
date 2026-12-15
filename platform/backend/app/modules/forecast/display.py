@@ -66,7 +66,11 @@ def for_scope(db: Session, ctx: Context, survey_id: int, scope: Scope, figures: 
     """-> (status, {figure id: FigureEstimate}); status ready | updating | older_period | none."""
     try:
         run = store.current(db, survey_id)
-        if run is None or run.merged_dataset_id != latest_merge(db, survey_id):
+        newest = latest_merge(db, survey_id)
+        if run is None or run.merged_dataset_id != newest:
+            last = store.latest(db, survey_id)
+            if last is not None and last.status in ("unavailable", "failed") and last.merged_dataset_id == newest:
+                return "none", {}      # the run for this merge ended without estimates: don't wait for it
             return "updating", {}
         if _older(ctx, scope):
             return "older_period", {}
