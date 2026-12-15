@@ -1,0 +1,119 @@
+"""Sends series to the Chronos worker (a separate Python environment) and reads quantiles back.
+
+The app process never imports torch or chronos: the worker is run as a subprocess with
+`settings.forecast_python`. Tests inject a fake with `set_backend`.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Callable
+
+import pandas as pd
+
+from app.core.config import settings
+from app.modules.forecast.series import Series
+
+WORKER = Path(__file__).with_name("worker.py")
+COLUMNS = ["item_id", "chunk", "freq", "timestamp", "target", "horizon"]
+_QUARTER_START = {1: (0, "04"), 2: (0, "07"), 3: (0, "10"), 4: (1, "01")}
+
+Backend = Callable[[pd.DataFrame, float], "tuple[pd.DataFrame, bool]"]
+_backend: Backend | None = None
+
+
+class ForecastUnavailable(RuntimeError):
+    pass
+
+
+def set_backend(fn: Backend | None) -> None:
+    global _backend
+    _backend = fn
+
+
+def item_id(s: Series) -> str:
+    return f"{s.figure_id}|{s.place_key}"
+
+
+def _timestamp(label: str, freq: str) -> str:
+    year = int(re.match(r"\d{4}", label).group(0))
+    if freq == "year":
+        return f"{year}-01-01"
+    quarter = int(label.rsplit("Q", 1)[1])
+    add, month = _QUARTER_START[quarter]
+    return f"{year + add}-{month}-01"
+
+
+def build_input(chunks: list[list[Series]]) -> pd.DataFrame:
+    rows = []
+    for number, chunk in enumerate(chunks):
+        for s in chunk:
+            for label, value in zip(s.labels, s.values):
+                rows.append((item_id(s), number, s.freq, _timestamp(label, s.freq), float(value), s.horizon))
+    return pd.DataFrame(rows, columns=COLUMNS)
+
+
+def _roll_up(s: Series, steps: list[tuple[float, float, float]]):
+    if len(steps) < s.horizon:
+        return None
+    if s.freq == "year":
+        return [steps[0], steps[1]]
+    first, second = s.quarter_steps
+    out = []
+    for part, known in ((steps[:first], s.known), (steps[first:first + second], 0.0)):
+        out.append((known + sum(p[0] for p in part), known + sum(p[1] for p in part),
+                    known + sum(p[2] for p in part)))
+    return out
+
+
+def run(chunks: list[list[Series]], timeout_seconds: float):
+    """-> ({(figure id, place key): [(low, mid, high) per target year]}, timed_out)."""
+    frame = build_input(chunks)
+    backend = _backend or _default_backend
+    output, timed_out = backend(frame, timeout_seconds)
+    steps: dict[str, list[tuple[float, float, float]]] = {}
+    if len(output):
+        for key, g in output.sort_values(["item_id", "step"]).groupby("item_id", sort=False):
+            steps[key] = list(zip(g["lo"].astype(float), g["mid"].astype(float), g["hi"].astype(float)))
+    result = {}
+    for chunk in chunks:
+        for s in chunk:
+            rolled = _roll_up(s, steps[item_id(s)]) if item_id(s) in steps else None
+            if rolled:
+                result[(s.figure_id, s.place_key)] = rolled
+    return result, timed_out
+
+
+def _default_backend(frame: pd.DataFrame, timeout_seconds: float):
+    python = settings.forecast_python
+    if not settings.forecast_enabled:
+        raise ForecastUnavailable("Predictive estimates are turned off (PLATFORM_FORECAST_ENABLED).")
+    if not python or not os.access(python, os.X_OK):
+        raise ForecastUnavailable("The forecast environment is not set up (PLATFORM_FORECAST_PYTHON).")
+    with tempfile.TemporaryDirectory(prefix="forecast-") as tmp:
+        tmp_path = Path(tmp)
+        frame.to_parquet(tmp_path / "in.parquet", index=False)
+        out_dir = tmp_path / "out"
+        env = {**os.environ, "HF_HUB_OFFLINE": "1"}
+        cmd = [python, str(WORKER), "--model", settings.forecast_model, "--model-dir",
+               str(settings.forecast_model_dir), "--input", str(tmp_path / "in.parquet"),
+               "--out-dir", str(out_dir)]
+        timed_out = False
+        with open(tmp_path / "stderr.txt", "wb") as err:
+            proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=err)
+            try:
+                code = proc.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                timed_out, code = True, None
+        files = sorted(out_dir.glob("chunk_*.parquet")) if out_dir.exists() else []
+        if code not in (0, None) and not files:
+            tail = (tmp_path / "stderr.txt").read_text(errors="replace")[-2000:]
+            raise ForecastUnavailable(tail or f"The forecast worker exited with code {code}.")
+        output = (pd.concat([pd.read_parquet(f) for f in files], ignore_index=True) if files
+                  else pd.DataFrame(columns=["item_id", "step", "lo", "mid", "hi"]))
+        return output, timed_out or code not in (0, None)
