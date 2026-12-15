@@ -77,3 +77,12 @@ def test_worker_crash_is_unavailable_with_its_message(monkeypatch):
     monkeypatch.setattr(settings, "forecast_python", sys.executable)
     with pytest.raises(runner.ForecastUnavailable, match="chronos"):
         runner.run([[_yearly("s1")]], 60)
+
+
+def test_a_folder_is_not_a_python(monkeypatch, tmp_path):
+    """PLATFORM_FORECAST_PYTHON set to the venv folder (not .../bin/python) must read as unavailable, not crash."""
+    runner.set_backend(None)
+    monkeypatch.setattr(settings, "forecast_enabled", True)
+    monkeypatch.setattr(settings, "forecast_python", str(tmp_path))
+    with pytest.raises(runner.ForecastUnavailable, match="bin/python"):
+        runner.check_available()

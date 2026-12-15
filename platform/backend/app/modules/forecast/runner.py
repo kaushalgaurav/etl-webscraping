@@ -96,8 +96,9 @@ def check_available() -> None:
     if not settings.forecast_enabled:
         raise ForecastUnavailable("Predictive estimates are turned off (PLATFORM_FORECAST_ENABLED).")
     python = settings.forecast_python
-    if not python or not os.access(python, os.X_OK):
-        raise ForecastUnavailable("The forecast environment is not set up (PLATFORM_FORECAST_PYTHON).")
+    if not python or not os.path.isfile(python) or not os.access(python, os.X_OK):
+        raise ForecastUnavailable("The forecast environment is not set up: PLATFORM_FORECAST_PYTHON must be "
+                                  "the interpreter itself (e.g. .../venv-forecast/bin/python), not its folder.")
 
 
 def _default_backend(frame: pd.DataFrame, timeout_seconds: float):
