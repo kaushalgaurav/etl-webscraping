@@ -96,7 +96,7 @@ class UploadTable(WebTableBase, Base):
     place_column: Mapped[str | None] = mapped_column(Text, nullable=True)
     state_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     state_column: Mapped[str | None] = mapped_column(Text, nullable=True)
-    year: Mapped[str | None] = mapped_column(String(9), nullable=True)
+    year: Mapped[str | None] = mapped_column(String(40), nullable=True)
     year_column: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Long tables: the column naming each row's indicator.
     indicator_column: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -135,7 +135,7 @@ class UploadClean(WebTableBase, Base):
     district_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     unique_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     matched: Mapped[bool] = mapped_column(Boolean, default=False)
-    year: Mapped[str | None] = mapped_column(String(9), nullable=True)
+    year: Mapped[str | None] = mapped_column(String(40), nullable=True)
     indicator: Mapped[str] = mapped_column(Text)
     value: Mapped[float | None] = mapped_column(Float, nullable=True)
     level: Mapped[str] = mapped_column(String(8), default="district", server_default="district")
@@ -156,7 +156,7 @@ class UploadMaster(WebTableBase, Base):
     district_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     district_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     unique_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    year: Mapped[str] = mapped_column(String(9))
+    year: Mapped[str] = mapped_column(String(40))
     indicator: Mapped[str] = mapped_column(Text)
     value: Mapped[float | None] = mapped_column(Float, nullable=True)
     # "d:<unique_id>" for a district row.
