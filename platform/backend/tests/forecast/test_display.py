@@ -72,7 +72,7 @@ def test_quarterly_history_is_summed_into_years(db, ctx_with_run, monkeypatch):
     store.finish(db, run, "succeeded", {}, 1.0)
     _, found = _for(db)
     assert found["deliveries_hmis"].history == [("2017-2018", 40.0), ("2018-2019", 40.0)]
-    assert "about the same as now" in found["deliveries_hmis"].sentence
+    assert found["deliveries_hmis"].sentence.startswith("Estimate for 2019-2020: about 40")
 
 
 def test_irregular_has_history_and_no_estimate_numbers(db, ctx_with_run):
@@ -105,3 +105,18 @@ def test_summary_reports_the_last_failed_run_when_nothing_is_current(db, six_yea
     store.finish(db, run, "unavailable", {}, 0.1, "not set up")
     got = job.summary(db, 79)
     assert got["status"] == "unavailable" and got["error"] == "not set up" and got["up_to_date"] is False
+
+
+def test_outdated_data_says_so_and_shows_no_estimate(db, ctx_with_run, monkeypatch):
+    """The data ends in 2019-2020 but it is 2026: no estimate, and the screen says why."""
+    from datetime import date
+
+    from app.modules.forecast import job, series
+    monkeypatch.setattr(series, "today", lambda: date(2026, 12, 15))
+    result = job.run(db, 107)
+    assert result["counts"]["outdated"] > 0 and result["counts"]["estimated"] == 0
+    st = _state(db)
+    status, found = display.for_scope(db, st.ctx, 107, st.scope, st.figures, st.meanings)
+    assert (status, found) == ("outdated", {})
+    assert display.outdated_note(db, 107, st.scope) == (
+        "No estimates: the latest data is for 2019-2020, too far back to estimate the coming years.")

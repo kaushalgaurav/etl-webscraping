@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from datetime import date
 
 from app.modules.dashboard.insights import readable
 from app.modules.dashboard_report import figures as figs
@@ -46,7 +47,19 @@ class Refusal:
     place_key: str
     freq: str
     history: list[tuple[str, float]]
-    reason: str               # too_few | break
+    reason: str               # too_few | break | outdated
+
+
+def today() -> date:
+    return date.today()
+
+
+def _upcoming(first_target: str) -> bool:
+    """True when the year to estimate has not ended yet: this year, or later (a financial year
+    runs April–March, so before April the current one began last calendar year)."""
+    now = today()
+    current = now.year if re.fullmatch(r"\d{4}", first_target) else (now.year if now.month >= 4 else now.year - 1)
+    return fr._year_start(first_target) >= current
 
 
 def place_key(state: str | None = None, district: str | None = None) -> str:
@@ -204,6 +217,10 @@ def build(ctx: Context, figures: list[figs.Figure]) -> tuple[list[Series], list[
             if len(used) < need:
                 reason = "break" if len(used) < len(points) else "too_few"
                 refusals.append(Refusal(f.id, p, freq, points, reason))
+                continue
+            if not _upcoming(targets[0]):
+                # The data stops long before today: say so, never "estimate" a year that has passed.
+                refusals.append(Refusal(f.id, p, freq, points, "outdated"))
                 continue
             series.append(Series(f.id, p, freq, [l for l, _ in used], [v for _, v in used], f.unit,
                                  targets, known, sum(steps) if quarterly else 2, steps))

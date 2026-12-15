@@ -39,6 +39,15 @@ def fake_backend():
     runner.set_backend(None)
 
 
+@pytest.fixture(autouse=True)
+def _today_is_mid_2020(monkeypatch):
+    """The helper surveys end in 2019-2020, so "today" is set where 2020-2021 is the upcoming year."""
+    from datetime import date
+
+    from app.modules.forecast import series
+    monkeypatch.setattr(series, "today", lambda: date(2020, 6, 1))
+
+
 SIX = ("2014-2015", "2015-2016", "2016-2017", "2017-2018", "2018-2019", "2019-2020")
 
 

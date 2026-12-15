@@ -62,16 +62,11 @@ def sentence(label: str, unit: str, direction: str, history: list[tuple[str, flo
                 f"{t.value(min(values), unit, 'min')} and {t.value(max(values), unit, 'max')}.", t.numbers)
     last_label, last = history[-1]
     value, low, high = first.value, first.low, first.high
-    head = f"Estimate for {first.target}: "
-    if low <= last <= high:
-        text = (f"{head}about the same as now, {t.value(value, unit, 'projection')} "
-                f"(likely {t.value(low, unit, 'low')}–{t.value(high, unit, 'high')}, about 8 in 10).")
-        return text, t.numbers
-    up = value > last
-    text = (f"{head}about {t.value(value, unit, 'projection')} "
+    move = "unchanged from" if value == last else ("up from" if value > last else "down from")
+    text = (f"Estimate for {first.target}: about {t.value(value, unit, 'projection')} "
             f"(likely {t.value(low, unit, 'low')}–{t.value(high, unit, 'high')}, about 8 in 10), "
-            f"{'up' if up else 'down'} from {t.value(last, unit, 'last')} in {last_label}.")
-    if direction in ("up", "down"):
-        good = up if direction == "up" else not up
+            f"{move} {t.value(last, unit, 'last')} in {last_label}.")
+    if direction in ("up", "down") and value != last:
+        good = (value > last) == (direction == "up")
         text += " That would be an improvement." if good else " That would be a step back."
     return text, t.numbers

@@ -335,6 +335,7 @@ longest history. `ahead` says whether and how to show them:
 | `ready` | Estimates for this place | The panels, then `footnote` once under them, word for word |
 | `updating` | No run yet, or a newer merge than the stored run | "Estimates are being updated." Never old numbers (`sections.ahead` is `[]`) |
 | `older_period` | The chosen year is not the latest | The `notes` line ("Estimates are shown for the latest year only."); no panels. A part year of the latest year still shows panels |
+| `outdated` | The data stops long before today (e.g. latest data 2019-2020, now 2026): estimating the years in between would be a guess, so none is made | The `notes` line as it is ("No estimates: the latest data is for 2019-2020, too far back to estimate the coming years."); no panels |
 | `none` | Nothing for this place (too little history, or the feature is not set up) | Leave the section out |
 
 Rules: show `sentence` as it is and the `footnote`; draw `option` with the generic box (§7.1);

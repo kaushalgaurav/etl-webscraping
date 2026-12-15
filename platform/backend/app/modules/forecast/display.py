@@ -85,6 +85,8 @@ def for_scope(db: Session, ctx: Context, survey_id: int, scope: Scope, figures: 
         fid = to_id.get(r.figure_key)
         if fid in shown and r.status != "refused":
             by_figure.setdefault(fid, []).append(r)
+    if not by_figure and any(r.status == "refused" and r.reason == "outdated" for r in rows):
+        return "outdated", {}
     found: dict[str, FigureEstimate] = {}
     for fid, rs in by_figure.items():
         rs.sort(key=lambda r: r.step or 0)
@@ -96,6 +98,21 @@ def for_scope(db: Session, ctx: Context, survey_id: int, scope: Scope, figures: 
         text, numbers = estimate.sentence(m.label, shown[fid].unit, m.direction, history, ests[0])
         found[fid] = FigureEstimate(fid, m.label, shown[fid].unit, ests[0].status, history, ests, text, numbers)
     return ("ready" if found else "none"), found
+
+
+def outdated_note(db: Session, survey_id: int, scope: Scope) -> str | None:
+    """Why there is no estimate when the data stops long before today, in plain words."""
+    try:
+        run = store.current(db, survey_id)
+        rows = store.rows_for_place(db, run.id, scope_place(scope)) if run else []
+    except SQLAlchemyError:
+        db.rollback()
+        return None
+    labels = [str(r.history[-1][0]).split(" ")[0] for r in rows if r.reason == "outdated" and r.history]
+    if not labels:
+        return None
+    latest = max(labels, key=lambda y: (fr._year_start(y), y))
+    return f"No estimates: the latest data is for {latest}, too far back to estimate the coming years."
 
 
 def order(found: dict[str, FigureEstimate], indicator: str, cards: list[str]) -> list[str]:

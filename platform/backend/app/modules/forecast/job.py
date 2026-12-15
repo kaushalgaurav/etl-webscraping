@@ -80,7 +80,7 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
         return {"status": "skipped"}
     row = store.start_run(db, survey_id, merged, job_id, settings.forecast_model)
     log.info("forecast survey %s: started (merge %s, model %s)", survey_id, merged, settings.forecast_model)
-    counts = {"series": 0, "estimated": 0, "irregular": 0, "too_few": 0, "break": 0}
+    counts = {"series": 0, "estimated": 0, "irregular": 0, "too_few": 0, "break": 0, "outdated": 0}
 
     def end(status: str, error: str | None = None) -> dict:
         seconds = round(time.monotonic() - started, 1)
@@ -98,9 +98,9 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
         for r in refusals:
             counts[r.reason] += 1
         chunks = _chunks(ctx.figures, built)
-        log.info("forecast survey %s: %s series to estimate in %s chunks; %s refused (%s too short, %s recording break); "
-                 "built in %.1fs", survey_id, len(built), len(chunks), len(refusals), counts["too_few"],
-                 counts["break"], time.monotonic() - started)
+        log.info("forecast survey %s: %s series to estimate in %s chunks; %s refused (%s too short, %s recording break, "
+                 "%s data too old); built in %.1fs", survey_id, len(built), len(chunks), len(refusals),
+                 counts["too_few"], counts["break"], counts["outdated"], time.monotonic() - started)
         if not chunks:
             log.info("forecast survey %s: nothing to estimate (needs %s yearly points or %s quarters)",
                      survey_id, series_mod.MIN_YEARS, series_mod.MIN_QUARTERS)

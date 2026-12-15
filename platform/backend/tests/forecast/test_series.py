@@ -99,7 +99,9 @@ def test_quarterly_differencing():
     assert s.targets == series_mod.next_years(years[-1], 2)
 
 
-def test_partial_year_targets_current():
+def test_partial_year_targets_current(monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(series_mod, "today", lambda: date(2019, 12, 1))   # inside the part-way year
     years = SIX
     periods = {y: ALL4 for y in years[:-1]}
     periods[years[-1]] = (JUNE, SEP)
@@ -112,7 +114,9 @@ def test_partial_year_targets_current():
     assert s.quarter_steps == [2, 4] and s.horizon == 6
 
 
-def test_partial_year_yearly_is_not_a_point():
+def test_partial_year_yearly_is_not_a_point(monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(series_mod, "today", lambda: date(2019, 12, 1))   # inside the part-way year
     years = SIX
     df = h.merged_frame(years=years, periods={years[-1]: (JUNE, SEP)})
     ctx = h.context(df)
@@ -185,3 +189,24 @@ def test_quarterly_place_that_stopped_reporting_is_not_forecast():
     series, refusals = series_mod.build(ctx, [_count_figure(ctx)])
     assert not [s for s in series if s.place_key == "d:Bihar|Patna"]
     assert [s for s in series if s.place_key == "d:Bihar|Gaya"]
+
+
+def test_years_that_have_already_passed_are_refused_as_outdated(monkeypatch):
+    from datetime import date
+    ctx = h.context(h.merged_frame(years=SIX))                  # data ends 2019-2020
+    monkeypatch.setattr(series_mod, "today", lambda: date(2026, 12, 15))
+    series, refusals = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
+    assert not series and {r.reason for r in refusals} == {"outdated"}
+    assert refusals[0].history[-1][0] == "2019-2020"
+
+
+def test_the_upcoming_year_is_estimated(monkeypatch):
+    from datetime import date
+    ctx = h.context(h.merged_frame(years=SIX))
+    for today in (date(2020, 4, 1), date(2021, 3, 31)):         # all of financial year 2020-21
+        monkeypatch.setattr(series_mod, "today", lambda t=today: t)
+        series, _ = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
+        assert series and series[0].targets[0] == "2020-2021"
+    monkeypatch.setattr(series_mod, "today", lambda: date(2021, 4, 1))   # 2020-21 is over
+    series, refusals = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
+    assert not series and {r.reason for r in refusals} == {"outdated"}

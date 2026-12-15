@@ -21,7 +21,7 @@ def test_run_stores_estimates_and_refusals(db, six_year_ctx, fake_backend):
     fake_backend.auto = True
     result = job.run(db, 1)
     assert result["status"] == "succeeded" and result["counts"]["estimated"] > 0
-    assert set(result["counts"]) == {"series", "estimated", "irregular", "too_few", "break"}
+    assert set(result["counts"]) == {"series", "estimated", "irregular", "too_few", "break", "outdated"}
     assert store.current(db, 1).merged_dataset_id == context.latest_merge(db, 1)
     statuses = {r.status for r in db.query(DashForecast).filter(DashForecast.run_id == result["run_id"])}
     assert "ok" in statuses

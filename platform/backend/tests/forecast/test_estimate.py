@@ -31,11 +31,19 @@ def test_irregular_when_range_wider_than_value():
     assert ok.status == "ok" and ok.step == 1 and ok.target == "2020-2021"
 
 
-def test_sentence_same_as_now():
+def test_sentence_states_the_next_value_even_when_close_to_now():
     text, nums = estimate.sentence("Infant deaths", "", "down", [("2019-2020", 2524.0)],
                                    Estimate("2020-2021", 1, 2450.0, 2100.0, 2800.0, "ok"))
-    assert text == "Estimate for 2020-2021: about the same as now, 2,450 (likely 2,100–2,800, about 8 in 10)."
-    assert {n["of"] for n in nums} == {"projection", "low", "high"}
+    assert text == ("Estimate for 2020-2021: about 2,450 (likely 2,100–2,800, about 8 in 10), "
+                    "down from 2,524 in 2019-2020. That would be an improvement.")
+    assert "same" not in text and {n["of"] for n in nums} == {"projection", "low", "high", "last"}
+
+
+def test_sentence_unchanged_only_when_exactly_equal():
+    text, _ = estimate.sentence("X", "", "neutral", [("2019-2020", 2450.0)],
+                                Estimate("2020-2021", 1, 2450.0, 2100.0, 2800.0, "ok"))
+    assert text == ("Estimate for 2020-2021: about 2,450 (likely 2,100–2,800, about 8 in 10), "
+                    "unchanged from 2,450 in 2019-2020.")
 
 
 def test_sentence_direction_words():

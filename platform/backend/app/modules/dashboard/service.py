@@ -300,8 +300,9 @@ def _ahead(st: _State, status: str, found: dict) -> tuple[list[dict], dict]:
     """"Looking ahead": up to six panels, selected indicator first."""
     from app.modules.forecast import display, estimate
     panels = [display.panel(found[f]) for f in display.order(found, st.indicator, st.cards)]
-    info = {"status": status, "footnote": estimate.FOOTNOTE,
-            "notes": [estimate.OLDER_YEAR_NOTE] if status == "older_period" else []}
+    notes = {"older_period": lambda: [estimate.OLDER_YEAR_NOTE],
+             "outdated": lambda: [n for n in [display.outdated_note(st.db, st.survey_id, st.scope)] if n]}
+    info = {"status": status, "footnote": estimate.FOOTNOTE, "notes": notes.get(status, list)()}
     return arrange(panels, st.config), info
 
 
