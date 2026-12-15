@@ -457,6 +457,32 @@ def notes(view: SurveyView, sql: str) -> list[str]:
     out += [AVERAGE_NOTE.format(label=average_only[name]) for name in sorted(averaged)]
     out += [TYPICAL_NOTE.format(label=rates[name]) for name in sorted(typical)]
     out += [OVER_100_NOTE.format(label=f.label) for f in _over_100(view, q)]
+    out += _year_notes(view, q)
+    return out
+
+
+PART_YEAR_NOTE = "{base} is a part year ({note}); don't compare it with full years."
+MIXED_YEARS_NOTE = "Calendar years (2019) and April–March years (2019-2020) are different periods."
+
+
+def _year_notes(view: SurveyView, q: _Query) -> list[str]:
+    """Cautions about the years a query can read: a part year, or calendar and April–March
+    years side by side. A `year = '…'` filter in every SELECT narrows what is read."""
+    from app.modules.web_warehouse import years as yr
+
+    available: set[str] = set()
+    for name in q.tables:
+        frame = view.tables.get(name)
+        if frame is not None and "year" in frame.columns:
+            available |= {str(v) for v in frame["year"].dropna().unique()}
+    if not available:
+        return []
+    pins = [_pinned(select.get("where_clause")).get("year") for select in q.selects]
+    read = set.union(*pins) & available if pins and all(pins) else available
+    out = [PART_YEAR_NOTE.format(base=yr.base_year(y), note=y[y.index("(") + 1:-1])
+           for y in sorted(read) if yr.is_part_year(y)]
+    if len({yr.year_kind(y) for y in read} - {None}) > 1:
+        out.append(MIXED_YEARS_NOTE)
     return out
 
 

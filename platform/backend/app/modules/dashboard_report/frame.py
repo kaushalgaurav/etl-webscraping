@@ -20,6 +20,7 @@ from app.modules.kpi import explorer
 from app.modules.kpi.service import (with_web_dimensions, with_web_source,
                                      with_web_time_slices, with_web_year)
 from app.modules.merging import figure_kinds
+from app.modules.web_warehouse.years import is_part_year, year_kind
 
 STATE = "__rpt_state"
 DISTRICT = "__rpt_district"
@@ -150,7 +151,7 @@ def slices(df: pd.DataFrame) -> list[Slice]:
         for item in raw:
             year, period = item.get("report_year_hmis"), item.get("period_hmis")
             main = (year, period) in hmis_years
-            label = f"{year} · {period_label(period)}" if main else f"{year} (Website data only)"
+            label = f"{year} · {period_label(period)}" if main else f"{year} (no HMIS data)"
             out.append(Slice(f"{year}|{period}", label, year, period,
                              with_web_year({"report_year_hmis": year, "period_hmis": period}), main))
         return sorted(out, key=lambda s: (_year_start(s.year), s.year or "", _period_rank(s.period)))
@@ -196,7 +197,13 @@ def trend_slices(options: list[Slice], current: Slice) -> list[Slice]:
     if current.period:
         years = {current.year, previous_year(current.year)}
         return [s for s in options if s.year in years and _year_start(s.year) <= _year_start(current.year)]
-    upto = [s for s in options if _year_start(s.year) <= _year_start(current.year)]
+    # Calendar years go with calendar years, April–March with April–March; a part year is
+    # only ever alone (never in another year's trend).
+    if is_part_year(current.year):
+        return [current]
+    kind = year_kind(current.year)
+    upto = [s for s in options if _year_start(s.year) <= _year_start(current.year)
+            and year_kind(s.year) == kind and (s.year == current.year or not is_part_year(s.year))]
     return upto[-8:]
 
 

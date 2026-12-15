@@ -5,6 +5,8 @@ import math
 import re
 from dataclasses import dataclass
 
+from app.modules.web_warehouse import years
+
 MIN_POINTS = 3
 MAX_POINTS = 6
 MIN_R2 = 0.5
@@ -60,7 +62,13 @@ def project(points: list[tuple[str, float]], unit: str, steps: int = 2) -> Proje
     """Ordinary least squares over the last 3-6 usable points (oldest first).
     Returns None for <3 usable points, unparseable years, R² < 0.5, or zero variance in years."""
     usable: list[tuple[int, float, str]] = []
-    for label, v in points:
+    # A part year is never a point, and the line stays in one kind of year (the latest's).
+    whole = [(label, v) for label, v in points if not years.is_part_year(label)]
+    kind = next((years.year_kind(label) for label, _ in reversed(whole)
+                 if years.year_kind(label)), None)
+    for label, v in whole:
+        if kind and years.year_kind(label) not in (kind, None):
+            continue
         yr = year_start(label)
         if yr is not None and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
             usable.append((yr, float(v), str(label).strip()))

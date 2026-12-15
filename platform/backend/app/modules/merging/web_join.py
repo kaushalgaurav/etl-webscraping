@@ -22,7 +22,7 @@ from app.models import WebMaster, WebTable
 from app.models.web_base import parse_key
 from app.modules.merging import figure_kinds
 from app.modules.merging.figure_kinds import WEB_KIND
-from app.modules.web_warehouse import schema as web_schema
+from app.modules.web_warehouse import schema as web_schema, years
 from app.modules.web_warehouse.family import TableFamily, UPLOAD, WEB
 
 KEY = "unique_id"
@@ -163,6 +163,21 @@ def _suffixed(df: pd.DataFrame, name: str) -> pd.DataFrame:
     return df.rename(columns={c: f"{c}__{name}" for c in df.columns if c != KEY})
 
 
+def _year_kinds_note(timed: list[pd.DataFrame], has_hmis: bool) -> str | None:
+    """Calendar (2019) and April–March (2019-2020) years never match on year: say so."""
+    labels = (["HMIS"] if has_hmis else []) + [f"table {i}" for i in range(1, len(timed) + 1 - has_hmis)]
+    by_kind: dict[str, list[str]] = {}
+    for label, frame in zip(labels, timed):
+        for kind in {years.year_kind(str(y)) for y in frame[YEAR].dropna().unique()} - {None}:
+            by_kind.setdefault(kind, []).append(label)
+    if len(by_kind) < 2:
+        return None
+    parts = [f"{', '.join(by_kind[k])} ({'2019' if k == 'calendar' else '2019-2020'})"
+             for k in ("calendar", "financial") if k in by_kind]
+    return ("Years written two ways (2019 and 2019-2020) were not joined on year: "
+            + " and ".join(parts) + ".")
+
+
 def join_with_web(census: pd.DataFrame | None, hmis: pd.DataFrame | None,
                   web: list[pd.DataFrame],
                   places: pd.DataFrame | list[pd.DataFrame] | None = None,
@@ -180,6 +195,9 @@ def join_with_web(census: pd.DataFrame | None, hmis: pd.DataFrame | None,
     timed += [_keyed(frame, "website", report) for frame in web]
     timed += [_keyed(frame, "upload", report) for frame in uploads]
 
+    note = _year_kinds_note(timed, hmis is not None)
+    if note:
+        report.append(note)
     merged = functools.reduce(
         lambda left, right: pd.merge(left, right, on=[KEY, YEAR], how="outer"), timed)
     if census is not None:
