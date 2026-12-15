@@ -182,10 +182,11 @@ def propose(df: pd.DataFrame, title: str) -> dict:
         needs.append("year")
     if year_col and len(title_years) >= 2 and year_list:
         low, high = title_years[0], title_years[-1]
-        got = f"{years.base_year(year_list[0])} to {years.base_year(year_list[-1])}"
-        agree = years.base_year(year_list[0]) == low and years.base_year(year_list[-1]) == years.base_year(high)
-        choices["year_column"]["evidence"] += (f"; the title says {low} to {high}, found {got}"
-                                               + ("" if agree else " (they differ)"))
+        start = lambda y: int(years.base_year(y)[:4])  # noqa: E731
+        inside = start(low) <= start(year_list[0]) and start(year_list[-1]) <= start(high)
+        choices["year_column"]["evidence"] += (
+            f"; found {years.base_year(year_list[0])} to {years.base_year(year_list[-1])}, "
+            + (f"inside the title's {low} to {high}" if inside else f"outside the title's {low} to {high}"))
 
     state_name = None
     if "state_column" not in choices and level != "state":
@@ -224,7 +225,9 @@ def propose(df: pd.DataFrame, title: str) -> dict:
     report, work = {}, df
     if place and level == "district":
         want = []
-        if state_col and _filled(df[state_col]) < 0.5:
+        # mostly empty, or holding pieces of a name ("Andaman And Nicobar" / "Islands")
+        if state_col and (_filled(df[state_col]) < 0.5
+                          or not all(_is_state(v) for v in _values(df[state_col]))):
             want.append("state")
         if year_col and (_filled(df[year_col]) < 0.5 or part_note):
             want.append("year")
