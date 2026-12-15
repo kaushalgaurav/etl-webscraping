@@ -168,6 +168,10 @@ Scan `status`: `running`, `done`, `failed`, `importing`, `imported` (everything 
   "signals": {
     "joinable": { "place_column": "District", "state_column": null, "level": "district",
                   "matched": 37, "total": 38, "unmatched": ["Kaimur (Bhabua)"] },
+    "proposal": { "choices": { "place_column": { "value": "District", "how": "rule",
+                                                 "evidence": "37 of 38 places match the district list" } },
+                  "needs": ["state", "year"], "years": [], "fill": {}, "matched": 37, "total": 38,
+                  "part_note": null },
     "live": null
   }
 }
@@ -179,6 +183,7 @@ Scan `status`: `running`, `done`, `failed`, `importing`, `imported` (everything 
 | `imported_dataset_id` | not null → already saved: show "already saved" and **disable** the tick box |
 | `preview` + `column_names` | first rows, for a small preview table (rows are arrays in column order) |
 | `signals.joinable` | the backend's guess of the district/state columns. Show "37 of 38 places match a district (column "District")". Use `place_column` / `state_column` as **picker defaults**. **Can be `null`** (no place column found; `signals` itself can be null too): leave the pickers empty |
+| `signals.proposal` | the server's choice for **every Save field** of this table (see "One-line Save" in §1.5). Can be `null` (the proposal failed): then show the full form |
 | `signals.live` | present → this is a **live feed** (section 1.6) |
 | `parent_id` | for tables read from a file: the file's `finding_id` |
 
@@ -195,6 +200,29 @@ Buttons per table:
 **Discard**: `DELETE /scrape/scans/{scan_id}` → 204 (only for searches that weren't saved).
 
 ### 1.5 Save the ticked tables (ordinary tables)
+**One-line Save (2026-12-15).** The server proposes every Save choice for every table, so the
+screen is **one block per ticked table**, not a form. `signals.proposal`:
+```json
+{ "choices": { "<Save field>": { "value": "…", "how": "rule" | "assistant", "evidence": "…" } },
+  "needs": ["year"], "years": ["2023", "2024 (till April)"], "fill": { "year": { "filled": 8, "left_empty": 0 } },
+  "matched": 37, "total": 38, "part_note": "till April" }
+```
+- **Draw each choice on one line** with its `evidence` ("37 of 38 places match the district list").
+  `how: "assistant"` choices get a badge **"assistant's guess — check"**; `rule` choices need none.
+- **`needs`** lists choices nothing could settle (`place_column`, `state`, `year`, `columns`): show
+  **"needs a choice: the year"** on that block, and **block Save** (message "1 table needs a choice")
+  until the user opens **Change…** and picks it, or unticks the table.
+- **Change…** opens the form below, filled from the proposal. Save then sends that table's form.
+- **Save sends one item per table**: the proposal's `choices` as the item's fields (a choice's
+  key is the item field; `choices.year_column` with value `"(column headings)"` is sent as
+  `years_in_headings: true` and no year column). Nothing is saved until the user presses Save.
+- `choices.fill_merged` (`["state","year"]`): the table's merged State / Year cells are filled
+  at Save (the user sees "filled from merged cells: 15,842 rows" as its evidence). `years` shows
+  what was found; a part year reads `2024 (till April)`.
+- Years are kept as written: `2019` (calendar), `2019-2020` (April–March), `2024 (till April)`
+  (part year). Show them as they are; the Dashboard never compares a part year or a calendar year
+  with an April–March year.
+
 `POST /scrape/scans/{scan_id}/import` (**one request for all ticked tables**)
 ```json
 {
@@ -221,8 +249,11 @@ Per ticked table, the user fills in a small form. Defaults come from `signals.jo
 | **Year**: `year` **or** `year_column` | radio: "one year for all rows" (drop-down from `GET /warehouse/web/years`, e.g. `"2019-2020"`) / "from a column" | Send one of the two |
 | `indicator_column` | optional drop-down | Only for "long" tables (one row per district per indicator, e.g. NFHS) |
 | `columns` | optional multi-select of `column_names` | Value columns to keep; omit = keep all |
+| `fill_merged` | optional `["state","year"]` | Fill state / year cells merged in the source from the table's own labels. Needs the district column, plus the state column for `"state"` and the year column for `"year"` (else 422 "Filling merged cells needs the … column.") |
+| `years_in_headings` | optional boolean | The kept columns' headings are the years (`2019-20`, `2020-21`): send **no** `year` or `year_column`; every kept heading must be a year (else 422 naming it) |
 
-`GET /warehouse/web/years` → `["2005-2006", …, "2025-2026"]` (financial years).
+`GET /warehouse/web/years` → `["1990", "1990-1991", …, "2026", "2026-2027"]` (calendar years
+and April–March years; calendar first).
 
 Reply: **202** + job (`job_type: "scrape_import"`). Poll it. **Disable the Save button while
 saving.** A second click sends a second save and gets a 409.
@@ -434,7 +465,13 @@ Poll `GET /jobs/{job_id}` as for a Website search (§0) and show `progress`
       "rows": 2, "columns": 2, "column_names": ["District", "Beds"],
       "preview": [["Patna", "10"], ["Gaya", "12"]],
       "signals": { "joinable": { "place_column": "District", "state_column": null, "level": "district",
-                                 "matched": 2, "total": 2, "unmatched": [] } },
+                                 "matched": 2, "total": 2, "unmatched": [] },
+                   "proposal": { "choices": { "place_column": { "value": "District", "how": "rule",
+                                                                "evidence": "2 of 2 places match the district list" },
+                                              "columns": { "value": ["Beds"], "how": "rule",
+                                                           "evidence": "1 columns are mostly numbers" } },
+                                 "needs": ["state", "year"], "years": [], "fill": {},
+                                 "matched": 2, "total": 2, "part_note": null } },
       "suggested": "keep", "default_name": "district_data.csv", "imported_table_id": null }
   ],
   "text": []
@@ -456,7 +493,9 @@ Poll `GET /jobs/{job_id}` as for a Website search (§0) and show `progress`
   have Laravel pass our 302 to a short-lived S3 link through to the browser. It works any time,
   also after Save. The same goes for `file_link` in §1a.8.
 - **Each table is drawn like a Website search's table (§1.4).** Use the same tick box,
-  `suggested`, `signals.joinable`, preview and "See all rows". There is no Download CSV link
+  `suggested`, `signals.joinable`, preview and "See all rows". Save is the **one-line Save of
+  §1.5**: draw `signals.proposal` (evidence, "assistant's guess — check", "needs a choice") and send
+  one item per table. There is no Download CSV link
   (no Download CSV for uploads; use **open original**). A table with
   `imported_table_id` set was already saved: show it disabled.
 - **`text`** lists text found in a file (`title`, `characters`, `snippet`, `file_id`), for
@@ -476,7 +515,8 @@ Poll `GET /jobs/{job_id}` as for a Website search (§0) and show `progress`
 ### 1a.7 Save the ticked tables: `POST /uploads/{upload_id}/import`
 **The same body, pickers and rules as the Website Save (§1.5).** That covers the name, district
 column, state or state column, year or year column, the indicator column for long tables and
-the columns to keep. `indicators` is for live feeds and is not used here.
+the columns to keep, and the new `fill_merged` and `years_in_headings`. `indicators` is for live
+feeds and is not used here.
 ```json
 { "survey_id": 7,
   "items": [ { "finding_id": "b4531b95-…", "name": "District data - Beds", "place_column": "District",

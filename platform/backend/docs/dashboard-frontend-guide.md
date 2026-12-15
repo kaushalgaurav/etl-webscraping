@@ -131,7 +131,7 @@ does *not* include it. For the full page plus insights in one call, send
 ```json
 {
   "periods":   [{ "key": "2019-2020|MonthUpToMarch", "label": "2019-2020 · Full year (Apr–Mar)", "count": 307 },
-                { "key": "2026-2027|MonthUpToMarch", "label": "2026-2027 (Website data only)", "count": 113 }],
+                { "key": "2026-2027|MonthUpToMarch", "label": "2026-2027 (no HMIS data)", "count": 113 }],
   "states":    [{ "name": "Andhra Pradesh", "count": 13 }, …],
   "districts": [],
   "levels":    ["state", "district"],
@@ -146,7 +146,7 @@ does *not* include it. For the full page plus insights in one call, send
 
 | Control | Options from | Value sent | Notes |
 |---|---|---|---|
-| Period | `periods` | `key` | Show `label`. `count` = figures with a value. |
+| Period | `periods` | `key` | Show `label`. `count` = figures with a value. A year may be a **calendar year** (`2019`), an **April–March year** (`2019-2020`) or a **part year** (`2024 (till April)`): list them as they come. "Previous" and trends compare a year only with years of the **same kind**, and a part year is never compared with any other year (no "change" finding, no projection point). A year with no HMIS data reads `… (no HMIS data)`. |
 | State | `states` | `name` | First option **All India** = send `state=All India` (or leave it out). `count` = districts with values; a state with only state-level figures (live feeds) shows `0`. Only states with values **in the chosen period** are listed. |
 | District | `districts` | `name` | Empty until a state is chosen. Disable the control when empty. |
 | Level | `levels` | `state` / `district` | Only at All India: "show states" or "show all districts". Hide the control when only one level is offered. |
