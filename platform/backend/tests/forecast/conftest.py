@@ -52,3 +52,16 @@ def six_year_ctx(monkeypatch):
     monkeypatch.setattr(context, "get_context", lambda db, sid: box["ctx"])
     monkeypatch.setattr(context, "latest_merge", lambda db, sid: box["merge"])
     return box
+
+
+@pytest.fixture
+def ctx_with_run(db, six_year_ctx, fake_backend, monkeypatch):
+    """The six-year survey with a finished estimates run for merge "m1" (replies ±10% round each last value)."""
+    from app.modules.dashboard import service
+    from app.modules.forecast import display, job
+
+    monkeypatch.setattr(service, "get_context", lambda db_, sid: six_year_ctx["ctx"])
+    monkeypatch.setattr(display, "latest_merge", lambda db_, sid: six_year_ctx["merge"])
+    fake_backend.auto = True
+    assert job.run(db, 1)["status"] == "succeeded"
+    return six_year_ctx

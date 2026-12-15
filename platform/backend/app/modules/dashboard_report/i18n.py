@@ -106,6 +106,7 @@ FIXED: dict[str, dict[str, str]] = {"hi": {
     "Indicator by indicator": "संकेतकवार विवरण",
     "Looking ahead": "आगे की दिशा",
     "Projection": "अनुमान",
+    "Estimate": "अनुमान",
     "Actual": "वास्तविक",
     "Likely low": "संभावित न्यूनतम",
     "Likely high": "संभावित अधिकतम",

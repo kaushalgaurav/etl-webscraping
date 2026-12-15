@@ -1,0 +1,90 @@
+import pytest
+from sqlalchemy.exc import OperationalError
+
+from app.modules.dashboard import config, service
+from app.modules.dashboard.scope import Filters
+from app.modules.forecast import display, estimate, store
+
+KEY_FIG = "KPI-10"
+
+
+def _state(db, flt=None):
+    return service._State(db, 1, flt or Filters(state="Bihar"))
+
+
+def _for(db, flt=None):
+    st = _state(db, flt)
+    return display.for_scope(db, st.ctx, 1, st.scope, st.figures, st.meanings)
+
+
+def test_ready_has_estimates_with_sentences(db, ctx_with_run):
+    status, found = _for(db)
+    assert status == "ready" and KEY_FIG in found
+    fe = found[KEY_FIG]
+    assert fe.status == "ok" and fe.sentence.startswith("Estimate for") and fe.numbers
+    assert [e.step for e in fe.estimates] == [1, 2] and fe.history[-1][0] == "2019-2020"
+
+
+def test_india_and_district_scopes_use_their_own_place(db, ctx_with_run):
+    assert _for(db, Filters())[0] == "ready"
+    assert _for(db, Filters(state="Bihar", district="Patna"))[0] == "ready"
+
+
+def test_refused_rows_are_not_returned(db, ctx_with_run):
+    _, found = _for(db)
+    run = store.current(db, 1)
+    refused = [r.figure_key for r in db.query(type(store.rows_for_place(db, run.id, "s:Bihar")[0]))
+               .filter_by(run_id=run.id, status="refused")]
+    to_key = config.key_maps(db, 1, _state(db).ctx.figures)[1]
+    assert all(to_key[k] not in found for k in refused if k in to_key)
+
+
+def test_stale_run_shows_updating(db, ctx_with_run, monkeypatch):
+    monkeypatch.setattr(display, "latest_merge", lambda db_, sid: "newer")
+    assert _for(db) == ("updating", {})
+
+
+def test_older_year_is_older_period(db, ctx_with_run):
+    status, found = _for(db, Filters(state="Bihar", period="2018-2019|MonthUpToMarch"))
+    assert status == "older_period" and found == {}
+
+
+def test_part_year_of_latest_year_still_ready(db, ctx_with_run):
+    assert _for(db, Filters(state="Bihar", period="2019-2020|MonthUpToJune"))[0] == "ready"
+
+
+def test_missing_tables_is_none(db, ctx_with_run, monkeypatch):
+    def boom(*a):
+        raise OperationalError("select", {}, Exception("no such table"))
+    monkeypatch.setattr(store, "current", boom)
+    assert _for(db) == ("none", {})
+
+
+def test_quarterly_history_is_summed_into_years(db, ctx_with_run, monkeypatch):
+    st = _state(db)
+    key = config.key_maps(db, 1, st.ctx.figures)[0]["deliveries_hmis"]
+    run = store.start_run(db, 1, "m1", None, "m")
+    hist = [[f"{y} Q{q}", 10.0] for y in ("2017-2018", "2018-2019") for q in range(1, 5)] + [["2019-2020 Q1", 10.0]]
+    rows = [{"figure_key": key, "place_key": "s:Bihar", "freq": "quarter", "history": hist,
+             "target": t, "step": i, "value": 40.0, "low": 30.0, "high": 50.0, "status": "ok", "reason": None}
+            for i, t in ((1, "2019-2020"), (2, "2020-2021"))]
+    store.save(db, run, rows)
+    store.finish(db, run, "succeeded", {}, 1.0)
+    _, found = _for(db)
+    assert found["deliveries_hmis"].history == [("2017-2018", 40.0), ("2018-2019", 40.0)]
+    assert "about the same as now" in found["deliveries_hmis"].sentence
+
+
+def test_irregular_has_history_and_no_estimate_numbers(db, ctx_with_run):
+    st = _state(db)
+    key = config.key_maps(db, 1, st.ctx.figures)[0]["pct_anc4_hmis"]
+    run = store.start_run(db, 1, "m1", None, "m")
+    hist = [["2017-2018", 10.0], ["2018-2019", 60.0]]
+    rows = [{"figure_key": key, "place_key": "s:Bihar", "freq": "year", "history": hist, "target": t,
+             "step": i, "value": 30.0, "low": 0.0, "high": 90.0, "status": "irregular", "reason": None}
+            for i, t in ((1, "2019-2020"), (2, "2020-2021"))]
+    store.save(db, run, rows)
+    store.finish(db, run, "succeeded", {}, 1.0)
+    _, found = _for(db)
+    fe = found["pct_anc4_hmis"]
+    assert fe.status == "irregular" and fe.sentence.startswith("Too irregular to estimate")

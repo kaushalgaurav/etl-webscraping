@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import math
 from datetime import datetime
 
@@ -30,7 +31,8 @@ from app.modules.dashboard_report import geo
 from app.modules.dashboard_report import languages as report_languages
 from app.modules.dashboard_report.summary import IST, Context, ScopeValues, scope_values
 
-SECTIONS = ("findings", "cards", "act", "explore", "notes")
+log = logging.getLogger(__name__)
+SECTIONS = ("findings", "cards", "act", "explore", "ahead", "notes")
 OPT_IN = ("insights",)
 MAX_CANDIDATES = 40
 TOP_FINDINGS = 5
@@ -260,6 +262,8 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
         others = [rules.Other(c.figure, c.meaning, c.places, rules.scope_value(sv, scope, c.fid), c.place_flags)
                   for c in cands if c.fid != st.indicator]
         out["sections"]["explore"] = arrange([p.public() for p in st.explore(overrides, others)], st.config)
+    if "ahead" in wanted:
+        out["sections"]["ahead"], out["ahead"] = _ahead(st, cand_figs)
     if "notes" in wanted:
         out["notes"] = _notes(st, cands)
     if "insights" in wanted:
@@ -281,6 +285,21 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
     out = finite(out)                  # missing = null: never NaN or infinity
     json.dumps(out, allow_nan=False)
     return out
+
+
+def _ahead(st: _State, cand_figs: list[figs.Figure]) -> tuple[list[dict], dict]:
+    """"Looking ahead": stored estimates for the scope's place (never computed here)."""
+    from app.modules.forecast import display, estimate
+    try:
+        status, found = display.for_scope(st.db, st.ctx, st.survey_id, st.scope, cand_figs, st.meanings)
+        panels = [display.panel(found[f]) for f in display.order(found, st.indicator, st.cards)]
+    except Exception:  # noqa: BLE001 - a view never fails because of estimates
+        log.exception("estimates not shown for survey %s", st.survey_id)
+        st.db.rollback()
+        status, panels = "none", []
+    info = {"status": status, "footnote": estimate.FOOTNOTE,
+            "notes": [estimate.OLDER_YEAR_NOTE] if status == "older_period" else []}
+    return arrange(panels, st.config), info
 
 
 def finite(obj):

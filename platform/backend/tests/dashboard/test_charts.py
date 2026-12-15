@@ -189,7 +189,7 @@ def test_projection_option_has_dashed_projection():
     opt = _check(line.projection(["2016", "2017", "2018"], [70.0, 72.0, 74.0],
                                  ["2019", "2020"], [76.0, 78.0], [75.0, 76.5], [77.0, 79.5], "%"),
                  clickable=False, kind="line")
-    assert [s["name"] for s in opt["series"]] == ["Actual", "Projection", "Likely low", "Likely high"]
+    assert [s["name"] for s in opt["series"]] == ["Actual", "Estimate", "Likely low", "Likely high"]
     assert opt["stroke"]["dashArray"] == [0, 6, 2, 2]
     assert opt["nimbli"]["axes"] == {"y": "%"}
 
