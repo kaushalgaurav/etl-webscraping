@@ -25,7 +25,9 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
 # Report PDFs print one at a time (one headless Chrome) on their own worker, so a long
 # report run or a second one waiting never takes a worker from fetches, merges and Searches.
 _report_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report")
-_OWN_POOL = {"state_reports": _report_executor}
+# Predictive estimates run the Chronos model for minutes: their own single worker too.
+_forecast_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="forecast")
+_OWN_POOL = {"state_reports": _report_executor, "dashboard_forecast": _forecast_executor}
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
 
@@ -114,6 +116,8 @@ def _run(job_id: str, payload: dict | None = None) -> None:
                 _run_state_reports_job(db, job, payload or {})
             elif job.job_type == "dashboard_prepare":
                 _run_dashboard_prepare_job(db, job, payload or {})
+            elif job.job_type == "dashboard_forecast":
+                _run_dashboard_forecast_job(db, job, payload or {})
             elif job.job_type in KPI_JOBS:
                 _run_kpi_job(db, job, payload or {})
             else:
@@ -372,6 +376,17 @@ def _run_dashboard_prepare_job(db: Session, job: Job, payload: dict) -> None:
             progress=f"Done: {summary['pending']} figure(s) still neutral", finished_at=_now())
 
 
+def _run_dashboard_forecast_job(db: Session, job: Job, payload: dict) -> None:
+    """Estimates for the next two years of a survey's dashboard figures (Chronos, own environment)."""
+    from app.modules.forecast.job import run
+
+    _update(db, job, progress="Estimating the next two years")
+    summary = run(db, int(payload["survey_id"]), job_id=job.id)
+    status = "failed" if summary["status"] == "failed" else "succeeded"
+    _update(db, job, status=status, result={"request": payload, **summary},
+            progress=f"Done: {summary['status']}", finished_at=_now())
+
+
 KPI_JOBS = ("kpi_prompt", "kpi_generate", "kpi_suggest")
 
 
@@ -493,6 +508,7 @@ def _run_upload_import_job(db: Session, job: Job, payload: dict) -> None:
 def shutdown() -> None:
     _executor.shutdown(wait=False, cancel_futures=True)
     _report_executor.shutdown(wait=False, cancel_futures=True)
+    _forecast_executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _run_state_reports_job(db: Session, job: Job, payload: dict) -> None:

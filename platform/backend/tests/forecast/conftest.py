@@ -11,6 +11,7 @@ class FakeBackend:
         self.reply: dict[str, list[tuple[float, float, float]]] = {}
         self.timed_out_after_chunks: int | None = None
         self.last_input: pd.DataFrame | None = None
+        self.auto = False      # answer items with no `reply` entry: last value -10% / +10%
 
     def __call__(self, frame: pd.DataFrame, timeout: float):
         self.last_input = frame
@@ -20,7 +21,12 @@ class FakeBackend:
             chunks = chunks[: self.timed_out_after_chunks]
         rows = []
         for item_id in frame[frame["chunk"].isin(chunks)]["item_id"].unique():
-            for step, (lo, mid, hi) in enumerate(self.reply.get(item_id, []), start=1):
+            steps = self.reply.get(item_id)
+            if steps is None and self.auto:
+                part = frame[frame["item_id"] == item_id]
+                last = float(part["target"].iloc[-1])
+                steps = [(last * 0.9, last, last * 1.1)] * int(part["horizon"].iloc[0])
+            for step, (lo, mid, hi) in enumerate(steps or [], start=1):
                 rows.append({"item_id": item_id, "step": step, "lo": lo, "mid": mid, "hi": hi})
         return pd.DataFrame(rows, columns=["item_id", "step", "lo", "mid", "hi"]), timed_out
 
@@ -31,3 +37,18 @@ def fake_backend():
     runner.set_backend(backend)
     yield backend
     runner.set_backend(None)
+
+
+SIX = ("2014-2015", "2015-2016", "2016-2017", "2017-2018", "2018-2019", "2019-2020")
+
+
+@pytest.fixture
+def six_year_ctx(monkeypatch):
+    """The dashboard's context and latest merge replaced by a six-year helper survey (merge "m1")."""
+    from app.modules.dashboard import context
+    from tests.dashboard import helpers as h
+
+    box = {"ctx": h.context(h.merged_frame(years=SIX)), "merge": "m1"}
+    monkeypatch.setattr(context, "get_context", lambda db, sid: box["ctx"])
+    monkeypatch.setattr(context, "latest_merge", lambda db, sid: box["merge"])
+    return box

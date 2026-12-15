@@ -211,6 +211,12 @@ def enqueue_after_merge(db: Session, survey_id: int | None) -> None:
         db.rollback()
         log.exception("dashboard column keys not recorded for survey %s", survey_id)
     try:
+        from app.modules.forecast import job as forecast_job
+        forecast_job.enqueue(db, survey_id)
+    except Exception:  # noqa: BLE001 - a merge never fails because of estimates
+        db.rollback()
+        log.exception("dashboard_forecast not queued for survey %s", survey_id)
+    try:
         from app.models import Job
         from app.modules.jobs import service as jobs
         queued = (db.query(Job).filter(Job.job_type == JOB_TYPE, Job.status == "queued").all())
