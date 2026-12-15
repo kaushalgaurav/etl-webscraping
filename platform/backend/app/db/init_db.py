@@ -62,6 +62,7 @@ def init_db() -> None:
 
         uploads_service.startup_cleanup(db)
         _reap_agent_actions(db)
+        _reap_forecast_runs(db)
     finally:
         db.close()
 
@@ -78,3 +79,18 @@ def _reap_agent_actions(db) -> None:
         return
     if stuck:
         print(f"[startup] marked {stuck} interrupted assistant change(s) as failed")
+
+
+def _reap_forecast_runs(db) -> None:
+    """Predictive estimates: a run cut off by a restart is marked failed."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.modules.forecast import store
+    try:
+        stuck = store.reap_interrupted(db)
+    except SQLAlchemyError:  # the forecast tables' migration isn't applied yet
+        db.rollback()
+        print("[startup] warning: forecast tables missing (run alembic upgrade head)")
+        return
+    if stuck:
+        print(f"[startup] marked {stuck} interrupted forecast run(s) as failed")

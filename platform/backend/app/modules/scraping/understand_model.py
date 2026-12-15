@@ -22,12 +22,12 @@ from app.modules.web_warehouse import years
 log = logging.getLogger(__name__)
 
 # what each open need can be answered with
-ANSWERS = {"place_column": ["place_column"], "state": ["state_column", "state_name"],
-           "year": ["year_column", "year"], "columns": ["columns"]}
+ANSWERS = {"place_column": ["place_column"], "state": ["state_column"],
+           "year": ["year_column"], "columns": ["columns"]}
 SYSTEM = (
     "You help read a table from an Indian health or demographic report. Some choices could not be "
-    "settled by rules. Answer using only column names that appear in the table's headings (or, for "
-    "state_name, a state's name; for year, a year like 2019 or 2019-2020). place_column is the "
+    "settled by rules. Answer using only column names that appear in the table's headings. "
+    "place_column is the "
     "district column; state_column the column of states; year_column the column of years; columns "
     "the list of numeric figure columns. Leave out any choice you are not sure of. Never write a "
     "number.")

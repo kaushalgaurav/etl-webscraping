@@ -111,9 +111,15 @@ def fill_years(df: pd.DataFrame, district_col: str, state_col: str | None, year_
     for rows in blocks:
         found = {years.read_year(values[r]) for r in rows if not _empty(values[r])} - {None}
         labelled.append(next(iter(found)) if len(found) == 1 else None)
-    last = max((i for i, y in enumerate(labelled) if y), default=None)
-    if part_note and last is not None:
-        labelled[last] = years.read_year(labelled[last], part_note=part_note)
+    # Two or more labelled blocks beside an unlabelled one: a repeated district may have cut a year
+    # in two, so no block's label can be trusted. Nothing is invented.
+    if sum(y is not None for y in labelled) >= 2 and any(y is None for y in labelled):
+        return out, {"filled": 0, "left_empty": sum(1 for v in values if _empty(v)), "ambiguous": True}
+    if part_note:
+        latest = max((i for i, y in enumerate(labelled) if y),
+                     key=lambda i: (int(years.base_year(labelled[i])[:4]), i), default=None)
+        if latest is not None:
+            labelled[latest] = years.read_year(labelled[latest], part_note=part_note)
     filled = 0
     for rows, year in zip(blocks, labelled):
         if year is None:

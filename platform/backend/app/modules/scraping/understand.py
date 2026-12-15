@@ -126,8 +126,10 @@ def _choice(value, how: str, evidence: str) -> dict:
 
 def _distinct_years(values: list[str], part_note: str | None) -> list[str]:
     seen = list(dict.fromkeys(y for y in (years.read_year(v) for v in values) if y))
-    if part_note and seen and not years.is_part_year(seen[-1]):
-        seen[-1] = years.read_year(seen[-1], part_note=part_note)
+    if part_note and seen:
+        latest = max(range(len(seen)), key=lambda i: (int(years.base_year(seen[i])[:4]), i))
+        if not years.is_part_year(seen[latest]):
+            seen[latest] = years.read_year(seen[latest], part_note=part_note)
     return seen
 
 
@@ -157,7 +159,7 @@ def propose(df: pd.DataFrame, title: str) -> dict:
     title_years, part_note = _title_years(title)
     year_col = next((c for c in cols if c not in taken and _values(df[c])
                      and _share(_values(df[c]), lambda v: years.read_year(v) is not None) >= _SHARE
-                     and (_YEAR_HEADER.search(c) or any(not v.isdigit() for v in _values(df[c])))), None)
+                     and (_YEAR_HEADER.search(c) or any(not v.isdigit() for v in _values(df[c]) if years.read_year(v)))), None)
     headings = [c for c in cols if c not in taken and years.read_year(c) is not None]
     in_headings = year_col is None and len(headings) >= 2
     year_list: list[str] = []
@@ -235,6 +237,9 @@ def propose(df: pd.DataFrame, title: str) -> dict:
             trial, _ = fill.fill_merged(df, place, state_col, year_col, want, part_note=part_note)
             which = [w for w in want
                      if _filled(trial[state_col if w == "state" else year_col]) >= 0.95]
+            if "year" in want and "year" not in which and _filled(df[year_col]) < 0.5 \
+                    and "year" not in needs:
+                needs.append("year")  # the labels can't be spread safely: the admin chooses
             if which:
                 work, report = fill.fill_merged(df, place, state_col, year_col, which,
                                                 part_note=part_note)

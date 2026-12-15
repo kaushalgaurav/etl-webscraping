@@ -22,6 +22,7 @@ os.environ["PLATFORM_AGENT_INDEX_ON_STARTUP"] = "false"  # tests index what they
 os.environ["PLATFORM_AGENT_DATA_TOOLS"] = "lookups"  # query-mode tests switch it on themselves
 os.environ["PLATFORM_AGENT_REVIEW_ANSWERS"] = "false"  # scripted replies; review tests switch it on
 os.environ["PLATFORM_SCRAPE_SUGGEST_CHOICES"] = "false"  # tests switch it on themselves
+os.environ["PLATFORM_FORECAST_ENABLED"] = "false"  # forecast tests switch it on / use a fake backend
 os.environ["PLATFORM_REPORTS_DIR"] = str(_TMP / "reports")
 # No test may reach the real model (.env holds a real key): an empty key makes
 # every real client call fail fast as "unavailable". Tests use FakeLlm.

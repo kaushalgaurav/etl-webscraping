@@ -98,3 +98,12 @@ def test_model_error_does_not_fail_reading(db, monkeypatch):
         llm_client.set_client(None)
     tables = service.manifest(db, batch.key)["tables"]
     assert len(tables) == 1 and tables[0]["signals"]["proposal"]["needs"] == ["year"]
+
+
+def test_assistant_cannot_invent_a_state_or_year(monkeypatch):
+    f = Finding(odd_year().drop(columns=["State"]), "Beds")
+    f.signals["proposal"]["needs"] = ["state", "year"]
+    run([f], FakeLlm([reply(state_name="Bihar", year="2019")]), monkeypatch)
+    p = f.signals["proposal"]
+    assert p["needs"] == ["state", "year"] and "year" not in p["choices"]
+    assert p["choices"].get("state_name", {}).get("how") != "assistant"

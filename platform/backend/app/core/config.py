@@ -123,6 +123,13 @@ class Settings(BaseSettings):
     workflow_tick_seconds: int = 60
     workflow_timezone: str = "Asia/Kolkata"
     reports_dir: Path = EXPORTS_DIR / "reports"
+    # Predictive estimates (modules/forecast/): Chronos runs in a separate Python
+    # environment; empty `forecast_python` = unavailable.
+    forecast_enabled: bool = True
+    forecast_python: str = ""
+    forecast_model: str = "amazon/chronos-3-mini"
+    forecast_model_dir: Path = DATA_DIR / "models"
+    forecast_timeout_seconds: int = 1800
     # Report PDFs on S3 (dashboard_report/storage.py). Same names as the Laravel
     # portal; an empty bucket keeps PDFs in reports_dir. Keys only in .env / the
     # server environment (boto3 doesn't read .env, so they are passed through).

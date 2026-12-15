@@ -53,7 +53,7 @@ def read_year(text, part_note: str | None = None) -> str | None:
         return None
     first, second, word, month = match.groups()
     first_year = int(first)
-    if first_year < FIRST_KNOWN_YEAR:
+    if first_year < FIRST_KNOWN_YEAR or first_year > date.today().year + 1:
         return None
     year = first
     if second is not None:

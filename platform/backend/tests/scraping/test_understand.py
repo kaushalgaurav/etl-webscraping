@@ -80,3 +80,22 @@ def test_api_signals_carry_proposal():
     from app.modules.scraping.service import public_signals
     p = understand.propose(pd.DataFrame({"District": ["Patna"], "Beds": ["1"]}), "Bihar 2023")
     assert public_signals({"proposal": p})["proposal"] == p
+
+
+def test_title_part_year_is_a_valid_save_year():
+    from app.modules.scraping import importer
+    df = pd.DataFrame({"District": ["Patna", "Gaya"], "Beds": ["10", "20"]})
+    p = understand.propose(df, "Bihar malaria cases 2024 (till April)")
+    assert p["choices"]["year"]["value"] == "2024 (till April)"
+
+    class F:
+        column_names = ["District", "Beds"]
+        signals = {}
+        kind = "file_table"
+    importer.check_item(F(), {"place_column": "District", "state_name": "Bihar", "year": "2024 (till April)"})
+
+
+def test_count_column_is_not_the_year_column():
+    df = pd.DataFrame({"District": ["Patna", "Gaya", "Nalanda", "Bhojpur"], "Beds": ["2100", "3500", "-", "2200"]})
+    p = understand.propose(df, "Bihar bed strength 2023")
+    assert p["choices"]["year"]["value"] == "2023" and "year_column" not in p["choices"]

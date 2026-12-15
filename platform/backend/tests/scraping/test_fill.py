@@ -80,3 +80,20 @@ def test_fill_merged_runs_states_then_years():
     out, rep = fill.fill_merged(frame(rows), "District", "State", "Year", ["state", "year"])
     assert out["State"].tolist() == ["Bihar"] * 4 and out["Year"].tolist() == ["2000"] * 2 + ["2001"] * 2
     assert set(rep) == {"state", "year"}
+
+
+def test_second_year_block_never_gets_the_first_years_label():
+    """Review: a repeated district inside one year must not push the next year's label back."""
+    rows = [["Bihar", n, "", 1] for n in "ABCBD" + "ABCD"]
+    rows[0][2], rows[5][2] = "2000", "2001"
+    out, rep = fill.fill_years(frame(rows), "District", "State", "Year")
+    assert out["Year"].tolist()[:5] != ["2000", "2000", "2000", "2001", "2001"]
+    assert "2001" not in out["Year"].tolist()[3:5]
+    assert rep["filled"] == 0 and rep["left_empty"] == 7   # ambiguous: nothing is invented
+
+
+def test_part_note_goes_to_the_latest_year_not_the_last_block():
+    rows = [["Bihar", n, "", 1] for n in "ABABAB"]
+    rows[0][2], rows[2][2], rows[4][2] = "2024", "2023", "2022"
+    out, _ = fill.fill_years(frame(rows), "District", "State", "Year", part_note="till April")
+    assert out["Year"].tolist() == ["2024 (till April)"] * 2 + ["2023"] * 2 + ["2022"] * 2

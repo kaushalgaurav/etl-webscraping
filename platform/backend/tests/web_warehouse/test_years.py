@@ -80,3 +80,8 @@ def test_clean_keeps_calendar_year(db):
                     year=None, year_column="Year")
     service.build_clean(db, survey_id=s)
     assert {r.year for r in db.query(WebClean).filter_by(web_table_id=t.id)} == {"2019"}
+
+
+def test_future_years_are_not_years():
+    assert years.read_year("9999") is None and years.read_year("2100-2101") is None
+    assert years.read_year(str(date.today().year)) == str(date.today().year)

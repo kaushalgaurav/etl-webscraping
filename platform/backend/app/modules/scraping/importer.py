@@ -45,7 +45,7 @@ from app.modules.scraping.service import (
 from app.modules.web_warehouse import schema as web_schema
 from app.modules.web_warehouse import service as web_service
 from app.modules.web_warehouse.family import WEB, TableFamily
-from app.modules.web_warehouse.years import known_years, read_year
+from app.modules.web_warehouse.years import base_year as years_base, known_years, read_year
 
 # datasets.name is VARCHAR(255).
 MAX_NAME = 240
@@ -141,7 +141,8 @@ def check_item(finding: ScrapeFinding, item: dict) -> None:
             raise ScanRequestError("Years in the headings means no year and no year column.")
     elif bool(item.get("year")) == bool(item.get("year_column")):
         raise ScanRequestError(YEAR_MESSAGE)
-    if item.get("year") and item["year"] not in known_years():
+    if item.get("year") and (read_year(item["year"]) != item["year"]
+                             or years_base(item["year"]) not in known_years()):
         raise ScanRequestError("Year must look like 2019 or 2019-2020.")
     named = [item.get("place_column"), item.get("state_column"),
              None if item.get("years_in_headings") else item.get("year_column"),
