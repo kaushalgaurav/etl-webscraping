@@ -25,6 +25,28 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 
 ---
 
+## 0. What changed: Looking ahead (predictive estimates)
+
+**New feature.** After every merge the backend estimates the next two years of each figure
+at each place and stores them. The Dashboard gets a new **Looking ahead** section and the PDF
+report's "Looking ahead" page now uses these estimates. Details in §6.4a, §6.7, §21.
+
+| What | Change for the front end |
+|---|---|
+| `POST /dashboards/{id}/view` | New section `ahead` (included by default) and a new top-level `ahead` object: `{status, footnote, notes}`. Old clients that ignore them keep working |
+| `sections.ahead` | 0–6 panels, `type: "estimate"`, `renderer: "apexcharts"`, drawn with the generic box (§7.1). Each has its own `sentence` |
+| Chart series names | The line chart's projection series are now **Actual / Estimate / Likely low / Likely high** (were "Projection" and a straight-line band). The legend text comes from the backend, nothing to change in code |
+| `insights.projections` (§6.7) | Now the stored estimates (1 and 2 years ahead, with `low`/`high`), not a straight line. `projection` on an indicator block is `null` or the same estimate shape. The fixed footnote text changed (§6.7) |
+| New endpoints | `POST /dashboards/{id}/forecast` (re-run, 202) and `GET /dashboards/{id}/forecast` (status). Optional: an admin "Refresh estimates" button |
+| Wording | Every `sentence` states the next value and says whether it is **up from** or **down from** the last actual. "About the same as now" no longer exists. Show sentences exactly as sent |
+| No estimate for the past | Estimates are made only for years still to come. Data that stops long before today (latest data 2019-2020, today 2026) gets `ahead.status = "outdated"` and a plain note, never a guess for 2020-21 or 2027 |
+| Nothing to configure | No new filter, no new setting. The portal draws what it gets |
+
+Things the front end must **not** do: compute, round, reword or "smooth" an estimate; show
+old numbers while `status` is `updating`; call the model or poll for it while a page loads.
+
+---
+
 ## 1. The contract in five rules
 
 1. **One dashboard per survey.** It shows whatever the survey merged: Census, HMIS, Website
@@ -342,6 +364,37 @@ Rules: show `sentence` as it is and the `footnote`; draw `option` with the gener
 never compute, round or reword an estimate. A panel with `status: "irregular"` has a
 `sentence` saying the figure is too irregular to estimate and draws its past values only.
 Leave `ahead` out of `sections` to skip it.
+
+**A panel in detail.** `status` is `ok` or `irregular`. For `ok`, `numbers` holds the values the
+sentence quotes; `option` draws four series: **Actual** (solid), **Estimate** (dashed),
+**Likely low** and **Likely high** (the "about 8 in 10" band). HMIS counts are estimated by
+quarter inside the backend and shown as whole years; nothing special to draw.
+
+**Which figures get an estimate.** Only a figure with enough history (5 yearly points, or 8
+quarters for HMIS counts), no recording break in the series, and data recent enough that the
+first year to estimate is still ahead. Others simply have no panel. A place's panel is absent
+(not an error) when the model found its past values too irregular.
+
+**Re-run and status (optional admin control)**
+
+```
+POST /dashboards/5487/forecast  → 202 {"job_id": "…"}      poll GET /jobs/{job_id}
+GET  /dashboards/5487/forecast  → 200
+{ "status": "succeeded",           // none | succeeded | partial | unavailable | failed
+  "merged_dataset_id": "…", "up_to_date": true,
+  "counts": { "series": 412, "estimated": 380, "irregular": 9, "too_few": 20, "break": 3, "outdated": 0 },
+  "finished_at": "2026-12-15T09:12:44", "error": null }
+```
+
+| `status` | Meaning | Show |
+|---|---|---|
+| `none` | Never run | Nothing |
+| `succeeded` / `partial` | Estimates exist (`partial` = time ran out, what came back is kept) | Nothing special |
+| `unavailable` | The forecasting environment is not set up on the server | An admin note, never to end users |
+| `failed` | The run failed; the previous estimates stay | An admin note |
+
+`up_to_date: false` means a newer merge exists; the Dashboard then shows `updating` until the
+re-run finishes. A re-run needs a merged survey (404/422 otherwise, like `/prepare`).
 
 ### 6.5 Notes (`notes`)
 
@@ -672,6 +725,9 @@ Moved to **Part B** (§14–§21) below.
 | Empty section | Leave the section out |
 | One box fails to draw | That box says "This chart could not be drawn"; the rest of the page stays |
 | Network error | "Couldn't load the dashboard" + Retry; keep the last good content |
+| `ahead.status = "updating"` | "Estimates are being updated." in the Looking ahead area; no old numbers |
+| `ahead.status = "older_period"` / `"outdated"` | The `ahead.notes` line, no panels (§6.4a) |
+| `ahead.status = "none"` | Leave Looking ahead out |
 
 ---
 
@@ -791,6 +847,7 @@ it never changes numbers and never overrides a person's or the dictionary's valu
 - [ ] Leaflet map component: outlines per `map.name`, colours, legend, borders, no tiles, attribution
 - [ ] Data notes; footer with sources and merge date; "Preparing…" note
 - [ ] (Optional) Insights view from `sections: [..., "insights"]`: overall list, Where to focus (clickable), indicator blocks, Looking ahead with the fixed footnote
+- [ ] Looking ahead: `sections.ahead` panels with their `sentence`, the `footnote` once beneath, all four `ahead.status` cases (§6.4a); estimates never edited
 - [ ] Export CSV link with current filters
 - [ ] Configure: figures with badges, settings, PATCH with version, 409 handling, Re-check
 - [ ] Loading, 404, 422, box-error and network-error states
@@ -806,6 +863,10 @@ it never changes numbers and never overrides a person's or the dictionary's valu
 | 101 | Hide a finding, reload | It's gone for everyone; `config_version` went up |
 | 102 (Website-only, live feeds) | Open | State figures; no change arrows or trends (one snapshot) |
 | 102 | Choose Meghalaya | Meghalaya's district map, not India |
+| Survey with ≥5 recent yearly periods, after a merge | Open, then wait for the run | First `updating`, then `ready` with panels; sentences say "up from"/"down from" |
+| Same survey | Choose an older year | `older_period` note, no panels |
+| Survey whose data ends years ago (e.g. 2019-2020) | Open | `outdated` note "No estimates: the latest data is for 2019-2020, too far back…", no panels |
+| Survey with fewer than 5 periods | Open | `none`: no Looking ahead section |
 | Any | Pick a period + state with no values | 422 message, previous filters kept |
 | Any unmerged survey | Open | "No merged data yet" + link to Merge Data |
 
@@ -1203,6 +1264,9 @@ KPIs › Dashboard KPIs                                    [ + Suggest indicator
 ---
 
 ## 25. States & errors to handle
+
+> **Years (2026-12-15):** periods can be calendar (`2019`), April–March (`2019-2020`) or part years (`2024 (till April)`); see §5.1 and `docs/frontend-guide.md` §10.5. Show labels as given; never parse a year as a number.
+
 
 | Answer / state | When | Show |
 |---|---|---|
