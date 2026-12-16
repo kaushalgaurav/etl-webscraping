@@ -66,7 +66,9 @@ old numbers while `status` is `updating`; call the model or poll for it while a 
 
 - **Base URL:** the API is under `/etl`: `POST /dashboards/101/view` means
   `POST https://<host>/etl/dashboards/101/view` (or the portal's existing proxy to it).
-- **No login, no partner:** no authentication; don't send `partner_id`.
+- **Authentication:** every call carries the portal's signed note (`Authorization: Bearer <note>`,
+  from Laravel's server, never the browser). See `frontend-guide.md` §0 and
+  `docs/service-auth-contract.md`. Don't send `partner_id`.
 - **`survey_id`** is the survey the user is in, in the path.
 - **Errors:** JSON `{"detail": "<text>"}`. On this API `detail` is a **string** for 404/422
   (other APIs in the portal may send a list for 422; handle both, see `frontend-guide.md` §0).
@@ -915,8 +917,8 @@ Dashboard shows for the same filters, including Configure's settings.
 | `GET /dashboard-report/reports/{job_id}/files/{slug}.pdf` | Opens one PDF: **302** to S3 (§20) |
 | `GET /dashboard-report/reports/{job_id}/all.zip` | Every PDF of the job as one zip |
 
-All under the same `/etl` base as Part A. Same error format (§2). No login: anyone who can
-reach the API can call these.
+All under the same `/etl` base as Part A. Same error format (§2). Every call carries the
+portal's signed note, like Part A.
 
 `GET /dashboard-report/options` and `POST /dashboard-report/summary` belong to the older
 overview page; the new Report page doesn't need them.
@@ -1117,10 +1119,12 @@ Route::get('/reports/{job}/{slug}.pdf', function (string $job, string $slug) {
 A server without S3 configured (local/dev) answers `url` with the PDF itself (200,
 `application/pdf`) instead of a 302, and `presigned_url` is `null`. Linking `url` works in both cases.
 
-**Share** (WhatsApp etc.) is the portal's: share a link that doesn't expire, i.e. the stable
-`url` with the base in front, or your own route like the one above. **Never share
-`presigned_url`**: it stops working after 5 minutes. Whoever has the link can open the PDF
-(there is no login on these links). PDFs are kept until removed; nothing deletes them automatically yet.
+**Share** (WhatsApp etc.) is the portal's: share **your own route** (a link that doesn't
+expire, checked by the portal). When it is opened, the portal calls
+`GET /dashboard-report/reports/{job_id}/files/{name}.pdf` from its server with a note
+(`role: "system"`, the report's survey) and sends the person to the fresh `presigned_url`.
+**Never share our stable `url`** (it needs a note, and the public `/etl` address is being
+closed) **nor `presigned_url`** (it stops working after 5 minutes). PDFs are kept until removed; nothing deletes them automatically yet.
 Reports made with the old body before this change stay in the View list and still download.
 
 **Download all** = `zip_url` with the base (`reports_<job>.zip`, built on request; large jobs take a moment).

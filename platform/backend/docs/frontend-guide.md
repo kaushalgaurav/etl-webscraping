@@ -24,10 +24,28 @@ Full field lists and a "Try it out" button for every endpoint are in the live AP
 The API is deployed under `/etl`. Every path below is relative to it:
 `POST /scrape/scan` means `POST https://<host>/etl/scrape/scan`.
 
-### No login, no partner
-- There is **no authentication** yet. The portal identifies the person with a `user_id`
-  query parameter (any string up to 64 characters, e.g. the portal's user id). It is
-  required on every `/agent/...` call.
+### Authentication: a signed note on every call (2026-12-16)
+- Every call needs `Authorization: Bearer <note>`: a note the portal (Laravel) signs for each
+  call, naming the person (`sub` = MYSQL-A `users.id`), their `role`, the `survey` and `view` /
+  `edit` access. The contract (claims, keys, a test note to check against) is
+  `docs/service-auth-contract.md`. Laravel calls the backend from its server, through one client
+  that always attaches a fresh note, at the local address `http://127.0.0.1:<port>`: the public
+  `/etl` address is being closed. The browser never calls the backend directly.
+- Laravel makes a note only after its own survey rule allows the person that survey. The backend
+  then refuses anything outside the note's survey.
+- Refusals come as `{"detail": "<sentence>", "code": "<code>"}`:
+  - `401` `auth_required` / `auth_invalid` / `auth_expired`, `503` `auth_not_configured` /
+    `access_unavailable`: a setup fault. Log it, never show it raw (for `auth_expired`, make a
+    fresh note and retry once).
+  - `403` `survey_mismatch` / `survey_required`: the route sent the wrong survey (or none).
+  - `403` `edit_required`: show "You can view this survey but not change it."
+  - `403` `admin_only`: show "Only an administrator can do this."
+  - `403` `not_yours`: another person's chat or proposal.
+- Lists that used to show every survey need the survey now (non-admins): `GET /jobs?survey_id=`,
+  `GET /datasets?survey_id=`, `GET /scrape/scans?survey_id=`, and the `/warehouse/...` reads.
+- Nima's `user_id` query parameter is read only while the portal moves to notes; the person is
+  taken from the note, and old chats stored under the old `user_id` move to the note's person the
+  first time both arrive together.
 - **Do not send `partner_id`** anywhere. White-label is postponed; every request works on
   Nimbli's data. (If an old screen still sends it, the server ignores it.) Responses no
   longer contain `partner_id`.
@@ -842,6 +860,8 @@ is checked against the data. It can **propose** changes (set up/adjust auto refr
 refresh, add/remove a source), which do nothing until the user presses **Approve**.
 
 ### 6.1 Endpoints
+Every call carries the signed note (§0); `?user_id=…` below is read only during the switch-over.
+
 | Call | Purpose |
 |---|---|
 | `POST /agent/chat?user_id=…` | Send one message, get the reply |
@@ -970,6 +990,9 @@ Disable both buttons while the call runs. Errors:
 
 > **2026-12-15: Save without forms** — see §10 (proposals, `fill_merged`, `years_in_headings`, calendar and part years).
 
+**Authentication (2026-12-16)**: every call needs the signed note, §0 and
+`docs/service-auth-contract.md`. `/jobs`, `/datasets`, `/scrape/scans` take `survey_id`.
+
 **Removed**
 - `partner_id` query parameter on every `/workflows` and `/agent` call. Stop sending it.
 - `partner_id` field in workflow responses.
@@ -999,7 +1022,7 @@ Disable both buttons while the call runs. Errors:
 Share): Part B of `docs/dashboard-frontend-guide.md` (§14–§21). The optional `insights` section
 of `/view` (overall insights, where to focus, per-indicator insights, projections) is §6.7 there.
 
-**Not available yet** (don't build): login/JWT, white-label partners, survey creation and
+**Not available yet** (don't build): white-label partners, survey creation and
 monitoring in the assistant (planned as later flows of the same chat).
 
 ## 8. Report and assistant: figure details (2026-12-02)
