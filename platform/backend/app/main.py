@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.core.access import AccessDenied, access_denied_handler
+from app.core.access import AccessDenied, access_denied_handler, log_startup
 from app.core.api_docs import APP_DESCRIPTION, OPENAPI_TAGS
 from app.core.config import settings
 from app.core.log import setup_logging
@@ -26,6 +26,7 @@ setup_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    log_startup()
     workflows.start()
     start_background_indexing()  # Nima's shared search lists, when missing or out of date
     yield

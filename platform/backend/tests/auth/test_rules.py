@@ -165,3 +165,28 @@ def test_docs_off_when_setting_false(monkeypatch):
 def test_cors_header_absent():
     r = client.get("/health", headers={"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in r.headers
+
+
+def test_workflow_survey_inside_config_checked():
+    r = client.post("/workflows", json={"type": "etl_refresh", "config": {"survey_id": 999}},
+                    headers=notes.bearer(access="edit"))
+    assert r.status_code == 403 and r.json()["code"] == "survey_mismatch"
+
+
+def test_merge_clean_without_survey_admin_only():
+    r = client.post("/datasets/merge/clean", json={"operations": []}, headers=notes.bearer(access="edit"))
+    assert r.status_code == 403 and r.json()["code"] == "admin_only"
+
+
+def test_enforce_without_keys_logs_at_startup(monkeypatch, caplog):
+    import logging
+    monkeypatch.setattr(settings, "auth_public_keys", "")
+    with caplog.at_level(logging.ERROR, logger="app.access"):
+        access.log_startup()
+    assert any("PLATFORM_AUTH_PUBLIC_KEYS" in r.getMessage() for r in caplog.records)
+
+
+def test_env_example_does_not_turn_auth_off():
+    from pathlib import Path
+    lines = (Path(__file__).resolve().parents[2] / ".env.example").read_text().splitlines()
+    assert not any(line.strip().startswith("PLATFORM_AUTH_MODE=off") for line in lines)

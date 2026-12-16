@@ -302,3 +302,58 @@ def test_caller_of_set_in_report_mode(monkeypatch):
 
     TestClient(app).get("/s/636", headers=notes.bearer(sub="77"))
     assert seen["caller"].sub == "77"
+
+
+# ---- final-review fixes ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("sent", ["+5", "5.0", "5_0" if False else "0005", " 5 "])
+def test_odd_survey_text_in_query_counts(tiny, sent):
+    """The check reads a survey the same way the handler will (Pydantic's int parsing)."""
+    r = tiny.get("/q", params={"survey_id": sent}, headers=notes.bearer())
+    assert r.status_code == 403 and r.json()["code"] == "survey_mismatch"
+
+
+@pytest.mark.parametrize("sent", [5.0, "5.0", "+5", True])
+def test_odd_survey_in_body_counts(tiny, sent):
+    r = tiny.post("/body", json={"survey_id": sent}, headers=notes.bearer(access="edit"))
+    assert r.status_code == 403 and r.json()["code"] == "survey_mismatch"
+
+
+def test_odd_survey_in_path_counts(tiny):
+    assert tiny.get("/s/%2B5", headers=notes.bearer()).json()["code"] == "survey_mismatch"
+
+
+@pytest.mark.parametrize("content_type", [None, "APPLICATION/JSON", "application/vnd.x+json"])
+def test_json_body_checked_whatever_the_content_type(tiny, content_type):
+    import json as _json
+    headers = {**notes.bearer(access="edit")}
+    if content_type:
+        headers["content-type"] = content_type
+    r = tiny.post("/body", content=_json.dumps({"survey_id": 5}), headers=headers)
+    assert r.status_code == 403 and r.json()["code"] == "survey_mismatch"
+
+
+def test_forged_forwarded_for_uses_last_hop(tiny, caplog):
+    with caplog.at_level(logging.INFO, logger="app.access"):
+        for i in range(10):
+            tiny.get("/s/636", headers={"Authorization": "Bearer nonsense",
+                                        "X-Forwarded-For": f"10.0.0.{i}, 203.0.113.9"})
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "203.0.113.9" in warnings[0]
+
+
+def test_bad_note_counter_is_capped(tiny):
+    for i in range(access.MAX_TRACKED + 50):
+        access._count_invalid(f"198.51.{i // 256}.{i % 256}")
+    assert len(access._invalid) <= access.MAX_TRACKED
+
+
+def test_published_test_key_refused(monkeypatch):
+    import json as _json
+    from pathlib import Path
+    vector = _json.loads((Path(__file__).parent / "contract_vector.json").read_text())
+    monkeypatch.setattr(settings, "auth_mode", "enforce")
+    access._keys.cache_clear()
+    assert access._keys(f"{vector['kid']}:{vector['public_key']}") == {}
+    both = access._keys(f"{vector['kid']}:{vector['public_key']},{notes.KEYS_SETTING}")
+    assert set(both) == {notes.KID}

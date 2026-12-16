@@ -107,3 +107,21 @@ def test_off_mode_still_takes_user_id(db, fake):
 def test_off_mode_without_user_id_400(db):
     r = client.get("/agent/conversations")
     assert r.status_code == 400
+
+
+def test_admin_or_system_note_never_adopts(db, enforce):
+    convo = _conversation(db, "someone.else")
+    client.get("/agent/conversations", params={"user_id": "someone.else", "survey_id": S},
+               headers=notes.bearer(role="admin", sub="1", survey=None, access=None))
+    client.get("/agent/conversations", params={"user_id": "someone.else", "survey_id": S},
+               headers=notes.bearer(role="system", sub="system:poll"))
+    db.expire_all()
+    assert db.get(AgentConversation, convo.id).user_id == "someone.else"
+
+
+def test_numeric_user_id_never_adopted(db, enforce):
+    convo = _conversation(db, "777")
+    client.get("/agent/conversations", params={"user_id": "777", "survey_id": S},
+               headers=notes.bearer(sub="508"))
+    db.expire_all()
+    assert db.get(AgentConversation, convo.id).user_id == "777"

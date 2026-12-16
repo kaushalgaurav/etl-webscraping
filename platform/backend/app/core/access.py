@@ -13,13 +13,16 @@ refuse with {"detail", "code"}. Scheduled work and background jobs never come th
 from __future__ import annotations
 
 import time
-from collections import defaultdict, deque
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from email.message import Message
+
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -157,23 +160,60 @@ def caller_of(request: Request) -> Caller | None:
     return getattr(request.state, "caller", None)
 
 
+# The public key published with docs/service-auth-contract.md: its private half is in the repo,
+# so a server must never trust it (anyone could make admin notes).
+TEST_ONLY_PUBLIC_KEYS = frozenset({"zf3SvRLvKr8xuWuY74QI5vKRy7B2iolkwVaxg8shu9I="})
+
+
 @lru_cache(maxsize=4)
 def _keys(text: str) -> dict:
     try:
-        return parse_public_keys(text)
+        keys = parse_public_keys(text)
     except ValueError:
         log.error("access PLATFORM_AUTH_PUBLIC_KEYS is malformed; every protected call is refused")
         return {}
+    for entry in (text or "").split(","):
+        kid, _, b64 = entry.strip().partition(":")
+        if b64.strip() in TEST_ONLY_PUBLIC_KEYS:
+            keys.pop(kid.strip(), None)
+            log.error("access key '%s' in PLATFORM_AUTH_PUBLIC_KEYS is the published test key; ignored",
+                      kid.strip())
+    return keys
 
 
-def _whole_number(value) -> int | None:
-    if isinstance(value, bool):
+def log_startup() -> None:
+    """Say at startup when the check is off, or can't work (spec §7.2)."""
+    if settings.auth_mode == "off":
+        log.warning("access PLATFORM_AUTH_MODE=off: calls are not checked (local development only)")
+    elif not _keys(settings.auth_public_keys or ""):
+        log.error("access PLATFORM_AUTH_PUBLIC_KEYS is empty: every protected call answers 503 "
+                  "(mode %s)", settings.auth_mode)
+
+
+_INT = TypeAdapter(int)
+
+
+def _survey_number(value) -> int | None:
+    """The survey number the handler will see: Pydantic's own int parsing, so "+5", "5.0", 5.0 and
+    true (= 1) count exactly as the handler reads them. Not a number at all → None (the handler
+    answers 422)."""
+    if value is None:
         return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
-    return None
+    try:
+        return _INT.validate_python(value)
+    except ValidationError:
+        return None
+
+
+def _is_json(content_type: str | None) -> bool:
+    """FastAPI's own rule for parsing a body as JSON: no content type, or application/json or
+    application/*+json in any case."""
+    if not content_type:
+        return True
+    message = Message()
+    message["content-type"] = content_type
+    subtype = message.get_content_subtype()
+    return message.get_content_maintype() == "application" and (subtype == "json" or subtype.endswith("+json"))
 
 
 def _keys_in(value) -> list[str]:
@@ -188,15 +228,16 @@ async def _facts(request: Request, rule: Rule) -> Facts:
     found = Facts()
     named = [request.path_params.get("survey_id"), *request.query_params.getlist("survey_id")]
     body = {}
-    if request.method in ("POST", "PUT", "PATCH", "DELETE") and \
-            request.headers.get("content-type", "").startswith("application/json"):
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and _is_json(request.headers.get("content-type")):
         try:
             body = await request.json()
         except ValueError:
             body = {}  # the handler answers 422
     if isinstance(body, dict):
         named.append(body.get("survey_id"))
-    found.surveys = {n for n in map(_whole_number, named) if n is not None}
+        if isinstance(body.get("config"), dict):  # Auto refresh takes its survey from config
+            named.append(body["config"].get("survey_id"))
+    found.surveys = {n for n in map(_survey_number, named) if n is not None}
     if rule.param and rule.obj and request.path_params.get(rule.param) is not None:
         found.path_object = (rule.obj, str(request.path_params[rule.param]))
     if isinstance(body, dict):
@@ -210,7 +251,8 @@ async def _facts(request: Request, rule: Rule) -> Facts:
 # Repeated bad notes from one address: one warning per window (spec §7.7).
 _WINDOW = 60.0
 _WARN_AT = 10
-_invalid: dict[str, deque] = defaultdict(deque)
+MAX_TRACKED = 1000  # addresses remembered at most; the oldest are forgotten first
+_invalid: dict[str, deque] = {}
 _warned_until: dict[str, float] = {}
 
 
@@ -221,6 +263,12 @@ def reset_counters() -> None:
 
 def _count_invalid(address: str) -> None:
     now = time.monotonic()
+    if address not in _invalid:
+        while len(_invalid) >= MAX_TRACKED:
+            oldest = next(iter(_invalid))
+            _invalid.pop(oldest)
+            _warned_until.pop(oldest, None)
+        _invalid[address] = deque()
     seen = _invalid[address]
     seen.append(now)
     while seen and seen[0] < now - _WINDOW:
@@ -232,8 +280,8 @@ def _count_invalid(address: str) -> None:
 
 def _address(request: Request) -> tuple[str, str]:
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip(), "apache"
+    if forwarded:  # Apache appends the real address last; earlier entries are the caller's own
+        return forwarded.split(",")[-1].strip(), "apache"
     return (request.client.host if request.client else "?"), "local"
 
 

@@ -69,7 +69,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("POST", "/ingest/fetch"): edit(),
     ("POST", "/datasets/merge"): edit(body_objects=(("dataset_ids", "dataset"), ("web_tables", "web_table"),
                                                    ("upload_tables", "upload_table"))),
-    ("POST", "/datasets/merge/clean"): edit(),
+    ("POST", "/datasets/merge/clean"): edit(admin_without_survey=True),  # no survey = every survey
     ("GET", "/datasets/merge"): LIST,
     ("GET", "/datasets/merge/clean"): LIST,
     ("GET", "/datasets"): LIST,

@@ -47,7 +47,9 @@ def _person(request: Request, user_id: str | None, db: Session) -> str:
     A note arriving with an old `user_id` moves that name's chats to the note's person, once."""
     caller = caller_of(request)
     if caller is not None:
-        if user_id and user_id != caller.sub:
+        # Only a person's own note moves history, and only from an old user name (not a number):
+        # admin/system notes never take someone's chats.
+        if user_id and user_id != caller.sub and caller.role == "user" and not user_id.isdigit():
             identity.adopt(db, user_id, caller.sub, PARTNER)
         return caller.sub
     if not user_id:

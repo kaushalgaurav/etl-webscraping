@@ -426,7 +426,9 @@ path, its fixed keys, its key printing and its open file path stay as found (§1
      (Surveypointmaster's own docs pages and key printing: later, with §9.)
    - Someone tests with two accounts whether Laravel lets user B open user A's survey through
      an `/etl-ingest/...` address (the answer tells how urgent §6.7 is).
-1. **Ship the ETL code with `PLATFORM_AUTH_MODE=report`.** Everything still works.
+1. **Apply migration `b7e2d4a9c163` (`alembic upgrade head`) first, then ship the ETL code with
+   `PLATFORM_AUTH_MODE=report`.** The new code reads `jobs.survey_id` at startup and won't start
+   without the migration. Everything still works.
    The audit log shows every call that would be refused.
 2. **Laravel ships §6** (key pair, note maker, one client per service).
 3. **Watch.** When a full working week of logs shows no would-be refusals except intended ones
