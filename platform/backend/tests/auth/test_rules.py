@@ -190,3 +190,12 @@ def test_env_example_does_not_turn_auth_off():
     from pathlib import Path
     lines = (Path(__file__).resolve().parents[2] / ".env.example").read_text().splitlines()
     assert not any(line.strip().startswith("PLATFORM_AUTH_MODE=off") for line in lines)
+
+
+def test_rule_object_kinds_exist():
+    from app.core.access_rules import RULES
+    from app.core.owners import KINDS
+    for key, rule in RULES.items():
+        kinds = [rule.obj] if rule.obj else []
+        kinds += [kind for _, kind in rule.body_objects + rule.query_objects]
+        assert set(kinds) <= KINDS, key

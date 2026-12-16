@@ -159,6 +159,7 @@ written:* if `sodium` is missing and can't be enabled, use `ES256` (P-256, throu
 | `survey` | MYSQL-A `survey.id` (integer) or `null` | the survey this call is about; `null` only for calls about no survey |
 | `access` | `"view"` / `"edit"` / `null` | what Laravel's rule allows on `survey`; `null` when `survey` is `null` |
 | `partner` | `null` | reserved for white-label |
+| `legacy_user` | optional text ≤ 64 | the person's old id in this service (Nima's old `user_id`), signed so history can move once (§7.5; added 2026-12-16 after review: the unsigned address value could be guessed) |
 | `iat`, `exp` | Unix seconds | `exp − iat` ≤ 120; 30 s leeway for the clock |
 | `jti` | random id (UUID) | written to the audit log; lets one call be traced in both Laravel's and our logs |
 
@@ -278,6 +279,10 @@ expire within 24 h anyway; older `datasets` with no survey) are **admin-only**.
 
 ### 7.5 Nima
 - The person is `note.sub`. The `user_id` query parameter goes away.
+- **Changed after review (2026-12-16):** the old name is taken only from the note's signed
+  `legacy_user` claim, never from the address `user_id` (anyone with a valid note could put another
+  person's guessable old name there). History moves for `user` and `admin` notes, never `system`,
+  and never from a number. The paragraph below describes the first version.
 - **Nobody loses their chats.** Today's chats, proposals and limit counts are stored under the
   `user_id` Laravel sent (user names, §1), not `users.id`. *My call:* while both arrive (from
   step 2 of §11, when Laravel sends the note and still sends `user_id`), the first verified call

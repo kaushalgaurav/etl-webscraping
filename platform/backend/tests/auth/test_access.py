@@ -357,3 +357,19 @@ def test_published_test_key_refused(monkeypatch):
     assert access._keys(f"{vector['kid']}:{vector['public_key']}") == {}
     both = access._keys(f"{vector['kid']}:{vector['public_key']},{notes.KEYS_SETTING}")
     assert set(both) == {notes.KID}
+
+
+def test_published_test_key_refused_in_any_spelling():
+    access._keys.cache_clear()
+    for spelling in ("zf3SvRLvKr8xuWuY74QI5vKRy7B2iolkwVaxg8shu9J=", "zf3SvRLvKr8xuWuY74QI5vKRy7B2iolkwVaxg8shu9L="):
+        assert access._keys(f"t:{spelling}") == {}
+
+
+def test_any_lookup_error_report_passes_enforce_503(tiny, monkeypatch):
+    def broken(db, kind, key):
+        raise ValueError("A string literal cannot contain NUL (0x00) characters.")
+    monkeypatch.setattr(owners, "lookup", broken)
+    r = tiny.get("/jobs/j1", headers=notes.bearer())
+    assert r.status_code == 503 and r.json()["code"] == "access_unavailable"
+    monkeypatch.setattr(settings, "auth_mode", "report")
+    assert tiny.get("/jobs/j1", headers=notes.bearer()).status_code == 200

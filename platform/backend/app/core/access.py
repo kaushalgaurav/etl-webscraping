@@ -12,6 +12,7 @@ refuse with {"detail", "code"}. Scheduled work and background jobs never come th
 """
 from __future__ import annotations
 
+import base64
 import time
 from collections import deque
 from collections.abc import Callable
@@ -162,7 +163,7 @@ def caller_of(request: Request) -> Caller | None:
 
 # The public key published with docs/service-auth-contract.md: its private half is in the repo,
 # so a server must never trust it (anyone could make admin notes).
-TEST_ONLY_PUBLIC_KEYS = frozenset({"zf3SvRLvKr8xuWuY74QI5vKRy7B2iolkwVaxg8shu9I="})
+TEST_ONLY_PUBLIC_KEYS = frozenset({base64.b64decode("zf3SvRLvKr8xuWuY74QI5vKRy7B2iolkwVaxg8shu9I=")})
 
 
 @lru_cache(maxsize=4)
@@ -174,7 +175,7 @@ def _keys(text: str) -> dict:
         return {}
     for entry in (text or "").split(","):
         kid, _, b64 = entry.strip().partition(":")
-        if b64.strip() in TEST_ONLY_PUBLIC_KEYS:
+        if kid.strip() in keys and base64.b64decode(b64.strip()) in TEST_ONLY_PUBLIC_KEYS:  # bytes, any spelling
             keys.pop(kid.strip(), None)
             log.error("access key '%s' in PLATFORM_AUTH_PUBLIC_KEYS is the published test key; ignored",
                       kid.strip())
@@ -313,8 +314,12 @@ def make_check(rule_for: Callable[[str, str], Rule | None]):
             found = await _facts(request, rule)
             try:
                 code = decide(rule, caller, found, lambda kind, key: owners.lookup(db, kind, key))
-            except SQLAlchemyError:
-                db.rollback()  # a failed query must not poison the session the handler uses
+            except Exception:  # noqa: BLE001 - a lookup that can't run must never become a 500
+                log.exception("access owner lookup failed (%s %s)", request.method, path)
+                try:
+                    db.rollback()  # a failed query must not poison the session the handler uses
+                except SQLAlchemyError:
+                    pass
                 code = "access_unavailable"
         address, via = _address(request)
         log.info("access decision=%s mode=%s method=%s path=%s sub=%s role=%s survey=%s access=%s "

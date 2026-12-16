@@ -78,3 +78,13 @@ def test_backfill(db):
     assert db.get(ScrapeScan, scan.id).survey_id == 5
     assert db.get(UploadBatch, batch.id).survey_id == 5
     assert counts["scrape_scans"] >= 1 and counts["upload_batches"] >= 1 and counts["jobs"] >= 3
+
+
+def test_one_migration_head():
+    """A broken chain (a down_revision that isn't committed) fails here, not on the server."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    root = Path(__file__).resolve().parents[2]
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("script_location", str(root / "alembic"))
+    assert ScriptDirectory.from_config(config).get_heads() == ["b7e2d4a9c163"]

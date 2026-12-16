@@ -23,6 +23,7 @@
     "survey": 636,
     "access": "view",
     "jti": "6f1c2a9e-3b7d-4e58-9a10-2c4d8e7f5b31",
-    "partner": null
+    "partner": null,
+    "legacy_user": null
   }
 }

@@ -63,13 +63,30 @@ def test_chat_uses_note_person(db, enforce, fake):
 
 
 def test_old_history_follows_person(db, enforce):
+    """The old name comes from the signed note (legacy_user), never from the address."""
     convo = _conversation(db, "old.name.7")
-    r = client.get("/agent/conversations", params={"user_id": "old.name.7", "survey_id": S},
-                   headers=notes.bearer(sub="502"))
+    r = client.get("/agent/conversations", params={"survey_id": S},
+                   headers=notes.bearer(sub="502", legacy_user="old.name.7"))
     assert r.status_code == 200
     assert convo.id in {c["id"] for c in r.json()}
     db.expire_all()
     assert db.get(AgentConversation, convo.id).user_id == "502"
+
+
+def test_address_user_id_never_moves_history(db, enforce):
+    convo = _conversation(db, "victim.name")
+    client.get("/agent/conversations", params={"user_id": "victim.name", "survey_id": S},
+               headers=notes.bearer(sub="510"))
+    db.expire_all()
+    assert db.get(AgentConversation, convo.id).user_id == "victim.name"
+
+
+def test_admin_keeps_old_history(db, enforce):
+    convo = _conversation(db, "admin.old")
+    client.get("/agent/conversations", params={"survey_id": S},
+               headers=notes.bearer(role="admin", sub="1", survey=None, access=None, legacy_user="admin.old"))
+    db.expire_all()
+    assert db.get(AgentConversation, convo.id).user_id == "1"
 
 
 def test_limits_count_note_person(db, enforce, fake, monkeypatch):
@@ -109,19 +126,17 @@ def test_off_mode_without_user_id_400(db):
     assert r.status_code == 400
 
 
-def test_admin_or_system_note_never_adopts(db, enforce):
+def test_system_note_never_adopts(db, enforce):
     convo = _conversation(db, "someone.else")
-    client.get("/agent/conversations", params={"user_id": "someone.else", "survey_id": S},
-               headers=notes.bearer(role="admin", sub="1", survey=None, access=None))
-    client.get("/agent/conversations", params={"user_id": "someone.else", "survey_id": S},
-               headers=notes.bearer(role="system", sub="system:poll"))
+    client.get("/agent/conversations", params={"survey_id": S},
+               headers=notes.bearer(role="system", sub="system:poll", legacy_user="someone.else"))
     db.expire_all()
     assert db.get(AgentConversation, convo.id).user_id == "someone.else"
 
 
-def test_numeric_user_id_never_adopted(db, enforce):
+def test_numeric_legacy_user_never_adopted(db, enforce):
     convo = _conversation(db, "777")
-    client.get("/agent/conversations", params={"user_id": "777", "survey_id": S},
-               headers=notes.bearer(sub="508"))
+    client.get("/agent/conversations", params={"survey_id": S},
+               headers=notes.bearer(sub="508", legacy_user="777"))
     db.expire_all()
     assert db.get(AgentConversation, convo.id).user_id == "777"

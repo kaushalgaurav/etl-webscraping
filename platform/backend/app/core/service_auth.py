@@ -43,6 +43,9 @@ class Caller:
     access: str | None
     jti: str
     partner: int | None = None
+    # The person's old id in the calling service, signed by the portal, for moving history once
+    # (Nima's chats were stored under user names). Optional; never trusted from anywhere else.
+    legacy_user: str | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -136,7 +139,11 @@ def _caller(claims: dict) -> Caller:
         raise _invalid("A system note must name its survey.")
     if not isinstance(jti, str) or not jti:
         raise _invalid("The note has no id.")
+    legacy = claims.get("legacy_user")
+    if legacy is not None and (not isinstance(legacy, str) or not 0 < len(legacy) <= 64):
+        raise _invalid("The note's legacy_user must be text of at most 64 characters.")
     partner = claims.get("partner")
     if partner is not None and (not isinstance(partner, int) or isinstance(partner, bool)):
         raise _invalid("The note's partner must be a number.")
-    return Caller(sub=sub, role=role, survey=survey, access=access, jti=jti, partner=partner)
+    return Caller(sub=sub, role=role, survey=survey, access=access, jti=jti, partner=partner,
+                  legacy_user=legacy)

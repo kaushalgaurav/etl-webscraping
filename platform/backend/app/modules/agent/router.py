@@ -44,13 +44,15 @@ UserParam = Query(default=None, min_length=1, max_length=64,
 
 def _person(request: Request, user_id: str | None, db: Session) -> str:
     """Who is asking: the signed note's person; without a note (login check off), `user_id`.
-    A note arriving with an old `user_id` moves that name's chats to the note's person, once."""
+    A note carrying `legacy_user` moves that old name's chats to the note's person, once."""
     caller = caller_of(request)
     if caller is not None:
-        # Only a person's own note moves history, and only from an old user name (not a number):
-        # admin/system notes never take someone's chats.
-        if user_id and user_id != caller.sub and caller.role == "user" and not user_id.isdigit():
-            identity.adopt(db, user_id, caller.sub, PARTNER)
+        # History moves only from the old name the portal signed into the note (legacy_user), never
+        # from the address (anyone could put another person's name there); never for system notes
+        # or from a number (the old values are names).
+        old = caller.legacy_user
+        if old and old != caller.sub and caller.role in ("user", "admin") and not old.isdigit():
+            identity.adopt(db, old, caller.sub, PARTNER)
         return caller.sub
     if not user_id:
         raise HTTPException(status_code=400, detail="user_id is required.")

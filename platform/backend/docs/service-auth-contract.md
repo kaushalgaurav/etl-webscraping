@@ -29,6 +29,7 @@ A JWT signed with **EdDSA (Ed25519)**. Header: `{"alg": "EdDSA", "kid": "<key na
 | `survey` | MYSQL-A `survey.id` (a number) or `null` | the survey this call is about; `null` only for calls about no survey |
 | `access` | `"view"`, `"edit"` or `null` | what the person may do on `survey`; `null` exactly when `survey` is `null` |
 | `partner` | `null` | reserved for white-label (optional claim) |
+| `legacy_user` | the `user_id` the portal used to send Nima (the person's old user name), or absent | optional; send it on Nima calls during the switch-over so the person's old chats move to `sub` once. Build it from the logged-in session, never from the browser |
 | `iat`, `exp` | Unix seconds | `exp − iat` at most **120**; use 60. 30 s clock leeway |
 | `jti` | a fresh random id (UUID) per note | appears in both sides' logs to trace one call |
 
@@ -100,7 +101,8 @@ Use it to check that your notes decode on our side. The same values are in
 
 - kid: `test-contract`
 - public key: `zf3SvRLvKr8xuWuY74QI5vKRy7B2iolkwVaxg8shu9I=`
-- Laravel secret (test only, for signing your own test notes against a test server):
+- Laravel secret (test only: for re-checking this note; **a server ignores this key pair**, so make a
+  separate pair with `scripts/make_service_keys.py` for a test server):
   `semOfI5hMz1rOqVAydakZfAup7hzlivFSa0SnhkBuvjN/dK9Eu8qvzG5a5jvhAjm8pHLsHaKiWTBVrGDyyG70g==`
 - "now" for checking it: `1797000000`
 - note:

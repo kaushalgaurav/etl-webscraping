@@ -43,9 +43,11 @@ The API is deployed under `/etl`. Every path below is relative to it:
   - `403` `not_yours`: another person's chat or proposal.
 - Lists that used to show every survey need the survey now (non-admins): `GET /jobs?survey_id=`,
   `GET /datasets?survey_id=`, `GET /scrape/scans?survey_id=`, and the `/warehouse/...` reads.
-- Nima's `user_id` query parameter is read only while the portal moves to notes; the person is
-  taken from the note, and old chats stored under the old `user_id` move to the note's person the
-  first time both arrive together.
+- During the switch-over, put the person's old Nima `user_id` in the note as `legacy_user` (built
+  from the logged-in session): their old chats then move to the note's person once. The address
+  `user_id` never moves anything.
+- Nima's `user_id` query parameter is read only while the portal moves to notes (with the login
+  check off); with a note, the person is always the note's `sub`.
 - **Do not send `partner_id`** anywhere. White-label is postponed; every request works on
   Nimbli's data. (If an old screen still sends it, the server ignores it.) Responses no
   longer contain `partner_id`.

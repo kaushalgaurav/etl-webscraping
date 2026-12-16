@@ -132,7 +132,7 @@ def refresh_recent_years(db: Session, survey_id: int, source: FetchSource,
         for ds in old:
             ds.notes = ((ds.notes or "") + f" | superseded by {dataset.id}").strip(" |")
         # So the portal's own incremental crawl sees this year as ingested.
-        db.add(Job(job_type="fetch", status="succeeded", dataset_id=dataset.id,
+        db.add(Job(job_type="fetch", status="succeeded", dataset_id=dataset.id, survey_id=survey_id,
                    progress="Refreshed by a scheduled workflow",
                    result={"request": payload, "by_workflow": True}, finished_at=utcnow()))
         db.commit()

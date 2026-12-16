@@ -160,3 +160,10 @@ def test_contract_vector():
     doc = (ROOT / "docs/service-auth-contract.md").read_text()
     assert vector["note"] in doc
     assert vector["public_key"] in doc
+
+
+def test_legacy_user_claim():
+    assert check(notes.sign(legacy_user="lokesh.sa")).legacy_user == "lokesh.sa"
+    assert check(notes.sign()).legacy_user is None
+    refused(notes.sign(legacy_user=5), "auth_invalid")
+    refused(notes.sign(legacy_user="x" * 65), "auth_invalid")
