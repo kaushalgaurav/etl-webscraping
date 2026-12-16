@@ -68,3 +68,27 @@ def test_last_successful_merge_request_per_survey(db):
                     result={"request": {"survey_id": SURVEY, "connectors": ["broken"]}})])
     db.commit()
     assert fix.last_merge_requests(db, [SURVEY])[SURVEY]["connectors"] == ["census"]
+
+
+def test_remerge_runs_in_process(db, monkeypatch):
+    """The merges run inside the script (no HTTP), so the server's login check doesn't apply."""
+    from app.db.session import SessionLocal
+    from app.modules.jobs import service as jobs_service
+
+    ran = []
+
+    def fake_run(job_id, payload=None):
+        ran.append(job_id)
+        session = SessionLocal()
+        try:
+            session.get(Job, job_id).status = "succeeded"
+            session.commit()
+        finally:
+            session.close()
+
+    monkeypatch.setattr(jobs_service, "_run", fake_run)
+    request = {"survey_id": 5, "connectors": ["census", "hmis"]}
+    assert fix.remerge({5: request}) == ["survey 5: succeeded"]
+    job = db.get(Job, ran[0])
+    assert job.job_type == "merge" and job.survey_id == 5
+    assert job.result["request"] == request
