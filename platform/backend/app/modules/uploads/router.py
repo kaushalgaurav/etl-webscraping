@@ -14,6 +14,7 @@ from fastapi import UploadFile as FormFile
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
+from app.core.access import caller_of
 from app.core.api_docs import errors
 from app.db.session import get_db
 from app.modules.jobs.schemas import JobOut
@@ -43,9 +44,12 @@ _ERRORS = (service.UploadError, storage.UploadStorageError)
 def create_upload(body: CreateRequest, request: Request, db: Session = Depends(get_db)):
     """Step 1 of Fetch Data → Uploads. For each file, send `upload.fields` and then the file
     (field `file`) as `multipart/form-data` to `upload.url`; the links last 15 minutes.
-    Then call `POST /uploads/{upload_id}/start`. Unsaved uploads expire after 24 hours."""
+    Then call `POST /uploads/{upload_id}/start`. Unsaved uploads expire after 24 hours.
+    The upload belongs to the survey named in the portal's signed note."""
+    caller = caller_of(request)
     try:
-        batch, files = service.create_batch(db, [f.model_dump() for f in body.files])
+        batch, files = service.create_batch(db, [f.model_dump() for f in body.files],
+                                            survey_id=caller.survey if caller else None)
         links = [service.upload_link(file, str(request.url_for(
             "receive_local", upload_id=batch.key, file_id=file.key))) for file in files]
     except _ERRORS as exc:
@@ -83,7 +87,7 @@ def start_upload(upload_id: str, body: StartRequest | None = None, db: Session =
         batch = service.start(db, upload_id, (body.skip if body else []))
     except _ERRORS as exc:
         raise _http(exc) from exc
-    job = enqueue(db, "upload_read", payload={"upload_id": batch.key})
+    job = enqueue(db, "upload_read", payload={"upload_id": batch.key}, survey_id=batch.survey_id)
     batch.job_id = job.id
     db.commit()
     db.refresh(job)

@@ -244,8 +244,11 @@ def manifest(db: Session, scan_id: str) -> dict:
     }
 
 
-def list_scans(db: Session, limit: int) -> list[dict]:
-    scans = db.query(ScrapeScan).order_by(ScrapeScan.created_at.desc()).limit(limit).all()
+def list_scans(db: Session, limit: int, survey_id: int | None = None) -> list[dict]:
+    query = db.query(ScrapeScan)
+    if survey_id is not None:
+        query = query.filter(ScrapeScan.survey_id == survey_id)
+    scans = query.order_by(ScrapeScan.created_at.desc()).limit(limit).all()
     return [{"scan_id": s.key, "url": s.url, "status": s.status, "created_at": _iso(s.created_at),
              "expires_at": _iso(s.expires_at), "summary": s.summary} for s in scans]
 

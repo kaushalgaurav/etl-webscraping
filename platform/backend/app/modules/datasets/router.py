@@ -13,10 +13,14 @@ router = APIRouter(prefix="/datasets", tags=["datasets"])
 
 
 @router.get("", response_model=list[DatasetOut])
-def list_datasets(stage: str | None = None, db: Session = Depends(get_db)):
+def list_datasets(stage: str | None = None, survey_id: int | None = None,
+                  db: Session = Depends(get_db)):
+    """Newest first. `survey_id` (required unless the caller is an admin) keeps one survey's."""
     stmt = select(Dataset).order_by(Dataset.created_at.desc())
     if stage:
         stmt = stmt.where(Dataset.stage == stage)
+    if survey_id is not None:
+        stmt = stmt.where(Dataset.survey_id == survey_id)
     return db.execute(stmt).scalars().all()
 
 

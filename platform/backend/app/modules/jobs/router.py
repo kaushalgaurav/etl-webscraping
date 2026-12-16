@@ -13,11 +13,15 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 @router.get("", response_model=list[JobOut], summary="Recent jobs")
 def list_jobs(status: str | None = Query(default=None, description="Only jobs in this status."),
+              survey_id: int | None = Query(default=None, description="Only this survey's jobs "
+                                            "(required unless the caller is an admin)."),
               limit: int = 50, db: Session = Depends(get_db)):
     """Newest first."""
     stmt = select(Job).order_by(Job.created_at.desc()).limit(limit)
     if status:
         stmt = stmt.where(Job.status == status)
+    if survey_id is not None:
+        stmt = stmt.where(Job.survey_id == survey_id)
     return db.execute(stmt).scalars().all()
 
 

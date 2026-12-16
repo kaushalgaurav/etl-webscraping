@@ -3,8 +3,10 @@
 Order matters: merging's /datasets/merge routes must be registered before
 datasets' /datasets/{dataset_id}, or "merge" would be captured as an id.
 """
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.core.access import make_check
+from app.core.access_rules import rule_for
 from app.modules.agent.router import router as agent_router
 from app.modules.dashboard_report.router import router as dashboard_report_router
 from app.modules.dashboard.router import router as dashboard_router
@@ -21,7 +23,9 @@ from app.modules.uploads.router import router as uploads_router
 from app.modules.warehouse.router import router as warehouse_router
 from app.modules.workflows.router import router as workflows_router
 
-api_router = APIRouter()
+# Every call is checked against Laravel's signed note and the endpoint's rule
+# (app/core/access.py, app/core/access_rules.py; off in local development and tests).
+api_router = APIRouter(dependencies=[Depends(make_check(rule_for))])
 
 api_router.include_router(ingestion_router)
 api_router.include_router(warehouse_router)
