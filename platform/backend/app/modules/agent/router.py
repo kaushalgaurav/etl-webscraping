@@ -10,18 +10,20 @@
   POST /agent/index                      Re-index the shared search collections (hidden:
                                          done by itself at startup)
 
-The portal passes `user_id` on every call. Partners are not exposed for now: everything is
+The person comes from the portal's signed note (spec 2026-12-16 §7.5); `user_id` is read only
+while the portal moves to notes. Partners are not exposed for now: everything is
 Nimbli's (the default partner); the tables keep `partner_id` for white-label later.
 """
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
+from app.core.access import caller_of
 from app.core.api_docs import errors
 from app.db.session import get_db
 from app.llm.client import LlmUnavailable
 from app.models import AgentMessage
 from app.modules.agent import actions, capabilities  # noqa: F401 (registers capabilities)
-from app.modules.agent import conversations, limits
+from app.modules.agent import conversations, identity, limits
 from app.modules.agent.conversations import ConversationNotFound
 from app.modules.agent.loop import AgentReply, handle_message
 from app.modules.agent.rag.indexer import index_catalogue
@@ -35,7 +37,22 @@ UNAVAILABLE = "Nima is unavailable right now."
 # Every request is Nimbli's for now (white-label comes later). Then the partner
 # will come from the caller's login, not from the address.
 PARTNER = None  # None = Nimbli, the default partner
-UserParam = Query(min_length=1, max_length=64, description="The portal user asking.")
+UserParam = Query(default=None, min_length=1, max_length=64,
+                  description="Read only while the portal moves to signed notes: the person is "
+                              "taken from the note (Authorization header).")
+
+
+def _person(request: Request, user_id: str | None, db: Session) -> str:
+    """Who is asking: the signed note's person; without a note (login check off), `user_id`.
+    A note arriving with an old `user_id` moves that name's chats to the note's person, once."""
+    caller = caller_of(request)
+    if caller is not None:
+        if user_id and user_id != caller.sub:
+            identity.adopt(db, user_id, caller.sub, PARTNER)
+        return caller.sub
+    if not user_id:
+        raise HTTPException(status_code=400, detail="user_id is required.")
+    return user_id
 
 
 @router.post("/chat", response_model=AgentReply, summary="Send one message to Nima",
@@ -43,8 +60,8 @@ UserParam = Query(min_length=1, max_length=64, description="The portal user aski
                               e429="A daily limit is reached: show `detail` as it is; nothing was "
                                    "saved, and asking again works after midnight (IST).",
                               e503="Nima is unavailable right now: show it and let the user retry."))
-def chat(body: ChatRequest, background: BackgroundTasks, user_id: str = UserParam,
-         db: Session = Depends(get_db)):
+def chat(body: ChatRequest, background: BackgroundTasks, request: Request,
+         user_id: str | None = UserParam, db: Session = Depends(get_db)):
     """One message in, Nima's reply out. A reply takes 2–45 seconds: set the request timeout to
     **at least 60 s**, show "Thinking…", and disable Send until it arrives.
 
@@ -55,8 +72,8 @@ def chat(body: ChatRequest, background: BackgroundTasks, user_id: str = UserPara
     `conversation_id`; if it was the first message of a new chat there is no id yet, so the
     chat shows in the history with only the question, and a retry starts another chat.
     """
-    scope = AgentScope(partner_id=PARTNER, user_id=user_id, survey_id=body.survey_id,
-                       conversation_id=body.conversation_id)
+    scope = AgentScope(partner_id=PARTNER, user_id=_person(request, user_id, db),
+                       survey_id=body.survey_id, conversation_id=body.conversation_id)
     try:
         limits.check(db, scope)
     except limits.LimitReached as exc:
@@ -70,11 +87,12 @@ def chat(body: ChatRequest, background: BackgroundTasks, user_id: str = UserPara
     return reply
 
 
-def _decide(fn, action_id: str, user_id: str, db: Session):
+def _decide(fn, action_id: str, user_id: str | None, request: Request, db: Session):
     # The survey is the one the action was proposed in; the partner check is
     # done by `actions` (another partner's action is a 404).
+    person = _person(request, user_id, db)
     action = actions._get_or_none(db, action_id)
-    scope = AgentScope(partner_id=PARTNER, user_id=user_id,
+    scope = AgentScope(partner_id=PARTNER, user_id=person,
                        survey_id=action.survey_id if action else None)
     try:
         return fn(db, action_id, scope)
@@ -91,28 +109,30 @@ _DECIDE_ERRORS = errors(e404="Unknown action.",
 
 @router.post("/actions/{action_id}/approve", response_model=ActionOut, summary="Approve a proposed change",
              responses=_DECIDE_ERRORS)
-def approve(action_id: str, user_id: str = UserParam,
+def approve(action_id: str, request: Request, user_id: str | None = UserParam,
             db: Session = Depends(get_db)):
-    """Applies the change in `pending_action`. Disable both buttons while the call runs."""
-    return _decide(actions.approve, action_id, user_id, db)
+    """Applies the change in `pending_action`. Disable both buttons while the call runs.
+    Only the person it was proposed to, with edit access to its survey (or an admin)."""
+    return _decide(actions.approve, action_id, user_id, request, db)
 
 
 @router.post("/actions/{action_id}/reject", response_model=ActionOut, summary="Reject a proposed change",
              responses=_DECIDE_ERRORS)
-def reject(action_id: str, user_id: str = UserParam,
+def reject(action_id: str, request: Request, user_id: str | None = UserParam,
            db: Session = Depends(get_db)):
     """Drops the proposal; nothing changes."""
-    return _decide(actions.reject, action_id, user_id, db)
+    return _decide(actions.reject, action_id, user_id, request, db)
 
 
 @router.get("/conversations", response_model=list[ConversationItem], summary="Previous chats (history sidebar)")
-def list_conversations(survey_id: int | None = None, limit: int = Query(default=50, ge=1, le=200),
-                       user_id: str = UserParam, db: Session = Depends(get_db)):
+def list_conversations(request: Request, survey_id: int | None = None,
+                       limit: int = Query(default=50, ge=1, le=200),
+                       user_id: str | None = UserParam, db: Session = Depends(get_db)):
     """The user's previous chats (only ones with a message), newest activity first.
     survey_id narrows to one survey (omit it to list chats from all surveys). Open one with GET /agent/conversations/{id};
     continue it by sending its id to POST /agent/chat. Send the item's own survey_id
     with both: a chat only resumes within its survey (another survey = a fresh chat)."""
-    scope = AgentScope(partner_id=PARTNER, user_id=user_id, survey_id=survey_id)
+    scope = AgentScope(partner_id=PARTNER, user_id=_person(request, user_id, db), survey_id=survey_id)
     return conversations.list_for(db, scope, limit=limit)
 
 
@@ -120,13 +140,13 @@ def list_conversations(survey_id: int | None = None, limit: int = Query(default=
             summary="Messages of one chat",
             responses=errors(e404="The chat is gone or belongs to another user/survey: remove it "
                                   "from the list."))
-def get_conversation(conversation_id: str,
+def get_conversation(conversation_id: str, request: Request,
                      survey_id: int | None = Query(default=None, description="The chat's own survey_id."),
-                     user_id: str = UserParam,
+                     user_id: str | None = UserParam,
                      db: Session = Depends(get_db)):
     """User questions and Nima's final answers, oldest first (assistant content is Markdown).
     Then set the current conversation to this id. Old proposed-change cards are not included."""
-    scope = AgentScope(partner_id=PARTNER, user_id=user_id, survey_id=survey_id,
+    scope = AgentScope(partner_id=PARTNER, user_id=_person(request, user_id, db), survey_id=survey_id,
                        conversation_id=conversation_id)
     try:
         convo = conversations.get_owned(db, scope)
@@ -145,7 +165,7 @@ def get_conversation(conversation_id: str,
 
 
 @router.post("/index", summary="Re-index the shared search collections", include_in_schema=False)
-def reindex(user_id: str = UserParam, db: Session = Depends(get_db)):
+def reindex(user_id: str | None = UserParam, db: Session = Depends(get_db)):
     """Not needed in normal use: the server fills these lists by itself at startup when
     they are missing or out of date. Kept for a manual re-fill."""
     return {"indexed": index_catalogue(db)}
