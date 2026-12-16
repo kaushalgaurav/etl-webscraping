@@ -117,7 +117,8 @@ def _new_file(batch: UploadBatch, position: int, name: str, size: int) -> Upload
     return file
 
 
-def create_batch(db: Session, files: list[dict]) -> tuple[UploadBatch, list[UploadFile]]:
+def create_batch(db: Session, files: list[dict],
+                 survey_id: int | None = None) -> tuple[UploadBatch, list[UploadFile]]:
     """Open a batch for the announced files ({name, size} each). The links are made by the
     caller from the rows' keys; nothing reaches storage here."""
     checked = _checked_names(files)
@@ -126,7 +127,8 @@ def create_batch(db: Session, files: list[dict]) -> tuple[UploadBatch, list[Uplo
     if waiting >= settings.upload_max_pending:
         raise UploadBusy("Too many uploads are waiting to start; try again in a while.")
     now = utcnow()
-    batch = UploadBatch(status="uploading", blocked=[], created_at=now, expires_at=hold_until(now))
+    batch = UploadBatch(status="uploading", blocked=[], created_at=now, expires_at=hold_until(now),
+                        survey_id=survey_id)
     db.add(batch)
     db.flush()
     rows = [_new_file(batch, position, name, size)

@@ -23,6 +23,8 @@ class ScrapeScan(WebTableBase, Base):
     # running | done | failed | importing | imported
     status: Mapped[str] = mapped_column(String(16), default="running")
     job_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # The survey whose page started the search (from the caller's note; spec 2026-12-16 §7.4).
+    survey_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     options: Mapped[dict] = mapped_column(JSON, default=dict)
     summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # "Couldn't read" entries: {"what", "code", "message", "suggestion"}

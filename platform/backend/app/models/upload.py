@@ -27,6 +27,8 @@ class UploadBatch(WebTableBase, Base):
     blocked: Mapped[list] = mapped_column(JSON, default=list)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # The survey whose page opened the batch (from the caller's note; spec 2026-12-16 §7.4).
+    survey_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # None once saved: a saved batch is provenance and is kept.
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

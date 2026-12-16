@@ -7,7 +7,7 @@ real queue (Redis/Celery) without changing callers.
 """
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, String, Text
+from sqlalchemy import JSON, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -22,6 +22,9 @@ class Job(Base):
     status: Mapped[str] = mapped_column(String(16), default="queued")  # queued|running|succeeded|failed
     source_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
     dataset_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # The survey the job works for (MYSQL-A survey.id), so GET /jobs/{id} can be checked against
+    # the caller's note (spec 2026-12-16 §7.4). None for jobs about no survey.
+    survey_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     # Human-readable progress, updated as the job runs ("page 12/33, 60000 rows").
     progress: Mapped[str | None] = mapped_column(Text, nullable=True)
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)

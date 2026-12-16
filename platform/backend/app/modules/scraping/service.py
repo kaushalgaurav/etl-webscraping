@@ -46,7 +46,8 @@ def hold_until(start: datetime) -> datetime:
     return start + timedelta(hours=settings.scrape_hold_hours)
 
 
-def create_scan(db: Session, url: str, include_files: bool, render: str = "auto") -> ScrapeScan:
+def create_scan(db: Session, url: str, include_files: bool, render: str = "auto",
+                survey_id: int | None = None) -> ScrapeScan:
     url = (url or "").strip()
     try:
         safety.check_url(url)
@@ -55,7 +56,7 @@ def create_scan(db: Session, url: str, include_files: bool, render: str = "auto"
     purge_expired(db)
     now = utcnow()
     scan = ScrapeScan(url=url, status="running", options={"include_files": include_files, "render": render},
-                      blocked=[], created_at=now, expires_at=hold_until(now))
+                      blocked=[], created_at=now, expires_at=hold_until(now), survey_id=survey_id)
     db.add(scan)
     db.commit()
     db.refresh(scan)

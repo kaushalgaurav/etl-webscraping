@@ -61,17 +61,34 @@ def reap_orphaned_jobs(db: Session) -> int:
     return len(orphans)
 
 
+def _whole_number(value) -> int | None:
+    """An int (or digits as text) → int; anything else (None, "x", True) → None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
 def enqueue(
-    db: Session, job_type: str, source_id: str | None = None, payload: dict | None = None
+    db: Session, job_type: str, source_id: str | None = None, payload: dict | None = None,
+    survey_id: int | None = None,
 ) -> Job:
     """Create a queued Job row and hand it to the worker pool.
 
     `payload` carries request parameters for jobs not tied to a registered
     source (e.g. POST /ingest/fetch). It is echoed into `result.request` so
     the job shows what it was asked to do.
+
+    The job's survey (checked against the caller's note on GET /jobs/{id}) is `survey_id`
+    when given, else the payload's `survey_id` when it is a whole number.
     """
+    if survey_id is None:
+        survey_id = _whole_number((payload or {}).get("survey_id"))
     job = Job(
-        job_type=job_type, source_id=source_id, status="queued",
+        job_type=job_type, source_id=source_id, status="queued", survey_id=survey_id,
         result={"request": payload} if payload else None,
     )
     db.add(job)
