@@ -122,6 +122,17 @@ class Settings(BaseSettings):
     # Nimbli's row in the partners table (that table lives outside this
     # backend). A request or job that names no partner belongs to Nimbli.
     default_partner_id: int = 1
+    # Login check (app/core/access.py; spec docs/superpowers/specs/2026-12-16-service-authentication-design.md).
+    # Every call must carry Laravel's signed note. off = no checks (local development, tests);
+    # report = check and log what would be refused, let it through (the switch-over); enforce =
+    # refuse. Default enforce: a server without keys refuses instead of quietly staying open.
+    auth_mode: Literal["off", "report", "enforce"] = "enforce"
+    # Public halves of Laravel's signing keys, "kid:base64[,kid:base64]" (scripts/make_service_keys.py).
+    auth_public_keys: str = ""
+    # The `aud` a note must carry to be accepted here.
+    auth_audience: str = "etl"
+    # /docs, /redoc and /openapi.json; false on the server so the endpoint list isn't public.
+    api_docs: bool = True
     workflow_scheduler_enabled: bool = True
     workflow_tick_seconds: int = 60
     workflow_timezone: str = "Asia/Kolkata"
