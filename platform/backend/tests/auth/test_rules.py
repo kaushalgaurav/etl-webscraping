@@ -199,3 +199,12 @@ def test_rule_object_kinds_exist():
         kinds = [rule.obj] if rule.obj else []
         kinds += [kind for _, kind in rule.body_objects + rule.query_objects]
         assert set(kinds) <= KINDS, key
+
+
+def test_frontend_guide_lists_every_rule():
+    """docs/frontend-guide.md §11 tells the portal what each call's note must carry: kept in step."""
+    from pathlib import Path
+    from app.core.access_rules import RULES
+    guide = (Path(__file__).resolve().parents[2] / "docs/frontend-guide.md").read_text()
+    missing = [f"{m} {p}" for m, p in RULES if f"| `{m} {p}` |" not in guide]
+    assert not missing, f"Add these calls to docs/frontend-guide.md §11: {missing}"

@@ -48,6 +48,8 @@ The API is deployed under `/etl`. Every path below is relative to it:
   `user_id` never moves anything.
 - Nima's `user_id` query parameter is read only while the portal moves to notes (with the login
   check off); with a note, the person is always the note's `sub`.
+- The portal's complete list of changes (which survey and access each call's note needs, links
+  the browser opens, errors to show, the switch-over) is **§11**.
 - **Do not send `partner_id`** anywhere. White-label is postponed; every request works on
   Nimbli's data. (If an old screen still sends it, the server ignores it.) Responses no
   longer contain `partner_id`.
@@ -992,8 +994,8 @@ Disable both buttons while the call runs. Errors:
 
 > **2026-12-15: Save without forms** — see §10 (proposals, `fill_merged`, `years_in_headings`, calendar and part years).
 
-**Authentication (2026-12-16)**: every call needs the signed note, §0 and
-`docs/service-auth-contract.md`. `/jobs`, `/datasets`, `/scrape/scans` take `survey_id`.
+**Authentication (2026-12-16)**: every call needs the signed note: §11 (complete list),
+§0 and `docs/service-auth-contract.md`. `/jobs`, `/datasets`, `/scrape/scans` take `survey_id`.
 
 **Removed**
 - `partner_id` query parameter on every `/workflows` and `/agent` call. Stop sending it.
@@ -1194,3 +1196,251 @@ only need **Clean + master** pressed again.
 - Settings: `PLATFORM_SCRAPE_SUGGEST_CHOICES` (default true; the assistant fills open choices), `PLATFORM_SCRAPE_SUGGEST_CHOICES_MAX` (20 tables per reading).
 - **Known limits:** Auto refresh does not yet remember `fill_merged` / `years_in_headings` for Website tables; joined tables cannot be un-joined;
   a long part note (over 40 characters) fails to save on Postgres.
+
+
+## 11. Authentication (2026-12-16): what the portal changes
+
+The backend now refuses every call that doesn't carry a **signed note** from the portal. This
+section is the portal team's complete list of changes. The note's exact format (claims, keys,
+a test note) is in `docs/service-auth-contract.md`; the design and reasons are in
+`docs/superpowers/specs/2026-12-16-service-authentication-design.md`.
+
+### 11.1 In short
+```
+Browser ──login cookie──▶ Laravel ──Authorization: Bearer <note>──▶ backend at 127.0.0.1
+                          1. who is this? (its own login)            checks the note,
+                          2. may they open survey 636? view or edit?  then refuses anything
+                             (its own rule; no → 403, no note)        outside the note's survey
+                          3. signs a note valid for 60 s
+```
+- The browser never calls the backend. Every address the browser loads is a Laravel route; Laravel
+  calls the backend from its server, at the **local** address. The public `/etl` address is
+  being closed (deployment guide, step 4), so anything still loaded from `https://<host>/etl/...`
+  by a browser will stop working then.
+- Only Laravel holds the private key. The backend holds the public half and can check a note but
+  never make one.
+
+### 11.2 What the note says
+| Claim | Put in |
+|---|---|
+| `iss` / `aud` | `"nimbli-portal"` / `"etl"` |
+| `sub` | the logged-in person's MYSQL-A `users.id`, as text (`"113"`) |
+| `role` | `"admin"` for the super admin, `"user"` for everyone else; `"system"` for a background task (then `sub: "system:<task>"`) |
+| `survey` | the survey the call is about (MYSQL-A `survey.id`), or `null` for a call about no survey |
+| `access` | `"view"` or `"edit"`, from your survey rule; `null` exactly when `survey` is `null` |
+| `iat` / `exp` | now / now + 60 |
+| `jti` | a fresh UUID per note |
+| `legacy_user` | optional, Nima calls only, during the switch-over: the person's old Nima `user_id` (§11.5) |
+
+Signing in PHP (`firebase/php-jwt` 6.x, EdDSA, needs PHP's `sodium`): see the contract file §3.
+
+### 11.3 What Laravel builds
+1. **One note maker**, e.g. `ServiceNote::for(User $user, ?Survey $survey)`. It runs Nimbli's own
+   survey rule first (owner, assigned user, shared workspace, parent account, admin: whatever the
+   portal's real rule is) and makes **no note** for a survey the person can't open. It sets
+   `access` from the same rule.
+2. **One client**, e.g. `Http::etl()`, that every `/etl-ingest/...` route uses. It always attaches
+   a fresh note and calls `http://127.0.0.1:<port>` (the server's local address; ask the server
+   team for the port). No route calls the backend any other way.
+3. **Each route passes the survey it is about**: the same number it puts in the address or body.
+   A route that forwards the browser's request must still take the survey from the page's
+   survey, not from what the browser sent.
+4. **Background tasks** (queue workers polling jobs, report sharing) use `role: "system"`,
+   `sub: "system:<task name>"` and their survey.
+5. **Never** log a note, store it, or send it to the browser.
+
+### 11.4 Which survey and access each call needs
+"The survey in the call" = the `survey_id` in the address, query or JSON body (also
+`config.survey_id` for Auto refresh). A call naming a different survey than the note gets
+`403 survey_mismatch`. "Belongs to" = the backend looks the object up and compares its survey.
+A call not listed here doesn't exist; a new endpoint is added here in the same change.
+
+| Call | What the note must carry |
+|---|---|
+| `GET /health` | no note needed |
+| `GET /dashboards/maps/{name}.geojson` | no note needed |
+| `GET /dashboard-report/designs` | no note needed |
+| `GET /dashboard-report/designs/{key}/{which}.png` | no note needed |
+| `GET /connectors` | any valid note (`survey` may be null) |
+| `GET /census/districts` | any valid note (`survey` may be null) |
+| `GET /census/geosearch` | any valid note (`survey` may be null) |
+| `GET /kpi/catalog` | any valid note (`survey` may be null) |
+| `GET /ai-data/columns` | any valid note (`survey` may be null) |
+| `GET /warehouse/web/years` | any valid note (`survey` may be null) |
+| `GET /sources` | any valid note (`survey` may be null) |
+| `POST /ingest/probe` | any valid note (`survey` may be null) |
+| `POST /ingest/url` | any valid note (`survey` may be null) |
+| `POST /ingest/upload` | any valid note (`survey` may be null) |
+| `POST /dashboards/{survey_id}/view` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `POST /dashboards/{survey_id}/panel` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /dashboards/{survey_id}/filters` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /dashboards/{survey_id}/figures` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /dashboards/{survey_id}/config` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /dashboards/{survey_id}/forecast` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /dashboards/{survey_id}/export.csv` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `PATCH /dashboards/{survey_id}/config` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `POST /dashboards/{survey_id}/prepare` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `POST /dashboards/{survey_id}/forecast` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `GET /dashboard-report/options` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `POST /dashboard-report/summary` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /dashboard-report/reports` | `survey` = the call's `survey_id` (send it), `view` |
+| `POST /dashboard-report/reports` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /dashboard-report/reports/{job_id}` | `survey` = the survey the job (report job) belongs to, `view` |
+| `GET /dashboard-report/reports/{job_id}/all.zip` | `survey` = the survey the job (report job) belongs to, `view` |
+| `GET /dashboard-report/reports/{job_id}/files/{name}.pdf` | `survey` = the survey the job (report job) belongs to, `view` |
+| `GET /dashboard-report/translations` | `role: admin` only |
+| `PATCH /dashboard-report/translations/{translation_id}` | `role: admin` only |
+| `GET /kpi` | `survey` = the call's `survey_id` (send it), `view` |
+| `POST /kpi/aggregate` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `POST /kpi/compute` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `POST /kpi/dimensions` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /kpi/dashboard` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /kpi/suggestions` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `POST /kpi` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `POST /kpi/generate` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `POST /kpi/suggestions` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `POST /kpi/added` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `DELETE /kpi/added/{kpi_id}` | `survey` = the survey the added KPI belongs to, `edit` |
+| `GET /kpi/{kpi_id}` | `survey` = the survey the KPI request belongs to, `view` |
+| `GET /kpi/{kpi_id}/export/pdf` | `survey` = the survey the KPI request belongs to, `view` |
+| `POST /ingest/fetch` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `POST /datasets/merge` | `survey` = the survey in the call (or the page's survey when the call names none), `edit`; every `dataset_ids`, `web_tables`, `upload_tables` must be that survey's |
+| `POST /datasets/merge/clean` | `survey` = the survey in the call (or the page's survey when the call names none), `edit`; without `survey_id`: admin only |
+| `GET /datasets/merge` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /datasets/merge/clean` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /datasets` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /datasets/{dataset_id}` | `survey` = the survey the dataset belongs to, `view` |
+| `GET /datasets/{dataset_id}/rows` | `survey` = the survey the dataset belongs to, `view` |
+| `POST /exports/csv` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /jobs` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /jobs/{job_id}` | `survey` = the survey the job (report job) belongs to, `view` |
+| `GET /warehouse/{connector}` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /warehouse/{connector}/rows` | `survey` = the call's `survey_id` (send it), `view` ; `job_id` must be that survey's |
+| `GET /warehouse/{connector}/quality` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /warehouse/web/tables` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /warehouse/web/state-values` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /warehouse/upload/tables` | `survey` = the call's `survey_id` (send it), `view` |
+| `POST /warehouse/{connector}/clean` | `survey` = the survey in the call (or the page's survey when the call names none), `edit`; without `survey_id`: admin only |
+| `POST /warehouse/{connector}/master` | `survey` = the survey in the call (or the page's survey when the call names none), `edit`; without `survey_id`: admin only |
+| `POST /warehouse/{connector}/rebuild` | `survey` = the survey in the call (or the page's survey when the call names none), `edit`; without `survey_id`: admin only |
+| `POST /warehouse/{connector}/export` | `survey` = the survey in the call (or the page's survey when the call names none), `edit`; without `survey_id`: admin only; every `job_id`, `dataset_ids` must be that survey's |
+| `PATCH /warehouse/web/tables/{web_table_id}` | `survey` = the survey the Website table belongs to, `edit` |
+| `PATCH /warehouse/upload/tables/{upload_table_id}` | `survey` = the survey the uploaded table belongs to, `edit` |
+| `POST /scrape/scan` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `GET /scrape/scans` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /scrape/scans/{scan_id}` | `survey` = the survey the Website search belongs to, `view` |
+| `GET /scrape/scans/{scan_id}/findings/{finding_id}/rows` | `survey` = the survey the Website search belongs to, `view` |
+| `GET /scrape/scans/{scan_id}/findings/{finding_id}/download` | `survey` = the survey the Website search belongs to, `view` |
+| `DELETE /scrape/scans/{scan_id}` | `survey` = the survey the Website search belongs to, `edit` |
+| `POST /scrape/scans/{scan_id}/import` | `survey` = the survey the Website search belongs to, `edit` |
+| `POST /uploads` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `GET /uploads/{upload_id}` | `survey` = the survey the upload batch belongs to, `view` |
+| `GET /uploads/{upload_id}/files/{file_id}` | `survey` = the survey the upload batch belongs to, `view` |
+| `GET /uploads/{upload_id}/findings/{finding_id}/rows` | `survey` = the survey the upload batch belongs to, `view` |
+| `POST /uploads/{upload_id}/start` | `survey` = the survey the upload batch belongs to, `edit` |
+| `POST /uploads/{upload_id}/files/{file_id}/local` | `survey` = the survey the upload batch belongs to, `edit` |
+| `POST /uploads/{upload_id}/import` | `survey` = the survey the upload batch belongs to, `edit` |
+| `DELETE /uploads/{upload_id}` | `survey` = the survey the upload batch belongs to, `edit` |
+| `POST /ai-data/fetch` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `POST /ai-data/rebuild` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `GET /ai-data/fetches` | `survey` = the call's `survey_id` (send it), `view` |
+| `GET /ai-data/indicators` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /ai-data/warehouse` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /ai-data/warehouse/rows` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /ai-data/export` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /ai-data/fetches/{fetch_id}` | `survey` = the survey the Gemini fetch belongs to, `view` |
+| `GET /ai-data/fetches/{fetch_id}/download` | `survey` = the survey the Gemini fetch belongs to, `view` |
+| `DELETE /ai-data/fetches/{fetch_id}` | `survey` = the survey the Gemini fetch belongs to, `edit` |
+| `GET /workflows` | `survey` = the call's `survey_id` (send it), `view` |
+| `POST /workflows` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `POST /workflows/etl_refresh/adopt` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `GET /workflows/{workflow_id}` | `survey` = the survey the Auto refresh belongs to, `view` |
+| `GET /workflows/{workflow_id}/runs` | `survey` = the survey the Auto refresh belongs to, `view` |
+| `GET /workflows/{workflow_id}/snapshots` | `survey` = the survey the Auto refresh belongs to, `view` |
+| `GET /workflows/{workflow_id}/sources/available` | `survey` = the survey the Auto refresh belongs to, `view` |
+| `PUT /workflows/{workflow_id}` | `survey` = the survey the Auto refresh belongs to, `edit` |
+| `POST /workflows/{workflow_id}/run` | `survey` = the survey the Auto refresh belongs to, `edit` |
+| `POST /workflows/{workflow_id}/sources` | `survey` = the survey the Auto refresh belongs to, `edit` |
+| `DELETE /workflows/{workflow_id}/sources/{key}` | `survey` = the survey the Auto refresh belongs to, `edit` |
+| `GET /workflows/runs/{run_id}` | `survey` = the survey the refresh run belongs to, `view` |
+| `GET /workflows/runs/{run_id}/report.pdf` | `survey` = the survey the refresh run belongs to, `view` |
+| `POST /agent/chat` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /agent/conversations` | the person's own chats (`sub`) |
+| `GET /agent/conversations/{conversation_id}` | the person's own chat (`sub`) |
+| `POST /agent/actions/{action_id}/approve` | the person's own proposal (`sub`), `edit` on its survey |
+| `POST /agent/actions/{action_id}/reject` | the person's own proposal (`sub`), `edit` on its survey |
+| `POST /agent/index` | `role: admin` only |
+| `POST /sources` | `role: admin` only |
+| `POST /sources/seed` | `role: admin` only |
+| `POST /sources/run-all` | `role: admin` only |
+| `POST /sources/{source_id}/run` | `role: admin` only |
+
+### 11.5 Calls that changed
+- **Lists need the survey now** (non-admins): `GET /jobs?survey_id=`, `GET /datasets?survey_id=`,
+  `GET /scrape/scans?survey_id=`, `GET /kpi?survey_id=`, `GET /workflows?survey_id=`,
+  `GET /ai-data/fetches?survey_id=`, `GET /dashboard-report/reports?survey_id=`,
+  `GET /datasets/merge?survey_id=`, `POST /exports/csv?survey_id=` and every `GET /warehouse/...`
+  read. Without it: `403 survey_required`.
+- **`POST /scrape/scan` and `POST /uploads`** take their survey from the note (there is no body
+  field): make the note for the survey whose Fetch Data page the person is on.
+- **Warehouse Clean / master / export / rebuild and `POST /datasets/merge/clean` without
+  `survey_id`** work on every survey: admin only.
+- **Nima:**
+  - The person is the note's `sub`. Stop relying on `?user_id=`; it is read only while the login
+    check is off and never decides who is asking once notes arrive.
+  - **Old chats follow the person once.** Chats were stored under the old `user_id` (user names).
+    During the switch-over, put that old value in the note as `legacy_user`, **built from the
+    logged-in session, never from the browser**; the backend then moves that name's chats and
+    proposals to `sub`, once. Send it on the first Nima calls after the switch (listing chats is
+    enough); it does nothing for a number or for `role: "system"`.
+  - Approve / reject a proposal: only the person it was proposed to, with `edit` on its survey
+    (or the super admin). Others get `403 not_yours` / `edit_required`.
+- **Shared report links** (WhatsApp etc.): share **your own route**. When it is opened, call
+  `GET /dashboard-report/reports/{job_id}/files/{name}.pdf` from your server with a `system` note
+  for the report's survey and send the person to the `Location` it answers (a 5-minute S3 link).
+  Never share our address or a `presigned_url`.
+- **Links the browser opens:**
+  - S3 links (`presigned_url`, design preview pictures, upload `upload.url` with `fields`) go
+    straight to S3 and keep working.
+  - Our own addresses must go through a Laravel route: the original uploaded file
+    (`GET /uploads/{id}/files/{file_id}`, a 302 to S3), the local upload stand-in
+    (`POST /uploads/{id}/files/{file_id}/local`, only on servers without a bucket), map outlines
+    (`GET /dashboards/maps/{name}.geojson`), report PDFs and zips. Your route calls us with a note
+    and passes the answer (or its redirect) on.
+
+### 11.6 Errors and what to show
+Every refusal is `{"detail": "<sentence>", "code": "<code>"}`:
+
+| Status | `code` | What happened | Show |
+|---|---|---|---|
+| 401 | `auth_required`, `auth_invalid` | no note, or a note the backend can't accept | a generic error; log it (setup fault) |
+| 401 | `auth_expired` | note older than its minute | make a fresh note, retry once |
+| 403 | `survey_mismatch`, `survey_required` | the route sent the wrong survey, or none | a generic error; log it (route bug) |
+| 403 | `edit_required` | view-only access | "You can view this survey but not change it." |
+| 403 | `admin_only` | admin endpoint | "Only an administrator can do this." |
+| 403 | `not_yours` | another person's chat or proposal | "This belongs to someone else." |
+| 503 | `auth_not_configured`, `access_unavailable` | the backend can't check right now | "Please try again in a moment."; tell the backend team |
+
+Hide buttons the person can't use (Fetch, Clean, Merge, Save, Auto refresh, Approve) when your
+rule gives them `view`: the backend refuses them anyway.
+
+### 11.7 Switch-over, for the portal team
+These steps line up with the deployment guide (`docs/deploy-guide-service-auth.md`):
+1. The backend is deployed in **watch-only** mode: everything still works without notes, and the
+   backend logs every call it would refuse.
+2. Build §11.3, test it against a test server (a separate key pair made with
+   `scripts/make_service_keys.py`; the published test key in the contract file is ignored by
+   every server), then ship it with the real key.
+3. The backend team watches the log for a full working week. Every logged refusal is either a
+   route still calling without a note, a route sending the wrong survey, or a browser loading our
+   address directly: fix those.
+4. The public `/etl` address is closed and the backend switches to **enforce**. From then on a
+   missing or wrong note is refused.
+5. Later: stop sending `?user_id=` and `legacy_user`.
+
+### 11.8 Checking your notes
+- Decode test: the contract file §6 has a note and its decoded claims; your library must decode it
+  with the test public key at the given "now".
+- Against a test server in watch-only mode, each call writes one line to the backend log:
+  `access decision=allowed …` when the note is right, otherwise the refusal code (for example
+  `decision=survey_mismatch path=/dashboards/{survey_id}/view sub=113 survey=636`).
