@@ -87,4 +87,4 @@ def test_one_migration_head():
     root = Path(__file__).resolve().parents[2]
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["b7e2d4a9c163"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["a6c3e9f1d28b"]
