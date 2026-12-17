@@ -97,6 +97,12 @@ def _ranges(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def written_year(text: str) -> str | None:
+    """The first year or year range of a text as written ("2019-20")."""
+    found = _ranges(text.replace("\n", " "))
+    return found[0][0] if found else None
+
+
 def years(text: str) -> set[str]:
     """Years a text names, normalised: "2019-20" -> "2019-2020", "2021" -> "2021"."""
     return {norm for _, norm in _ranges(text)}

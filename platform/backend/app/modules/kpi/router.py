@@ -24,7 +24,7 @@ from app.models import Dataset, Job, KpiRequest
 from app.modules.agent import limits
 from app.modules.jobs import service as jobs
 from app.modules.dashboard_report.summary import SummaryError
-from app.modules.kpi import suggestions, survey_figures
+from app.modules.kpi import suggestions, survey_figures, template_view
 from app.modules.kpi.service import (WEB_SOURCE, AggregateDimension, AggregateKpi,  # noqa: F401
                                       AggregateSource, KpiAggregateRequest,
                                       aggregate_for_survey, execute_proposal,
@@ -480,6 +480,38 @@ def survey_indicators(
     """
     try:
         return survey_figures.indicators(db, survey_id, theme=theme, source=source)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/template", responses=errors(e404="The survey has nothing merged."))
+def survey_template(
+    survey_id: int = Query(description="Which survey's coverage to show.", examples=[101]),
+    theme: str | None = Query(default=None, description="Only this template theme."),
+    coverage: Literal["recipe", "proxy", "matched", "not_in_survey", "unavailable"] | None = Query(
+        default=None, description="Only indicators covered this way."),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Sambodhi's 227 template indicators, each saying how *this survey* covers it: the
+    Template Indicators tab's "Sambodhi template" view.
+
+    `coverage`: `recipe` (the fixed Census/HMIS recipe, and this survey has its columns),
+    `proxy` (the recipe's HMIS stand-in for a survey we don't hold), `matched` (a figure of
+    this survey from any source, found by the rules, the assistant or a person: `match` says
+    which and how), `not_in_survey` (a recipe or match exists but this survey lacks the data:
+    `reason`), `unavailable` (nothing answers it: `reason`). A person's match beats the recipe;
+    a match from the survey round the indicator names (an NFHS-5 file for an NFHS-5 indicator)
+    beats the HMIS proxy. `value` is the Dashboard's own (All India or the survey's only state;
+    a matched figure at the indicator's own year when it has it), for `scope_text`;
+    `year_note` says when the value is for another year than the indicator names.
+
+    `{survey_id, summary: {theme: {coverage: n}}, indicators: [{id, theme, name, definition,
+    template_source, status, coverage, unit, value, value_text, scope_text, match: {figure_id,
+    figure_label, source, how, evidence} | null, year_note, reason}], warning?}`. `warning`
+    when the matches table is missing (migration not applied): recipes only.
+    """
+    try:
+        return template_view.template(db, survey_id, theme=theme, coverage=coverage)
     except SummaryError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
