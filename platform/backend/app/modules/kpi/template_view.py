@@ -14,6 +14,7 @@ coverage, in order of preference (spec §5.3):
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
@@ -32,6 +33,9 @@ from app.modules.kpi.survey_figures import source_text
 
 NO_TABLE = "Template matches are off until the dash_template_matches migration is applied."
 GONE = "The matched figure is no longer in this survey's merged data; it comes back when a merge has it again."
+NO_VALUE = "No value in any period of this survey's data."
+NO_THEMES = "No template indicator can be filled from this survey's data yet."
+LIVE = ("recipe", "matched", "proxy")
 _SOURCES = (("_hmis", "HMIS"), ("_census", "Census"))
 
 
@@ -120,26 +124,29 @@ def _rolled_up(ctx: Context, formula: dict) -> tuple[float | None, object | None
         t = {c: overall.get(f"__tpl_{c}") for c in columns}
         if any(fmt.missing(v) or not math.isfinite(float(v)) for v in t.values()):
             continue
-        t = {c: float(v) for c, v in t.items()}
-        scale = float(formula.get("scale") or 1)
-        kind = formula["kind"]
-        if kind == "column":
-            value = t[formula["column"]]
-        elif kind == "sum":
-            value = sum(t.values())
-        elif kind == "ratio":
-            den = t[formula["denominator"]]
-            value = t[formula["numerator"]] / den * scale if den else None
-        elif kind == "ratio_over_difference":
-            den = t[formula["denominator_minuend"]] - t[formula["denominator_subtrahend"]]
-            value = t[formula["numerator"]] / den * scale if den else None
-        elif kind == "ratio_of_difference":
-            den = t[formula["denominator"]]
-            value = (t[formula["minuend"]] - t[formula["subtrahend"]]) / den * scale if den else None
-        else:
-            value = None
-        return value, current
+        return recipe_value(formula, {c: float(v) for c, v in t.items()}), current
     return None, None
+
+
+def recipe_value(formula: dict, t: dict[str, float]) -> float | None:
+    """A recipe's arithmetic over its columns' values (totals, or one place's values);
+    a zero base gives None."""
+    scale = float(formula.get("scale") or 1)
+    kind = formula["kind"]
+    if kind == "column":
+        return t[formula["column"]]
+    if kind == "sum":
+        return sum(t[c] for c in formula["columns"])
+    if kind == "ratio":
+        den = t[formula["denominator"]]
+        return t[formula["numerator"]] / den * scale if den else None
+    if kind == "ratio_over_difference":
+        den = t[formula["denominator_minuend"]] - t[formula["denominator_subtrahend"]]
+        return t[formula["numerator"]] / den * scale if den else None
+    if kind == "ratio_of_difference":
+        den = t[formula["denominator"]]
+        return (t[formula["minuend"]] - t[formula["subtrahend"]]) / den * scale if den else None
+    return None
 
 
 def _figure_value(ctx: Context, f: Figure, asked: list[str]) -> tuple[float | None, object | None]:
@@ -165,8 +172,44 @@ def _row_value(ctx: Context, value, current, unit: str) -> dict:
             "scope_text": suggestions.scope_text(ctx, current) if current is not None else None}
 
 
-def template(db: Session, survey_id: int, theme: str | None = None, coverage: str | None = None) -> dict:
-    """Raises SummaryError when the survey has nothing merged."""
+@dataclass
+class Cover:
+    """One template indicator in this survey: its `/kpi/template` row, plus what its value came
+    from (Compute values the same thing per place). `figure` = the recipe's or match's Dashboard
+    figure; `formula` (with no figure) = a recipe rolled up from its columns; `current` = the
+    period of the value."""
+    row: dict
+    figure: Figure | None = None
+    formula: dict | None = None
+    current: object | None = None
+    identity: bool = False
+
+
+@dataclass
+class Covers:
+    ctx: Context
+    items: list[Cover]
+    table_missing: bool
+
+
+def counts(c: Cover) -> bool:
+    """Does this indicator make its theme one this survey supports? (filled, with a value;
+    place-name rows never count)"""
+    return not c.identity and c.row["coverage"] in LIVE and c.row["value"] is not None
+
+
+def supported_themes(items: list[Cover]) -> list[str]:
+    """Themes with at least one filled indicator, in template order."""
+    out: list[str] = []
+    for c in items:
+        if counts(c) and c.row["theme"] not in out:
+            out.append(c.row["theme"])
+    return out
+
+
+def covers(db: Session, survey_id: int) -> Covers:
+    """Every template indicator's coverage in this survey. Raises SummaryError when the survey
+    has nothing merged."""
     ctx = dashboard_context.get_context(db, survey_id)
     meanings = meaning.load(db, survey_id, ctx.figures)
     to_id = {m.key: fid for fid, m in meanings.items()}
@@ -178,7 +221,7 @@ def template(db: Session, survey_id: int, theme: str | None = None, coverage: st
         if r.status == "active":
             by_entry.setdefault(r.indicator_id, []).append(r)
 
-    rows, summary = [], {}
+    items: list[Cover] = []
     for entry in load_catalog():
         formula = entry.get("formula")
         columns = tm.recipe_columns(formula)
@@ -198,13 +241,16 @@ def template(db: Session, survey_id: int, theme: str | None = None, coverage: st
                "status": entry["status"], "coverage": cov, "unit": entry.get("unit") or "",
                "value": None, "value_text": None, "scope_text": None, "match": None,
                "year_note": None, "reason": None}
+        item = Cover(row=row)
         if tm.is_identity(entry):
+            item.identity = True
             row.update(coverage="recipe" if _has_places(ctx, entry) else "unavailable", value_text="Place names")
         elif cov == "matched":
             r = {"person": person, "named": named, "other": other}[which]
             f = ctx.by_id[to_id[r.figure_key]]
             asked = [norm for norm in tm.years(entry["name"].replace("\n", " "))]
             value, current = _figure_value(ctx, f, asked)
+            item.figure, item.current = f, current
             row.update(unit=f.unit, **_row_value(ctx, value, current, f.unit),
                        match={"figure_id": f.id, "figure_label": meanings[f.id].label,
                               "source": source_text(f), "how": r.how, "evidence": r.evidence})
@@ -218,12 +264,13 @@ def template(db: Session, survey_id: int, theme: str | None = None, coverage: st
                 view = suggestions.views(ctx, [f]).get(f.id)
                 value, current = (view[1], view[0]) if view else (None, None)
                 unit = f.unit
+                item.figure = f
             else:
                 value, current = _rolled_up(ctx, formula)
                 unit = formula.get("unit") or ""
+                item.formula = formula
+            item.current = current
             row.update(unit=unit, **_row_value(ctx, value, current, unit))
-            if value is None:
-                row["reason"] = "No value in any period of this survey's data."
         elif gone:
             row.update(coverage="not_in_survey", reason=GONE)
         elif columns:
@@ -231,7 +278,24 @@ def template(db: Session, survey_id: int, theme: str | None = None, coverage: st
                        reason=missing_reason([c for c in columns if c not in ctx.filled], ctx.filled))
         else:
             row.update(coverage="unavailable", reason=entry.get("reason"))
+        if not item.identity and row["coverage"] in LIVE and row["value"] is None:
+            row.update(coverage="not_in_survey", reason=NO_VALUE)
+        items.append(item)
+    return Covers(ctx=ctx, items=items, table_missing=stored is None)
+
+
+def template(db: Session, survey_id: int, theme: str | None = None, coverage: str | None = None) -> dict:
+    """Raises SummaryError when the survey has nothing merged. `summary` counts only the themes
+    this survey supports (`supported_themes`); `indicators` keeps every indicator, so an admin can
+    still pick a column for one in a theme nothing fills yet."""
+    cv = covers(db, survey_id)
+    themes = set(supported_themes(cv.items))
+    rows, summary = [], {}
+    for c in cv.items:
+        row = c.row
         rows.append(row)
+        if row["theme"] not in themes:
+            continue
         bucket = summary.setdefault(row["theme"], {})
         bucket[row["coverage"]] = bucket.get(row["coverage"], 0) + 1
 
@@ -240,6 +304,6 @@ def template(db: Session, survey_id: int, theme: str | None = None, coverage: st
     if coverage:
         rows = [r for r in rows if r["coverage"] == coverage]
     out = {"survey_id": survey_id, "summary": summary, "indicators": rows}
-    if stored is None:
+    if cv.table_missing:
         out["warning"] = NO_TABLE
     return out

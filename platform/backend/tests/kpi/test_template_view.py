@@ -63,11 +63,32 @@ def test_missing_reason_when_a_source_is_not_merged():
         "HMIS isn't merged in this survey."
 
 
-def test_counts_per_theme(db, census_hmis):
+def test_only_supported_themes(db, census_hmis):
     sid, _ = census_hmis
     out = template_view.template(db, sid)
-    assert len(out["indicators"]) == 227
-    assert sum(sum(v.values()) for v in out["summary"].values()) == 227
+    live = {r["theme"] for r in out["indicators"]
+            if r["coverage"] in ("recipe", "matched", "proxy") and r["value"] is not None
+            and r["value_text"] != "Place names"}
+    assert set(out["summary"]) == live
+    assert "Communicable diseases" not in out["summary"]
+    assert len(out["indicators"]) == 227   # every row stays listed, so a column can still be picked
+    assert sum(sum(v.values()) for v in out["summary"].values()) == \
+        sum(1 for r in out["indicators"] if r["theme"] in live)
+
+
+def test_recipe_without_any_value_is_not_in_survey(db, census_hmis, monkeypatch):
+    sid, _ = census_hmis
+    monkeypatch.setattr(template_view, "_recipe_figure", lambda ctx, formula: None)
+    monkeypatch.setattr(template_view, "_rolled_up", lambda ctx, formula: (None, None))
+    row = _rows(template_view.template(db, sid))[YOUNG]
+    assert row["coverage"] == "not_in_survey" and row["reason"] == template_view.NO_VALUE
+
+
+def test_recipe_value_arithmetic():
+    rv = template_view.recipe_value
+    assert rv({"kind": "ratio", "numerator": "a", "denominator": "b", "scale": 100}, {"a": 1, "b": 4}) == 25
+    assert rv({"kind": "ratio", "numerator": "a", "denominator": "b"}, {"a": 1, "b": 0}) is None
+    assert rv({"kind": "sum", "columns": ["a", "b"]}, {"a": 1, "b": 2}) == 3
 
 
 def test_precedence():

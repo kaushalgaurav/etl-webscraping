@@ -101,9 +101,10 @@ computable" and Compute would fill it with empty columns.)*
 
 ### 5.3 Template view: `GET /kpi/template` follows the same themes
 
-`summary` keeps only supported themes. `indicators` lists only indicators of supported themes (all
-their coverage values, including `not_in_survey` and `unavailable`, so an admin still sees what a
-supported theme lacks). `theme=` naming an unsupported theme returns an empty list.
+`summary` keeps only supported themes. `indicators` still lists all 227 *(changed while building:
+hiding the rows of unsupported themes made "Pick another column" impossible for an indicator in a
+theme nothing fills yet, e.g. Stunting under Nutrition for survey 1)*; `theme=` filters as before.
+The portal's theme drop-down uses the `summary` keys.
 
 ### 5.4 Compute: `POST /kpi/compute`
 
