@@ -12,19 +12,21 @@ Dashboard figure. The model calls run as background jobs (202 + GET /jobs/{id}).
 """
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.constants.kpi_catalog import load_catalog
 from app.db.session import get_db
 from app.modules.kpi import dynamic, explorer, indicators
+from app.core import access
 from app.core.api_docs import errors
 from app.models import Dataset, Job, KpiRequest
 from app.modules.agent import limits
 from app.modules.jobs import service as jobs
 from app.modules.dashboard_report.summary import SummaryError
-from app.modules.kpi import suggestions, survey_figures, template_view
+from app.modules.kpi import (suggestions, survey_figures, template_corrections, template_store,
+                             template_view)
 from app.modules.kpi.service import (WEB_SOURCE, AggregateDimension, AggregateKpi,  # noqa: F401
                                       AggregateSource, KpiAggregateRequest,
                                       aggregate_for_survey, execute_proposal,
@@ -514,6 +516,39 @@ def survey_template(
         return template_view.template(db, survey_id, theme=theme, coverage=coverage)
     except SummaryError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+class TemplateCorrection(BaseModel):
+    survey_id: int = Field(examples=[101])
+    indicator_id: str = Field(description="A template indicator's `id` (from `GET /kpi/template`).")
+    figure_id: str | None = Field(
+        description="A figure of this survey (`figure_id` from `GET /kpi/indicators`) = use this one; "
+                    "`null` = the current match is wrong (no run gives that figure back); "
+                    '`"auto"` = forget the corrections, the next run decides.')
+
+
+@router.patch("/template/matches",
+              responses=errors(e404="No such indicator, or the figure isn't in this survey; or nothing merged.",
+                               e409="`null` sent but the indicator has no match to mark wrong.",
+                               e503="The dash_template_matches migration isn't applied."))
+def correct_template_match(body: TemplateCorrection, request: Request,
+                           db: Session = Depends(get_db)) -> dict:
+    """Correct how a template indicator is covered in this survey (Wrong match / Pick another
+    column / back to automatic). A person's choice beats the fixed recipe and is never
+    overwritten by a run; it survives re-merges and table renames. Answers the indicator's
+    row as `GET /kpi/template` gives it."""
+    caller = access.caller_of(request)
+    try:
+        return template_corrections.correct(db, body.survey_id, body.indicator_id, body.figure_id,
+                                            user=caller.sub if caller else None)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except template_corrections.NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except template_corrections.NothingToReject as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except template_store.TableMissing as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 class TemplateMatchRequest(BaseModel):

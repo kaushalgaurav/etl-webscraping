@@ -1314,6 +1314,7 @@ A call not listed here doesn't exist; a new endpoint is added here in the same c
 | `POST /kpi/suggestions` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
 | `POST /kpi/added` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
 | `POST /kpi/template/match` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
+| `PATCH /kpi/template/matches` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
 | `DELETE /kpi/added/{kpi_id}` | `survey` = the survey the added KPI belongs to, `edit` |
 | `GET /kpi/{kpi_id}` | `survey` = the survey the KPI request belongs to, `view` |
 | `GET /kpi/{kpi_id}/export/pdf` | `survey` = the survey the KPI request belongs to, `view` |
