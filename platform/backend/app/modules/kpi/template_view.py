@@ -346,7 +346,7 @@ def template(db: Session, survey_id: int, theme: str | None = None, coverage: st
     for c in cv.items:
         row = c.row
         rows.append(row)
-        if row["theme"] not in themes:
+        if row["theme"] not in themes or c.identity:
             continue
         bucket = summary.setdefault(row["theme"], {})
         bucket[row["coverage"]] = bucket.get(row["coverage"], 0) + 1

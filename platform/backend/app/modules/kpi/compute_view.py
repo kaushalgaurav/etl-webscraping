@@ -45,7 +45,9 @@ def _number(v) -> float | None:
 
 
 def _plain(v):
-    """numpy scalars -> plain Python (a unique_id stays an int)."""
+    """numpy scalars -> plain Python (a unique_id stays an int); missing -> None."""
+    if fmt.missing(v):
+        return None
     if hasattr(v, "item"):
         v = v.item()
     if isinstance(v, float) and v.is_integer():
@@ -153,7 +155,7 @@ def compute(db: Session, survey_id: int, themes: list[str] | None, shape: str) -
     rest = [c for c in in_themes if not tv.counts(c)]
 
     level = "district" if ctx.df is not None and not ctx.df.empty else "state"
-    places = _places(ctx, level)
+    places = _places(ctx, level) if cols else []
     values, spread = _values(ctx, cols, level, places) if cols else ({}, set())
     entries = {e["id"]: e for e in load_catalog()}
     names = column_names(cols)

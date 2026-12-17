@@ -129,3 +129,22 @@ def test_compute_endpoint_wide(db, census_hmis):  # noqa: F811
 
 def test_compute_nothing_merged_is_404():
     assert client.post("/kpi/compute", json={"survey_id": new_survey()}).status_code == 404
+
+
+def test_district_without_census_codes_gives_null_ids(db, monkeypatch):
+    import json
+    df = h.merged_frame()
+    df["state_id_census"] = df["unique_id"] // 100
+    df["district_id_census"] = df["unique_id"] % 100
+    df.loc[df["unique_id"] == 1028, ["state_id_census", "district_id_census"]] = float("nan")
+    sid, ctx = next(_ids), h.context(df)
+    monkeypatch.setattr(dashboard_context, "get_context", lambda db, s: ctx)
+    out = compute_view.compute(db, sid, ["Demographic"], "wide")
+    patna = next(r for r in out["rows"] if r["unique_id"] == 1028)
+    assert patna["state_id"] is None and patna["district_id"] is None
+    json.dumps(out, allow_nan=False)
+
+
+def test_wide_with_no_columns_has_no_rows(db, census_hmis):  # noqa: F811
+    sid, _ = census_hmis
+    assert compute_view.compute(db, sid, ["HRH"], "wide")["rows"] == []

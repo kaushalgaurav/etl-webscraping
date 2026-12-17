@@ -73,7 +73,9 @@ def test_only_supported_themes(db, census_hmis):
     assert "Communicable diseases" not in out["summary"]
     assert len(out["indicators"]) == 227   # every row stays listed, so a column can still be picked
     assert sum(sum(v.values()) for v in out["summary"].values()) == \
-        sum(1 for r in out["indicators"] if r["theme"] in live)
+        sum(1 for r in out["indicators"] if r["theme"] in live and r["value_text"] != "Place names")
+    counts = template_view.theme_counts(template_view.covers(db, sid).items)
+    assert {t: {k: n for k, n in c["detail"].items() if n} for t, c in counts.items()} == out["summary"]
 
 
 def test_recipe_without_any_value_is_not_in_survey(db, census_hmis, monkeypatch):
