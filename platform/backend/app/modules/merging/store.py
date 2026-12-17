@@ -175,6 +175,8 @@ def _address_value(column: str, value):
             raise StoreError(f"{column} {value!r} is not a number.") from None
     if column == "_ingested_at":
         return _utc_clock(value).to_pydatetime()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))  # a year read as a number: "2019", never "2019.0"
     return str(value)
 
 
@@ -305,34 +307,56 @@ def _address_param(column: str, value):
     return str(value)
 
 
-# Answers that scan the whole scope (which figures exist), kept until the table gets new rows.
-# Paging through a survey, or exporting it 1,000 rows at a time, then lists its figures once.
+# Answers that scan the whole scope (which figures exist), kept while the rows in that scope stay
+# the same. Paging through a survey, or exporting it 1,000 rows at a time, then lists its figures
+# once. "The same" is the scope's row count, newest id and sum of ids: the table's newest id alone
+# missed a re-merge that committed ids below another survey's newer rows (Postgres hands ids out
+# at insert, not at commit) and a survey emptied without new rows (review 2026-12-16).
 _CACHE_SIZE = 256
 _cache: OrderedDict[tuple, tuple] = OrderedDict()
 
 
-def _newest_id(conn, quoted: str):
-    return conn.execute(text(f"SELECT max(id) FROM {quoted}")).scalar()
+def _fingerprint(conn, quoted: str, where: str, params: dict) -> tuple:
+    return tuple(conn.execute(text(f"SELECT count(*), max(t.id), sum(t.id) FROM {quoted} AS t{where}"),
+                              params).one())
 
 
-def _remembered(conn, quoted: str, key: tuple, compute):
+def _remembered(conn, quoted: str, key: tuple, compute, where: str = "", params: dict | None = None):
     key = (str(conn.engine.url), quoted, *key)
-    newest = _newest_id(conn, quoted)
+    now = _fingerprint(conn, quoted, where, params or {})
     hit = _cache.get(key)
-    if hit is not None and hit[0] == newest:
+    if hit is not None and hit[0] == now:
         _cache.move_to_end(key)
         return hit[1]
     value = compute()
-    _cache[key] = (newest, value)
+    _cache[key] = (now, value)
     while len(_cache) > _CACHE_SIZE:
         _cache.popitem(last=False)
     return value
 
 
+def _names(conn, quoted: str, where: str, params: dict) -> tuple:
+    """Figure names the rows matching `where` carry, in `figure_order` (remembered)."""
+    if conn.dialect.name == "postgresql":
+        sql = f"SELECT DISTINCT jsonb_object_keys(t.{FIGURES_COL}) FROM {quoted} AS t{where}"
+    else:
+        sql = f"SELECT DISTINCT j.key FROM {quoted} AS t, json_each(t.{FIGURES_COL}) AS j{where}"
+    scope = ("names", where, tuple(sorted((k, repr(v)) for k, v in params.items())))
+    return _remembered(conn, quoted, scope,
+                       lambda: tuple(figure_order(r[0] for r in conn.execute(text(sql), params))),
+                       where, params)
+
+
 def _has_figure(conn, quoted: str, figure: str) -> bool:
+    """Any row of the table carries `figure` (another survey's figure filters to no rows, not a 400)."""
     sql = f"SELECT 1 FROM {quoted} AS t WHERE {_figure_sql(conn, 'k', as_text=True)} IS NOT NULL LIMIT 1"
     return _remembered(conn, quoted, ("has", figure),
                        lambda: conn.execute(text(sql), {"k": figure}).first() is not None)
+
+
+def _known(conn, quoted: str, where: str, params: dict, figure: str) -> bool:
+    """A figure of the rows in scope (one cheap remembered list), else of any row."""
+    return figure in _names(conn, quoted, where, params) or _has_figure(conn, quoted, figure)
 
 
 def _where(conn, name: str, quoted: str, *, survey_id=None, dataset_ids=None,
@@ -340,6 +364,7 @@ def _where(conn, name: str, quoted: str, *, survey_id=None, dataset_ids=None,
     quote = conn.dialect.identifier_preparer.quote
     address = ADDRESS[name]
     clauses, params = [], {}
+    figure_filters = []
     if survey_id is not None:
         clauses.append("t.survey_id = :_survey")
         params["_survey"] = int(survey_id)
@@ -354,8 +379,12 @@ def _where(conn, name: str, quoted: str, *, survey_id=None, dataset_ids=None,
         if key in address:
             clauses.append(f"t.{quote(key)} = :_f{i}")
             params[f"_f{i}"] = _address_param(key, value)
-            continue
-        if not _has_figure(conn, quoted, key):
+        else:
+            figure_filters.append((i, key, value))
+    scope_where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    scope_params = dict(params)
+    for i, key, value in figure_filters:
+        if not _known(conn, quoted, scope_where, scope_params, key):
             raise StoreReadError(f"Unknown column '{key}'. Available: {', '.join(address)} "
                                  "and the figures this table holds.")
         options = _spellings(value)
@@ -375,13 +404,7 @@ def figure_names(conn, name: str, *, survey_id: int | None = None,
     quoted = conn.dialect.identifier_preparer.quote(name)
     where, params = _where(conn, name, quoted, survey_id=survey_id, dataset_ids=dataset_ids,
                            filters=filters)
-    if conn.dialect.name == "postgresql":
-        sql = f"SELECT DISTINCT jsonb_object_keys(t.{FIGURES_COL}) FROM {quoted} AS t{where}"
-    else:
-        sql = f"SELECT DISTINCT j.key FROM {quoted} AS t, json_each(t.{FIGURES_COL}) AS j{where}"
-    scope = ("names", where, tuple(sorted((k, repr(v)) for k, v in params.items())))
-    return list(_remembered(conn, quoted, scope,
-                            lambda: tuple(figure_order(r[0] for r in conn.execute(text(sql), params)))))
+    return list(_names(conn, quoted, where, params))
 
 
 def page(conn, name: str, *, limit: int = 50, offset: int = 0,
@@ -404,8 +427,10 @@ def page(conn, name: str, *, limit: int = 50, offset: int = 0,
 
     sort = []
     if order_by:
+        scope_where, scope_params = _where(conn, name, quoted, dataset_ids=dataset_ids,
+                                           filters={k: v for k, v in (filters or {}).items() if k in address})
         unknown = [c for c in order_by
-                   if c not in (*address, "id") and not _has_figure(conn, quoted, c)]
+                   if c not in (*address, "id") and not _known(conn, quoted, scope_where, scope_params, c)]
         if unknown:
             raise StoreReadError(f"Cannot order by unknown column(s): {', '.join(unknown)}.")
         for i, column in enumerate(order_by):

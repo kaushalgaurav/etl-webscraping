@@ -352,8 +352,10 @@ def _table_figure(table_kind: figure_kinds.TableKind, column: str, raw_label: st
         kind = _kind_from_name(column)
     direction = concept.direction if concept is not None else _direction(column, kind)
     period_type = "rate" if kind == "rate" else (concept.period_type if concept else "running_total")
-    unit = "%" if kind == "rate" and re.search(r"(^|_)(pct|percent|percentage)(_|$)|%", f"{column} {label}", re.I) \
-        else ""
+    # The column and label are joined by a space, so a word may end at a space too
+    # ("Coverage percentage" used to be missed).
+    unit = "%" if kind == "rate" and re.search(r"(^|[_\s])(pct|percent|percentage)([_\s]|$)|%",
+                                               f"{column} {label}", re.I) else ""
     spec = None if state_only else {"id": column, "aggregation": "mean" if kind == "rate" else "sum",
                                     "numerator": column}
     table_id = (info.table_id if table_kind is figure_kinds.WEB_KIND

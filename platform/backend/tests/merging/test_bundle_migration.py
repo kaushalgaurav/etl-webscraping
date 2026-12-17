@@ -134,6 +134,24 @@ def test_rows_without_survey_skipped(engine, capsys):
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM dashboard_master")).scalar() == 2
     assert "1 row(s) with no survey_id" in capsys.readouterr().out
+    # kept aside, never dropped for good (review 2026-12-16)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM dashboard_master_unsurveyed")).scalar() == 1
+        assert conn.execute(text("SELECT survey_id FROM dashboard_master_unsurveyed")).scalar() is None
+
+
+def test_each_survey_reads_only_the_columns_it_fills(engine):
+    """The old tables are shared and wide (up to ~1,500 columns): reading every column for every
+    survey took GBs on a real database (review 2026-12-16)."""
+    put_old(engine, old_master())
+    seen = []
+    event.listen(engine, "before_cursor_execute", lambda *a: seen.append(a[2]))
+    run(engine, "upgrade")
+    reads = [q for q in seen if "dashboard_master_wide_old" in q and "survey_id =" in q and "count(" not in q]
+    survey_5 = [q for q in reads if "only7_web" not in q]
+    assert survey_5 and any("deliveries_hmis" in q for q in survey_5)
+    with engine.connect() as conn:
+        assert store.compare(old_master()[lambda f: f.survey_id == 7], store.read(conn, MASTER, survey_id=7)) == []
 
 
 def test_upgrade_on_empty_database(engine):
@@ -188,3 +206,12 @@ def test_infinity_becomes_empty_and_does_not_block(engine):
     with engine.connect() as conn:
         got = store.read(conn, MASTER, survey_id=5)["deliveries_hmis"]
         assert pd.isna(got[0]) and got[1] == 4.0
+
+
+def test_a_year_column_held_as_numbers_moves_as_written(engine):
+    frame = old_master()
+    frame["year"] = [2019.0, None, 2020.0]
+    put_old(engine, frame)
+    run(engine, "upgrade")
+    with engine.connect() as conn:
+        assert list(store.read(conn, MASTER, survey_id=5)["year"]) == ["2019", None]

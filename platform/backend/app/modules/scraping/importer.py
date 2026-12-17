@@ -116,15 +116,24 @@ def _check_fill_and_headings(finding: ScrapeFinding, item: dict) -> None:
                 raise ScanRequestError(f"Column '{column}' is not a year, so it can't be a year heading.")
 
 
+def proposal_note(finding) -> str | None:
+    """The title's part note ("till April") the proposal found."""
+    return ((finding.signals or {}).get("proposal") or {}).get("part_note")
+
+
 def filled_frame(finding, item: dict, df: pd.DataFrame) -> pd.DataFrame:
-    """The staged table with its merged state / year cells filled, when the item asks."""
+    """The staged table with its merged state / year cells filled, when the item asks, and the
+    title's part note ("till April") on the latest year of its year column, as the proposal showed."""
     which = item.get("fill_merged") or []
-    if not which:
-        return df
-    part_note = ((finding.signals or {}).get("proposal") or {}).get("part_note")
-    out, _report = fill.fill_merged(df, place_column(finding, item), state_column(finding, item),
-                                    item.get("year_column"), which, part_note=part_note)
-    return out
+    part_note = proposal_note(finding)
+    year_column = None if item.get("years_in_headings") else item.get("year_column")
+    if which:
+        df, _report = fill.fill_merged(df, place_column(finding, item), state_column(finding, item),
+                                       year_column, which, part_note=part_note)
+    if part_note and year_column in df.columns and "year" not in which:
+        df = df.copy()
+        df[year_column] = fill.note_latest(df[year_column].tolist(), part_note)
+    return df
 
 
 def fill_note(item: dict) -> str:
@@ -211,20 +220,90 @@ def _text(value) -> str | None:
     return str(value)
 
 
+def _canonical_states(names) -> set[str]:
+    out = set()
+    for name in names:
+        hit = district_crosswalk.lookup_state(str(name)) if name else None
+        if hit:
+            out.add(hit["state"])
+    return out
+
+
+def item_states(df: pd.DataFrame, item: dict, state: str | None) -> set[str]:
+    """The states a Save's rows are for: its one state, or those in its state column."""
+    if item.get("state_name"):
+        return _canonical_states([item["state_name"]])
+    if state and state in df.columns:
+        return _canonical_states(dict.fromkeys(v for v in df[state].tolist() if _text(v)))
+    return set()
+
+
+def _table_states(db: Session, family: TableFamily, table) -> set[str]:
+    if table.state_name:
+        return _canonical_states([table.state_name])
+    raw = family.raw
+    return _canonical_states(r[0] for r in db.query(raw.state_text).filter(
+        family.table_id(raw) == table.id).distinct())
+
+
 def same_table(db: Session, family: TableFamily, survey_id: int, year: str | None,
-               locator: dict, **where):
+               locator: dict, states: set[str] | None = None, **where):
     """The family's saved table a new Save replaces: same survey, year, place in the source
-    (`locator`) and source (`where`: page_url=… for Website tables, file_name=… for uploads)."""
+    (`locator`) and source (`where`: page_url=… for Website tables, file_name=… for uploads).
+    With `states`, a table holding none of them is another table: two states' files under a
+    generic name ("data.xlsx", same sheet and year) don't replace each other (review 2026-12-16)."""
     model = family.table
     candidates = db.query(model).filter_by(survey_id=survey_id, **where).filter(
         model.year.is_(None) if year is None else model.year == year)
-    return next((t for t in candidates if feeds.locator_matches(t.source_locator, locator)), None)
+    for t in candidates:
+        if not feeds.locator_matches(t.source_locator, locator):
+            continue
+        if states:
+            held = _table_states(db, family, t)
+            if held and not (held & states):
+                continue
+        return t
+    return None
 
 
 def clear_rows(db: Session, table, family: TableFamily) -> None:
     """Delete a saved table's rows from every layer (before its re-Save)."""
     for model in (family.master, family.clean, family.raw):
         db.query(model).filter(family.table_id(model) == table.id).delete(synchronize_session=False)
+
+
+def _base(text) -> str | None:
+    year = read_year(text)
+    return years_base(year) if year else None
+
+
+def replace_years(db: Session, table, family: TableFamily, new_rows: list[dict]) -> list[str]:
+    """Re-Save of a table whose years come from the data (a Year column or years as headings):
+    only the years the new rows hold are replaced; earlier years the new file or page doesn't
+    have stay. Without this, next year's file under the usual name deleted every earlier year.
+    A year matches by its base year ("2019-20" = "2019-2020"; a full 2024 replaces a part 2024).
+    Old rows with no readable year go. Clean and master are emptied (the next Clean rebuilds
+    them from raw), and the new rows are numbered after the kept ones, in place.
+    Returns the years kept, in order."""
+    raw, id_col = family.raw, family.table_id(family.raw)
+    new = {_base(r.get("year_text")) for r in new_rows}
+    old = db.query(raw.id, raw.year_text, raw.row_number).filter(id_col == table.id).all()
+    drop = [r.id for r in old if _base(r.year_text) is None or _base(r.year_text) in new]
+    for model in (family.master, family.clean):
+        db.query(model).filter(family.table_id(model) == table.id).delete(synchronize_session=False)
+    for start in range(0, len(drop), 500):
+        db.query(raw).filter(raw.id.in_(drop[start:start + 500])).delete(synchronize_session=False)
+    gone = set(drop)
+    kept = [r for r in old if r.id not in gone]
+    offset = max((r.row_number for r in kept), default=0)
+    for r in new_rows:
+        r["row_number"] += offset
+    found = {read_year(r.year_text) for r in kept}
+    return sorted(found, key=lambda y: (years_base(y), y))
+
+
+def years_note(kept: list[str]) -> str:
+    return f"; kept earlier years not in this save: {', '.join(kept)}" if kept else ""
 
 
 def _value_name(indicator: str | None, column: str, several: bool) -> str:
@@ -238,9 +317,13 @@ def _value_name(indicator: str | None, column: str, several: bool) -> str:
 def raw_rows(df: pd.DataFrame, table, survey_id: int, values: list[str],
              place: str | None, state: str | None, year_col: str | None,
              indicator_col: str | None = None, id_column: str = "web_table_id",
-             years_in_headings: bool = False) -> list[dict]:
+             years_in_headings: bool = False, part_note: str | None = None) -> list[dict]:
     """One raw row per value, as found. `table` is a saved table of either family
-    (`web_tables` or `upload_tables`); `id_column` is its id column in the raw layer."""
+    (`web_tables` or `upload_tables`); `id_column` is its id column in the raw layer.
+    With years as headings, the title's part note goes on the latest heading year, as the
+    proposal showed, and a long table's values are filed under each row's indicator."""
+    heading_year = ({c: read_year(y) for c, y in zip(values, fill.note_latest(values, part_note))}
+                    if years_in_headings else {})
     rows = []
     for number, record in enumerate(df.to_dict(orient="records"), start=1):
         indicator = (_text(record.get(indicator_col)) or "").strip() if indicator_col else None
@@ -255,8 +338,9 @@ def raw_rows(df: pd.DataFrame, table, survey_id: int, values: list[str],
             "year_text": _text(record.get(year_col)) if year_col else table.year,
         }
         for column in values:
-            if years_in_headings:  # each heading is a year; the figure is named after the table
-                rows.append({**common, "year_text": read_year(column), "column_name": table.name,
+            if years_in_headings:  # each heading is a year; the figure is the row's indicator or the table
+                rows.append({**common, "year_text": heading_year[column],
+                             "column_name": indicator or table.name,
                              "value_text": _text(record.get(column))})
                 continue
             rows.append({**common, "column_name": _value_name(indicator, column, len(values) > 1),
@@ -354,7 +438,7 @@ def _save_one(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
         table = WebTable(survey_id=survey_id, page_url=page_url,
                          source_locator=finding.locator or {}, year=year)
         db.add(table)
-    else:
+    elif year:              # one year for the whole table: that year is replaced whole
         clear_rows(db, table, WEB)
     table.name = name
     table.finding_id = finding.id
@@ -369,27 +453,32 @@ def _save_one(db: Session, scan: ScrapeScan, finding: ScrapeFinding, item: dict,
     table.match_summary = None
     db.flush()
 
+    df = filled_frame(finding, item, store.read_table(scan.key, finding.storage_path))
+    rows = raw_rows(df, table, survey_id, values, place, state,
+                    None if item.get("years_in_headings") else item.get("year_column"),
+                    item.get("indicator_column"),
+                    years_in_headings=bool(item.get("years_in_headings")),
+                    part_note=proposal_note(finding))
+    kept = replace_years(db, table, WEB, rows) if replaced and not year else []
+    # One commit for the whole table (at the end): a failure on the way leaves the table it
+    # replaces whole, rows and card (review 2026-12-16; uploads already did this).
     card = dataset_crud.create_dataset_shell(
         db, name=name, stage="raw", connector=CONNECTOR_FOR_KIND[finding.kind],
-        source_ref=_source_ref(scan, finding), table_name=web_schema.RAW, survey_id=survey_id)
-    df = filled_frame(finding, item, store.read_table(scan.key, finding.storage_path))
+        source_ref=_source_ref(scan, finding), table_name=web_schema.RAW, survey_id=survey_id,
+        commit=False)
     card.row_count, card.column_count = int(df.shape[0]), int(df.shape[1])
     card.notes = (f"Website scan {scan.key}, finding {finding.key} ({finding.kind}), "
                   f"{finding.rows} rows x {finding.columns} columns, "
-                  f"table hash {finding.content_hash}{fill_note(item)}")
+                  f"table hash {finding.content_hash}{fill_note(item)}{years_note(kept)}")
     table.dataset_id = card.id
     if old_card:
         retire_card(db, old_card)
 
-    count = bulk_insert(db.connection(), WebRaw,
-                        raw_rows(df, table, survey_id, values, place, state,
-                                 None if item.get("years_in_headings") else item.get("year_column"),
-                                 item.get("indicator_column"),
-                                 years_in_headings=bool(item.get("years_in_headings"))))
+    count = bulk_insert(db.connection(), WebRaw, rows)
     finding.imported_dataset_id = card.id
     db.commit()
     return {"finding_id": finding.key, "web_table_id": table.key, "dataset_id": card.id,
-            "rows": int(df.shape[0]), "values": count, "replaced": replaced}
+            "rows": int(df.shape[0]), "values": count, "replaced": replaced, "kept_years": kept}
 
 
 def run_import(db: Session, scan_id: str, survey_id: int, items: list[dict],

@@ -357,14 +357,16 @@ longest history. `ahead` says whether and how to show them:
 | `ahead.status` | Meaning | Show |
 |---|---|---|
 | `ready` | Estimates for this place | The panels, then `footnote` once under them, word for word |
-| `updating` | No run yet, or a newer merge than the stored run | "Estimates are being updated." Never old numbers (`sections.ahead` is `[]`) |
+| `updating` | A run is queued or going (after a merge, a re-run, or a restart that cut a run off) and the stored estimates are older than the latest merge, or there are none yet | "Estimates are being updated." Never old numbers (`sections.ahead` is `[]`) |
 | `older_period` | The chosen year is not the latest | The `notes` line ("Estimates are shown for the latest year only."); no panels. A part year of the latest year still shows panels |
 | `outdated` | The data stops long before today (e.g. latest data 2019-2020, now 2026): estimating the years in between would be a guess, so none is made | The `notes` line as it is ("No estimates: the latest data is for 2019-2020, too far back to estimate the coming years."); no panels |
-| `none` | Nothing for this place (too little history, or the feature is not set up) | Leave the section out |
+| `none` | Nothing for this place and none on its way: too little history, estimates turned off or not set up, never run, or the last run ended without estimates | Leave the section out |
 
 Rules: show `sentence` as it is and the `footnote`; draw `option` with the generic box (§7.1);
 never compute, round or reword an estimate. A panel with `status: "irregular"` has a
-`sentence` saying the figure is too irregular to estimate and draws its past values only.
+`sentence` saying the figure is too irregular to estimate and draws its past values only (a
+figure with the same value every year, often 0, gets no panel). "Up from" / "down from" follow
+the numbers as printed: two values that print the same say "unchanged from".
 Leave `ahead` out of `sections` to skip it.
 
 **A panel in detail.** `status` is `ok` or `irregular`. For `ok`, `numbers` holds the values the
@@ -391,12 +393,13 @@ GET  /dashboards/5487/forecast  → 200
 | `status` | Meaning | Show |
 |---|---|---|
 | `none` | Never run | Nothing |
-| `succeeded` / `partial` | Estimates exist (`partial` = time ran out, what came back is kept) | Nothing special |
+| `succeeded` / `partial` | Estimates exist (`partial` = time ran out or the worker stopped with an error part-way; what came back is kept and `error` says which) | Nothing special |
 | `unavailable` | The forecasting environment is not set up on the server | An admin note, never to end users |
-| `failed` | The run failed; the previous estimates stay | An admin note |
+| `failed` | The run failed (`error` says why, e.g. the worker's error, or "Interrupted" after a restart, which queues a new run by itself); the previous estimates stay | An admin note |
 
-`up_to_date: false` means a newer merge exists; the Dashboard then shows `updating` until the
-re-run finishes. A re-run needs a merged survey (404/422 otherwise, like `/prepare`).
+`up_to_date: false` means a newer merge exists; the Dashboard shows `updating` while a run is
+queued or going, else `none`. A re-run needs a merged survey (404/422 otherwise, like `/prepare`);
+posting again while a run is still queued gives that run's `job_id` instead of queueing another.
 
 ### 6.5 Notes (`notes`)
 

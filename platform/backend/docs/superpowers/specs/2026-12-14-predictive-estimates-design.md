@@ -172,7 +172,7 @@ place/figure without an estimate simply gets no panel. Only a crash with nothing
   status (queued/running/succeeded/partial/failed/unavailable), model id, counts (series, estimated,
   refused by reason), seconds, error, created/finished.
 - `dash_forecasts`: run_id, survey_id, figure_key (stable key, `meaning.stable_key`),
-  place_key (`india` / `s:<state_id>` / `d:<unique_id>`), freq (year/quarter), last_actual_label,
+  place_key (`india` / `s:<state name>` / `d:<state name>|<district name>`, the dashboard's own place names, as built: written and read by the same code), freq (year/quarter), last_actual_label,
   history_points, target_label (e.g. `2020-2021`), step (1/2), value, low, high,
   status (`ok` / `irregular`), refused_reason (null when estimated).
 - Only the latest succeeded or partial run per survey is read; older runs' rows are deleted

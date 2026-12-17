@@ -97,3 +97,31 @@ def test_part_note_goes_to_the_latest_year_not_the_last_block():
     rows[0][2], rows[2][2], rows[4][2] = "2024", "2023", "2022"
     out, _ = fill.fill_years(frame(rows), "District", "State", "Year", part_note="till April")
     assert out["Year"].tolist() == ["2024 (till April)"] * 2 + ["2023"] * 2 + ["2022"] * 2
+
+
+def test_part_note_reaches_every_row_of_the_latest_year():
+    """Review: the latest year split over two blocks gave one table both 2024 and 2024 (till April)."""
+    rows = [["Bihar", "Patna", "2023", 1], ["Bihar", "Gaya", "", 1], ["Bihar", "Patna", "2024", 1],
+            ["Bihar", "Gaya", "", 1], ["Bihar", "Patna", "2024", 1]]
+    out, _ = fill.fill_years(frame(rows), "District", "State", "Year", part_note="till April")
+    assert out["Year"].tolist() == ["2023", "2023"] + ["2024 (till April)"] * 3
+
+
+def test_part_note_on_a_full_year_column_sorted_by_district():
+    rows = [["Bihar", d, y, 1] for d in ("Patna", "Gaya") for y in ("2022", "2023", "2024")]
+    out, _ = fill.fill_years(frame(rows), "District", "State", "Year", part_note="till April")
+    assert out["Year"].tolist() == ["2022", "2023", "2024 (till April)"] * 2
+
+
+def test_part_note_still_set_when_the_fill_is_ambiguous():
+    rows = [["Bihar", n, "", 1] for n in "ABCBD" + "ABCD"]
+    rows[0][2], rows[5][2] = "2000", "2001"
+    out, rep = fill.fill_years(frame(rows), "District", "State", "Year", part_note="till April")
+    assert rep.get("ambiguous") and out["Year"].tolist()[5] == "2001 (till April)"
+    assert out["Year"].tolist()[0] == "2000"
+
+
+def test_part_note_applied_twice_changes_nothing():
+    once = fill.note_latest(["2023", "2024", "", "x"], "till April")
+    assert once == ["2023", "2024 (till April)", "", "x"]
+    assert fill.note_latest(once, "till April") == once

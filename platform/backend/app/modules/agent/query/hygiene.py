@@ -101,16 +101,24 @@ def name_caution(f, tables: dict[str, pd.DataFrame]) -> str | None:
 REPORTING = 0.5   # fewer districts than this share with a value: say how many report
 
 
+def _start(year: str) -> int:
+    from app.modules.web_warehouse.years import base_year
+    base = base_year(year) or ""
+    return int(base[:4]) if base[:4].isdigit() else -1
+
+
 def coverage_caution(f, tables: dict[str, pd.DataFrame]) -> str | None:
     """'In 2019-2020, only 121 of 609 districts report a value' for a mostly empty figure."""
     from app.modules.agent.query.breaks import FULL, _ORDER
     frame = tables.get(f.table)
     if f.table not in ("hmis", "web", "uploads") or frame is None or f.name not in frame.columns:
         return None
-    years = frame.loc[frame[f.name].notna(), "year"].dropna().astype(str)
-    if years.empty:
+    found = frame.loc[frame[f.name].notna(), "year"].dropna().astype(str)
+    if found.empty:
         return None
-    year = max(years)
+    # the latest year by its start ("2024 (till April)" and "2024-2025" both after "2023-2024"),
+    # not the largest string, which mixed kinds put out of order (review 2026-12-16)
+    year = max(found, key=lambda y: (_start(y), y))
     rows = frame[frame["year"].astype(str) == year]
     if "period" in rows.columns:
         periods = set(rows.loc[rows[f.name].notna(), "period"].dropna())

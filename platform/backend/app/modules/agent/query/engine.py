@@ -43,9 +43,12 @@ ALLOWED_FUNCTIONS = frozenset({
     # text
     "lower", "upper", "lcase", "ucase", "trim", "ltrim", "rtrim", "length", "strlen", "concat", "concat_ws",
     "contains", "starts_with", "ends_with", "prefix", "suffix", "replace", "substring", "substr", "left",
-    "right", "strpos", "instr", "position", "like_escape", "ilike_escape", "regexp_matches", "format",
-    "printf", "string_agg", "group_concat",
+    "right", "strpos", "instr", "position", "like_escape", "ilike_escape", "regexp_matches",
+    "string_agg", "group_concat",
 })
+# format / printf are left out: a width (`printf('%0100000d', 1)`) builds a string of any size.
+# replace may not hold another replace: each level can multiply the length (10× per level).
+GROWING = frozenset({"replace"})
 
 
 class QueryRefused(Exception):
@@ -90,6 +93,11 @@ def _check_functions(tree: dict) -> None:
             if name and name not in ALLOWED_FUNCTIONS:
                 raise QueryRefused(f"The function {name}() is not allowed here. Use sums, counts, "
                                    "averages, rankings, ROUND/COALESCE/CASE and text matching.")
+            if name in GROWING and any(
+                    n is not node and str(n.get("function_name") or "").lower() in GROWING
+                    for n in nodes(node.get("children") or [])):
+                raise QueryRefused(f"{name}() inside another {name}() is not allowed here: "
+                                   "use one replace per value.")
 
 
 def nodes(tree):

@@ -216,3 +216,15 @@ def test_infinite_values_count_as_empty():
     old = pd.DataFrame({"survey_id": [1, 1], "x_hmis": [float("inf"), 2.0]})
     new = pd.DataFrame({"survey_id": [1, 1], "x_hmis": [float("nan"), 2.0]})
     assert store.compare(old, new) == []
+
+
+def test_a_year_held_as_a_number_is_stored_as_written(tmp_path):
+    # a float year column ("2019.0") would never match "2019" in previous_year (review 2026-12-16)
+    from sqlalchemy import create_engine
+    engine = create_engine(f"sqlite:///{(tmp_path / 'y.db').as_posix()}")
+    with engine.begin() as conn:
+        store.write(conn, "dashboard_master", pd.DataFrame({
+            "unique_id": [1.0, 2.0], "year": [2019.0, 2020.0], "x_web": [1.0, 2.0],
+            "survey_id": [1, 1], "_dataset_id": ["d", "d"]}))
+        assert list(store.read(conn, "dashboard_master", survey_id=1)["year"]) == ["2019", "2020"]
+    engine.dispose()

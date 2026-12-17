@@ -43,6 +43,8 @@ ROW_OPERATIONS = ("drop_duplicates", "drop_empty_rows")
 # standardize_states sees `state`.
 ROW, DISTRICT, STATE, YEAR = "row_number", "district", "state", "year"
 ROW_SPLIT = 10**9
+REBUILD_BATCH = 10_000   # raw rows read at a time
+CLEAN_BATCH = 10_000     # clean rows written at a time
 
 
 def select_tables(db: Session, survey_id: int | None, table: str | None,
@@ -90,7 +92,7 @@ def _blank(value) -> bool:
     return value is None or (isinstance(value, float) and pd.isna(value)) or str(value).strip() == ""
 
 
-def _indicators(headers: list[str]) -> dict[str, str]:
+def indicator_names(headers: list[str]) -> dict[str, str]:
     """Header -> snake_case indicator, unique within the table (total, total_2).
 
     The suffix keeps counting until the name is free, so "Total %", "Total"
@@ -121,15 +123,21 @@ def _rebuild(db: Session, table, family: TableFamily = WEB
     rows, say) can't both be kept: the last wins and the place is reported.
     """
     raw = family.raw
-    raws = (db.query(raw).filter(family.table_id(raw) == table.id)
-            .order_by(raw.row_number, raw.id).all())
-    headers = list(dict.fromkeys(r.column_name for r in raws))
-    slot = {h: f"v{i}" for i, h in enumerate(headers)}
+    # Plain rows read in batches, never one ORM object per cell: an uploaded table may hold up to
+    # PLATFORM_UPLOAD_MAX_CELLS cells, and ORM objects took ~2 KB each (review 2026-12-16).
+    raws = db.execute(
+        select(raw.id, raw.row_number, raw.column_name, raw.place_text, raw.state_text,
+               raw.year_text, raw.value_text)
+        .where(family.table_id(raw) == table.id).order_by(raw.row_number, raw.id)
+        .execution_options(yield_per=REBUILD_BATCH))
+    slot: dict[str, str] = {}  # header -> vK, in the order headers first appear
     rows: dict = {}
     used_rows: set[int] = set()
     raw_ids = {}
     repeated: list[str] = []
     for r in raws:
+        if r.column_name not in slot:
+            slot[r.column_name] = f"v{len(slot)}"
         key = ((r.place_text, r.state_text, r.year_text) if table.indicator_column
                else (r.row_number, r.year_text))
         row = rows.get(key)
@@ -161,11 +169,13 @@ YEAR_MARK = "year|"
 def _clean_frame(frame: pd.DataFrame, operations: list[str]) -> pd.DataFrame:
     rest = [op for op in operations if op not in ROW_OPERATIONS]
     # A year is a label, not a number: marked so number parsing can't turn 2000 into 2000.0
-    # (unreadable as a year) or blank a part year like "2024 (till April)".
+    # (unreadable as a year) or blank a part year like "2024 (till April)". Placeholders ("-",
+    # "NA") stay unmarked, so normalize_nulls still empties them.
     marked = YEAR in frame.columns
     if marked:
         frame = frame.assign(**{YEAR: frame[YEAR].map(
-            lambda v: v if _blank(v) else f"{YEAR_MARK}{str(v).strip()}")})
+            lambda v: v if _blank(v) or str(v).strip().lower() in cleaning.NULL_LIKE
+            else f"{YEAR_MARK}{str(v).strip()}")})
     if rest:  # an empty list would make clean_dataframe apply its defaults
         frame, _notes = cleaning.clean_dataframe(frame, rest)
     if marked:
@@ -276,12 +286,24 @@ def _clean_table(db: Session, table, operations: list[str],
     if family.is_feed(table):
         return _clean_feed_table(db, table)
     frame, slots, raw_ids, repeated = _rebuild(db, table, family)
-    indicators = _indicators(list(slots.values()))
+    indicators = indicator_names(list(slots.values()))
     find_places = _table_places(table)
     before = quality.measure(frame.drop(columns=[ROW]), find_places)
     frame = _clean_frame(frame, operations)
 
+    # Written in batches as they're made (the old clean rows go first, in the same transaction).
+    db.query(family.clean).filter(family.table_id(family.clean) == table.id).delete(
+        synchronize_session=False)
     out: list[dict] = []
+    written = 0
+
+    def flush():
+        nonlocal out, written
+        if out:
+            bulk_insert(db.connection(), family.clean, out)
+            written += len(out)
+            out = []
+
     places: dict[str, bool] = {}  # distinct place name -> matched
     unrecognised: list[str] = []
     seen_rows: Counter = Counter()
@@ -321,6 +343,9 @@ def _clean_table(db: Session, table, operations: list[str],
             out.append({"survey_id": table.survey_id, family.id_column: table.id,
                         "raw_id": raw_id, **geo, "year": year,
                         "indicator": indicators[header], "value": parse_number(record.get(slot))})
+        if len(out) >= CLEAN_BATCH:
+            flush()
+    flush()
 
     duplicates = list(dict.fromkeys(
         [name for (_u, _y, name), n in seen_rows.items() if n > 1] + [p for p in repeated if p]))
@@ -331,9 +356,6 @@ def _clean_table(db: Session, table, operations: list[str],
         stored = stored[~stored[DISTRICT].map(lambda d: not _blank(d) and is_total_row(str(d).strip()))]
     stored = stored.assign(**{c: stored[c].map(_as_number) for c in stored.columns if c in slots})
     after = quality.measure(stored, find_places)
-    db.query(family.clean).filter(family.table_id(family.clean) == table.id).delete(
-        synchronize_session=False)
-    bulk_insert(db.connection(), family.clean, out)
     table.status = "cleaned"
     table.match_summary = {
         "matched": sum(places.values()),
@@ -346,7 +368,7 @@ def _clean_table(db: Session, table, operations: list[str],
     db.commit()
     score = quality.score(before, after)
     quality.record(db, family.connector, table.survey_id, score, **{family.id_column: table.id})
-    return len(out), score
+    return written, score
 
 
 def build_clean(db: Session, operations: list[str] | None = None, survey_id: int | None = None,
@@ -414,6 +436,8 @@ def _parts_value(found: list, kind: str | None) -> float | None:
     separately since 2011 (2026-12-09: "Jaipur" 1,408,679 + "Jaipur (Gramin)" 131 cards; the
     master kept whichever came last). A count is their sum; a rate can't be added, so it is
     the place named as the district itself, else none (never guessed)."""
+    # A place the snapshot lists twice is one place (the last row wins), not two parts.
+    found = list({" ".join(str(place or "").lower().split()): (c, place) for c, place in found}.values())
     if kind == "count":
         return float(sum(c.value for c, _ in found))
     own = [c.value for c, place in found if _same_name(place, c.district_name)]

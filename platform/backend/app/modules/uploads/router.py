@@ -151,9 +151,11 @@ def import_tables(upload_id: str, body: ImportRequest, db: Session = Depends(get
     click gets a 409. A table over 2,000,000 cells (rows x kept columns) is refused.
 
     On `succeeded`, `job.result.items` has one entry per table:
-    `{finding_id, upload_table_id, dataset_id, rows, values, replaced}`. `replaced: true` =
-    an earlier save of the same file name + sheet/table + year was replaced (a corrected
-    file); another year is added beside it. Next: `/warehouse/upload/...` Clean.
+    `{finding_id, upload_table_id, dataset_id, rows, values, replaced, kept_years}`.
+    `replaced: true` = an earlier save of the same file name + sheet/table + year was replaced
+    (a corrected file); another year is added beside it. A table with a Year column (or years
+    as headings) replaces only the years the new file holds: earlier years it doesn't have
+    stay, listed in `kept_years`. Next: `/warehouse/upload/...` Clean.
     """
     items = [item.model_dump() for item in body.items]
     try:

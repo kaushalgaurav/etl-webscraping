@@ -61,6 +61,15 @@ def _steady_body(body: str | None) -> str | None:
     return body
 
 
+_YEARS_AND_NOTES = re.compile(r"\([^)]*\)|(?<!\d)(?:19|20)\d{2}(?:\s*[-–/]\s*(?:19|20)?\d{2})?(?!\d)")
+
+
+def _steady_title(title) -> str:
+    """A joined table's title without its years and part notes: "… 2000 to 2024 (till April)"
+    and next month's "… (till June)" are the same table (spec: a grown file replaces its save)."""
+    return " ".join(_YEARS_AND_NOTES.sub(" ", str(title or "")).lower().split())
+
+
 def _same_place(saved: dict, found: dict) -> bool:
     """Non-feed locators: equal without the page range, so a file that grew is the same table;
     a page-by-page locator also matches the joined table whose range holds its page."""
@@ -68,6 +77,10 @@ def _same_place(saved: dict, found: dict) -> bool:
         if b.get("joined") and not a.get("joined") and "page" in a:
             return a.get("source") == b.get("source") and a.get("file_url") == b.get("file_url") \
                 and b["pages"][0] <= a["page"] <= b["pages"][1]
+    if saved.get("joined") and found.get("joined"):
+        same = ("source", "file_url", "inner", "headings")
+        return all(saved.get(k) == found.get(k) for k in same) and \
+            _steady_title(saved.get("title")) == _steady_title(found.get("title"))
     return {k: v for k, v in saved.items() if k != "pages"} == \
         {k: v for k, v in found.items() if k != "pages"}
 

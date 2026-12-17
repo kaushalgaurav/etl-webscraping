@@ -215,6 +215,11 @@ are replaced (a corrected file); another year → added beside it; another file 
 table. *My call (the Website rule; corrected files are the common case):* two unrelated files with
 the same name and sheet, saved for the same year in one survey, replace each other.
 
+*Changed 2026-12-16 (branch review):* the states count too. A table whose states (its one state,
+or those in its state column) share none with the new Save's is another table, so the Bihar and
+UP teams' `district_indicators.xlsx` no longer replace each other. Same states (or no state known
+on either side) → replaced as before.
+
 ## 9. Merge and everything after it
 
 - **Merge request:** `POST /datasets/merge` takes `upload_tables` beside `web_tables` (ids from

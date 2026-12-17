@@ -26,7 +26,7 @@ def test_failed_run_keeps_previous_current(db):
 
 def test_reap_marks_running_failed(db):
     run = store.start_run(db, 9, "m1", None, "m")
-    assert store.reap_interrupted(db) >= 1
+    assert len(store.reap_interrupted(db)) >= 1
     db.refresh(run)
     assert run.status == "failed"
 

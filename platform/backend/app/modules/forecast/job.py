@@ -1,8 +1,9 @@
 """Job `dashboard_forecast`: estimates for a survey's dashboard figures after every merge.
 
 Runs on its own single worker (jobs/service._forecast_executor). Never fails a merge, a
-view or a report: a missing forecast environment ends the run `unavailable`, a crash
-`failed`, a time-out `partial` (the rows that came back are kept).
+view or a report: a missing forecast environment ends the run `unavailable`, a crash with
+nothing written `failed`, a time-out or a crash after some chunks `partial` (the rows that
+came back are kept, and the run's error says which).
 """
 from __future__ import annotations
 
@@ -21,14 +22,26 @@ JOB_TYPE = "dashboard_forecast"
 log = get_logger(__name__)
 
 
+def _job_for(db: Session, survey_id: int, statuses: tuple[str, ...]) -> Job | None:
+    """The survey's dashboard_forecast job in one of these statuses, oldest first."""
+    jobs_ = (db.query(Job).filter(Job.job_type == JOB_TYPE, Job.status.in_(statuses))
+             .order_by(Job.created_at).all())
+    return next((j for j in jobs_
+                 if ((j.result or {}).get("request") or {}).get("survey_id") == survey_id), None)
+
+
+def pending(db: Session, survey_id: int) -> bool:
+    """A run for this survey is queued or going: the Dashboard says "being updated" only then."""
+    return _job_for(db, survey_id, ("queued", "running")) is not None
+
+
 def enqueue(db: Session, survey_id: int | None) -> None:
     """Queue a run after a merge. No-op when off; skipped when one is already queued; never raises."""
     if not survey_id or not settings.forecast_enabled:
         return
     try:
         from app.modules.jobs import service as jobs
-        queued = db.query(Job).filter(Job.job_type == JOB_TYPE, Job.status == "queued").all()
-        if any(((j.result or {}).get("request") or {}).get("survey_id") == survey_id for j in queued):
+        if _job_for(db, survey_id, ("queued",)) is not None:
             return
         jobs.enqueue(db, JOB_TYPE, payload={"survey_id": survey_id})
     except Exception:  # noqa: BLE001 - estimates never break the caller
@@ -36,10 +49,21 @@ def enqueue(db: Session, survey_id: int | None) -> None:
         log.exception("dashboard_forecast not queued for survey %s", survey_id)
 
 
+def resume_interrupted(db: Session, survey_ids) -> None:
+    """At startup: queue again the surveys whose run a restart cut off (else no estimates until
+    the next merge)."""
+    for survey_id in sorted(set(survey_ids)):
+        enqueue(db, survey_id)
+
+
 def start(db: Session, survey_id: int) -> dict:
-    """POST /dashboards/{id}/forecast. Raises SummaryError when nothing is merged."""
+    """POST /dashboards/{id}/forecast. Raises SummaryError when nothing is merged. A run already
+    queued for the survey is reused rather than queued twice."""
     from app.modules.jobs import service as jobs
     context.get_context(db, survey_id)
+    queued = _job_for(db, survey_id, ("queued",))
+    if queued is not None:
+        return {"job_id": queued.id}
     return {"job_id": jobs.enqueue(db, JOB_TYPE, payload={"survey_id": survey_id}).id}
 
 
@@ -60,9 +84,12 @@ def summary(db: Session, survey_id: int) -> dict:
 def _chunks(figures, series: list[series_mod.Series]) -> list[list[series_mod.Series]]:
     """Named figures first, then the rest; per figure: India + states, then districts."""
     order = sorted(range(len(figures)), key=lambda i: (not figures[i].named, i))
+    by_figure: dict[str, list[series_mod.Series]] = {}
+    for s in series:
+        by_figure.setdefault(s.figure_id, []).append(s)
     chunks = []
     for i in order:
-        mine = [s for s in series if s.figure_id == figures[i].id]
+        mine = by_figure.get(figures[i].id, [])
         for districts in (False, True):
             part = [s for s in mine if s.place_key.startswith("d:") == districts]
             if part:
@@ -104,8 +131,9 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
         if not chunks:
             log.info("forecast survey %s: nothing to estimate (needs %s yearly points or %s quarters)",
                      survey_id, series_mod.MIN_YEARS, series_mod.MIN_QUARTERS)
-        results, timed_out = (runner.run(chunks, budget_seconds or settings.forecast_timeout_seconds)
-                              if chunks else ({}, False))
+        # the time spent building series counts against the run's budget
+        left = (budget_seconds or settings.forecast_timeout_seconds) - (time.monotonic() - started)
+        results, stopped = runner.run(chunks, max(1.0, left)) if chunks else ({}, None)
         rows = []
         for s in built:
             quantiles = results.get((s.figure_id, s.place_key))
@@ -114,24 +142,31 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
             estimates = estimate.finish(s, quantiles)
             counts["irregular" if estimates[0].status == "irregular" else "estimated"] += 1
             rows += estimate.rows(s, estimates, keys[s.figure_id][:255])
-        if timed_out and not rows:
-            return end("failed", "The time budget ran out before any estimate was made.")
+        crashed = stopped is not None and stopped.why == "crash"
+        why = (f"The forecast worker stopped with an error: {stopped.detail[-500:]}" if crashed
+               else "Time budget reached")
+        if stopped and not rows:
+            return end("failed", f"{why} (before any estimate was made)." if crashed
+                       else "The time budget ran out before any estimate was made.")
         note = None
-        if timed_out:
+        if stopped:
             made = counts["estimated"] + counts["irregular"]
             before = store.current(db, survey_id)
             had = ((before.counts or {}).get("estimated", 0) + (before.counts or {}).get("irregular", 0)) if before else 0
             if before is not None and before.merged_dataset_id == merged and had >= made:
-                return end("failed", f"Time budget reached with {made} estimates, fewer than the previous run's "
+                return end("failed", f"{why}, with {made} estimates, fewer than the previous run's "
                                      f"{had}; the previous run was kept.")
-            note = f"Time budget reached: {made} of {counts['series']} series estimated."
+            note = f"{why}: {made} of {counts['series']} series estimated."
         for r in refusals:
             rows += estimate.rows(r, None, keys[r.figure_id][:255])
         store.save(db, row, rows)
-        return end("partial" if timed_out else "succeeded", note)
+        return end("partial" if stopped else "succeeded", note)
     except runner.ForecastUnavailable as exc:
         db.rollback()
         return end("unavailable", str(exc))
+    except runner.ForecastFailed as exc:
+        db.rollback()
+        return end("failed", f"The forecast worker stopped with an error before any estimate: {str(exc)[-1500:]}")
     except Exception as exc:  # noqa: BLE001 - recorded, never raised
         db.rollback()
         log.exception("forecast survey %s: failed", survey_id)

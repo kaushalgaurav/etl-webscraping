@@ -114,21 +114,27 @@ def _year_of(label: str) -> int:
     return fr._year_start(label.split(" ")[0])
 
 
-def _years(ctx: Context) -> list[str]:
-    """Whole years the survey has slices for, oldest first: the latest year's kind, consecutive up to it."""
+def _year_runs(ctx: Context) -> list[list[str]]:
+    """Whole years the survey has slices for, one run per kind of year (calendar 2019, April–March
+    2019-2020), each the consecutive years up to that kind's latest, oldest first. Runs come newest
+    first. Each kind has its own run, so a Website table's calendar 2026 never hides HMIS's
+    2019-2020 … 2025-2026 (a figure's values sit in the slices of its own kind)."""
     seen = {s.year for s in ctx.slices if s.year and not years_mod.is_part_year(s.year)
             and next_years(s.year, 1) is not None}
     ordered = sorted(seen, key=lambda y: (fr._year_start(y), y))
     if not ordered:
         return []
-    kind = years_mod.year_kind(ordered[-1])
-    same = [y for y in ordered if years_mod.year_kind(y) in (kind, None)]
-    run = [same[-1]]       # only the run of consecutive years that ends at the latest one:
-    for year in reversed(same[:-1]):   # never forecast across a gap in the years
-        if next_years(year, 1) != [run[0]]:
-            break
-        run.insert(0, year)
-    return run
+    kinds = {years_mod.year_kind(y) for y in ordered} - {None} or {None}
+    runs = []
+    for kind in kinds:
+        same = [y for y in ordered if years_mod.year_kind(y) in (kind, None)]
+        run = [same[-1]]       # only the run of consecutive years that ends at the latest one:
+        for year in reversed(same[:-1]):   # never forecast across a gap in the years
+            if next_years(year, 1) != [run[0]]:
+                break
+            run.insert(0, year)
+        runs.append(run)
+    return sorted(runs, key=lambda r: (fr._year_start(r[-1]), r[-1]), reverse=True)
 
 
 def _slice(ctx: Context, year: str, periods: tuple) -> fr.Slice | None:
@@ -157,11 +163,26 @@ def _collect(ctx: Context, sl: fr.Slice, figures: list[figs.Figure]) -> dict[tup
 
 # --- build ----------------------------------------------------------------------
 
-def build(ctx: Context, figures: list[figs.Figure]) -> tuple[list[Series], list[Refusal]]:
+def build(ctx: Context, figures: list[figs.Figure],
+          refuse_outdated: bool = True) -> tuple[list[Series], list[Refusal]]:
+    """Every eligible figure's series per place. `refuse_outdated=False` (the backtest only) keeps
+    series whose next year has already passed."""
     figures = eligible(figures)
-    years = _years(ctx)
-    if not figures or not years:
+    if not figures:
         return [], []
+    series: list[Series] = []
+    refusals: list[Refusal] = []
+    done: set[tuple[str, str]] = set()
+    for years in _year_runs(ctx):      # newest first: a figure in two kinds keeps the newer one
+        built, refused = _build_run(ctx, figures, years, refuse_outdated)
+        series += [x for x in built if (x.figure_id, x.place_key) not in done]
+        refusals += [x for x in refused if (x.figure_id, x.place_key) not in done]
+        done |= {(x.figure_id, x.place_key) for x in built + refused}
+    return series, refusals
+
+
+def _build_run(ctx: Context, figures: list[figs.Figure], years: list[str],
+               refuse_outdated: bool) -> tuple[list[Series], list[Refusal]]:
     latest = years[-1]
     full = {y: _slice(ctx, y, (fr.FULL_YEAR, None)) for y in years}
     latest_complete = full[latest] is not None
@@ -173,7 +194,7 @@ def build(ctx: Context, figures: list[figs.Figure]) -> tuple[list[Series], list[
         for (fid, place), v in _collect(ctx, full[y], figures).items():
             yearly.setdefault((fid, place), {})[y] = v
 
-    quarterly_ids = _quarterly_figures(ctx, figures, years, latest)
+    quarterly_ids = _quarterly_figures(ctx, figures, years, latest, latest_complete)
     cum: dict[tuple[str, str], dict[tuple[str, int], float]] = {}
     if quarterly_ids:
         qfigs = [f for f in figures if f.id in quarterly_ids]
@@ -218,7 +239,7 @@ def build(ctx: Context, figures: list[figs.Figure]) -> tuple[list[Series], list[
                 reason = "break" if len(used) < len(points) else "too_few"
                 refusals.append(Refusal(f.id, p, freq, points, reason))
                 continue
-            if not _upcoming(targets[0]):
+            if refuse_outdated and not _upcoming(targets[0]):
                 # The data stops long before today: say so, never "estimate" a year that has passed.
                 refusals.append(Refusal(f.id, p, freq, points, "outdated"))
                 continue
@@ -227,14 +248,19 @@ def build(ctx: Context, figures: list[figs.Figure]) -> tuple[list[Series], list[
     return series, refusals
 
 
-def _quarterly_figures(ctx: Context, figures, years: list[str], latest: str) -> set[str]:
-    """HMIS counts (not %), when every earlier year has all four quarterly slices."""
+def _quarterly_figures(ctx: Context, figures, years: list[str], latest: str, latest_complete: bool) -> set[str]:
+    """HMIS counts (not %), when every earlier year has all four quarterly slices and the latest
+    year has them too, or is still part-way. A latest year that came as its full year only is
+    estimated yearly: its quarters can't be told apart."""
     if ctx.df is None:
         return set()
     for y in years[:-1]:
         if any(_slice(ctx, y, (p,)) is None for p in QUARTERS):
             return set()
-    if _slice(ctx, latest, (QUARTERS[0],)) is None and len(years) < 2:
+    latest_quarters = [_slice(ctx, latest, (p,)) is not None for p in QUARTERS]
+    if latest_complete and not all(latest_quarters):
+        return set()
+    if not latest_quarters[0] and len(years) < 2:
         return set()
     return {f.id for f in figures if f.group == "HMIS" and f.kind == "count"
             and (f.unit or "").strip() != "%"}
@@ -246,15 +272,17 @@ def _quarter_points(cum: dict[tuple[str, int], float], years: list[str], latest:
     points: list[tuple[str, float]] = []
     k_latest = 0
     for y in years:
-        for i in range(4):
+        highest = 0.0     # the highest year-to-date total so far: a total revised down is skipped,
+        for i in range(4):          # and the next quarter is counted from the higher one
             now = cum.get((y, i))
-            before = 0.0 if i == 0 else cum.get((y, i - 1))
-            if now is None or before is None:
+            if now is None:
                 continue
-            q = now - before
-            if q < 0:
+            if i > 0 and cum.get((y, i - 1)) is None:
+                highest = max(highest, now)   # the quarter before is missing: this one can't be told
                 continue
-            points.append((f"{y} Q{i + 1}", q))
+            if now >= highest:
+                points.append((f"{y} Q{i + 1}", now - highest))
+                highest = now
     # How many of the latest year's quarters are in, counted from Q1 without a gap.
     while k_latest < 4 and (latest, k_latest) in cum:
         k_latest += 1

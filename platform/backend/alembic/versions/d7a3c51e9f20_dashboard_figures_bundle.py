@@ -14,9 +14,14 @@ Upgrade moves the data itself, so nothing else has to be run on a server:
   1. checks every district / state id in the old tables is a number (nothing is touched if not);
   2. renames each old table to <table>_wide_old and creates the new one;
   3. copies survey by survey, reads each survey back and compares it with the old rows;
-  4. drops the old tables once every survey matched.
+  4. drops the old tables once every survey matched. Rows with no survey_id (no screen can show
+     them) are kept aside in <table>_unsurveyed rather than dropped.
 Any problem raises and, inside Alembic's one transaction, leaves the database as it was.
 Downgrade rebuilds the wide tables from the bundle the same way.
+
+Each survey reads only the old columns it fills (the shared tables are up to ~1,500 columns
+wide; reading them all took GBs). The renamed table stays locked until the end: stop the app
+(or at least its job workers) while this runs.
 
 The packing rules are written out here on purpose rather than imported from
 app/modules/merging/store.py: a migration must keep doing what it did when it was written.
@@ -131,6 +136,8 @@ def _address_value(column: str, value):
         return float(value)
     if column == "_ingested_at":
         return _utc_clock(value).to_pydatetime()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))  # a year column held as numbers: "2019", never "2019.0"
     return str(value)
 
 
@@ -177,6 +184,8 @@ def _normalised(df: pd.DataFrame) -> pd.DataFrame:
         series = out[column]
         if column in NUMBER_IDS:
             out[column] = pd.to_numeric(series, errors="coerce")
+        elif column == "year":  # stored as text: 2019.0 -> "2019"
+            out[column] = series.map(lambda v: None if _missing(v) else _address_value("year", v))
         elif pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
             out[column] = series.replace([math.inf, -math.inf], math.nan)  # stored as empty
         elif column == "_ingested_at" or pd.api.types.is_datetime64_any_dtype(series):
@@ -237,6 +246,26 @@ def _survey_frame(bind, table: str, survey_id) -> pd.DataFrame:
                              bind, params={"s": survey_id})
 
 
+COUNT_BATCH = 500  # columns counted per query (Postgres allows ~1,600 result columns)
+
+
+def _filled_frame(bind, name: str, table: str, survey_id) -> pd.DataFrame:
+    """The survey's rows of a wide table with only the columns it fills (plus the address)."""
+    address = set(ADDRESS[name])
+    others = [c for c in sorted(_columns(bind, table)) if c not in address]
+    filled = []
+    for start in range(0, len(others), COUNT_BATCH):
+        part = others[start:start + COUNT_BATCH]
+        counts = bind.execute(sa.text(
+            f"SELECT {', '.join(f'count({_q(bind, c)})' for c in part)} FROM {_q(bind, table)} "
+            "WHERE survey_id = :s"), {"s": survey_id}).one()
+        filled += [c for c, n in zip(part, counts) if n]
+    present = [c for c in ADDRESS[name] if c in _columns(bind, table)]
+    columns = ", ".join(_q(bind, c) for c in present + filled)
+    return pd.read_sql_query(sa.text(f"SELECT {columns} FROM {_q(bind, table)} WHERE survey_id = :s"),
+                             bind, params={"s": survey_id})
+
+
 def _refuse(message: str):
     raise RuntimeError(f"{message}. Nothing was changed.")
 
@@ -272,9 +301,10 @@ def _move_to_bundle(bind, name: str) -> None:
     table.create(bind)
     skipped = bind.execute(sa.text(f"SELECT count(*) FROM {_q(bind, old)} WHERE survey_id IS NULL")).scalar()
     if skipped:
-        print(f"{name}: {skipped:,} row(s) with no survey_id not copied (no screen can show them).")
+        print(f"{name}: {skipped:,} row(s) with no survey_id not copied (no screen can show them); "
+              f"kept in {name}_unsurveyed.")
     for survey_id in _surveys(bind, old):
-        frame = _survey_frame(bind, old, survey_id)
+        frame = _filled_frame(bind, name, old, survey_id)
         for column in NUMBER_IDS:
             if column in frame.columns:
                 frame[column] = pd.to_numeric(frame[column])
@@ -289,7 +319,11 @@ def _move_to_bundle(bind, name: str) -> None:
             _refuse(f"{name} survey {survey_id}: {'; '.join(problems)}")
         figures = len({k for row in rows for k in row[FIGURES]})
         print(f"{name} survey {survey_id}: {len(frame):,} rows, {figures:,} figures copied, check ok")
-    op.drop_table(old)
+    if skipped:
+        bind.execute(sa.text(f"DELETE FROM {_q(bind, old)} WHERE survey_id IS NOT NULL"))
+        op.rename_table(old, f"{name}_unsurveyed")
+    else:
+        op.drop_table(old)
 
 
 def upgrade() -> None:
@@ -321,11 +355,15 @@ def _move_to_wide(bind, name: str) -> None:
     source = _bundle_table(name)
     source.name = bundle
     select = sa.select(*[source.c[c] for c in ADDRESS[name]], source.c[FIGURES])
-    frames = {s: _unpack(name, bind.execute(select.where(source.c.survey_id == int(s))
-                                             .order_by(source.c.id)).all())
-              for s in _surveys(bind, bundle)}
+
+    def survey_frame(s):
+        return _unpack(name, bind.execute(select.where(source.c.survey_id == int(s))
+                                          .order_by(source.c.id)).all())
+
+    surveys = _surveys(bind, bundle)
     kinds: dict[str, str] = {}
-    for frame in frames.values():
+    for s in surveys:  # first pass: column kinds, one survey in memory at a time
+        frame = survey_frame(s)
         for column in frame.columns:
             if column not in ADDRESS[name]:
                 kind = _wide_kind(frame[column])
@@ -335,7 +373,8 @@ def _move_to_wide(bind, name: str) -> None:
                 "re-merge fewer surveys first")
     table = _wide_table(name, kinds)
     table.create(bind)
-    for survey_id, frame in frames.items():
+    for survey_id in surveys:  # second pass: write
+        frame = survey_frame(survey_id)
         for column, kind in kinds.items():
             if column in frame.columns and kind == "text":
                 frame[column] = frame[column].map(lambda v: None if _missing(v) else str(v))

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.modules.dashboard.findings import _Text
+from app.modules.dashboard_report import fmt
 from app.modules.forecast.series import Refusal, Series
 
 FOOTNOTE = ("Estimates from past values by a forecasting model (Chronos). "
@@ -62,11 +63,13 @@ def sentence(label: str, unit: str, direction: str, history: list[tuple[str, flo
                 f"{t.value(min(values), unit, 'min')} and {t.value(max(values), unit, 'max')}.", t.numbers)
     last_label, last = history[-1]
     value, low, high = first.value, first.low, first.high
-    move = "unchanged from" if value == last else ("up from" if value > last else "down from")
+    # up / down / unchanged as printed: 87.44 against 87.41 both read "87.4%", so "unchanged"
+    same = fmt.value(value, unit) == fmt.value(last, unit)
+    move = "unchanged from" if same else ("up from" if value > last else "down from")
     text = (f"Estimate for {first.target}: about {t.value(value, unit, 'projection')} "
             f"(likely {t.value(low, unit, 'low')}–{t.value(high, unit, 'high')}, about 8 in 10), "
             f"{move} {t.value(last, unit, 'last')} in {last_label}.")
-    if direction in ("up", "down") and value != last:
+    if direction in ("up", "down") and not same:
         good = (value > last) == (direction == "up")
         text += " That would be an improvement." if good else " That would be a step back."
     return text, t.numbers

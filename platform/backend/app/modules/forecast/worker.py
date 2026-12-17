@@ -15,6 +15,8 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -47,6 +49,18 @@ def _predict(pipeline, part: pd.DataFrame, freq: str, horizon: int) -> pd.DataFr
                          "lo": cols[:, 0], "mid": cols[:, 1], "hi": cols[:, 2]})
 
 
+def parent_gone(started_under: int) -> bool:
+    """True once the server that started this worker has died (the worker was handed to another
+    parent), so a killed server never leaves the model running on its own."""
+    return os.getppid() != started_under
+
+
+def _watch_parent(started_under: int, every: float = 5.0) -> None:
+    while not parent_gone(started_under):
+        time.sleep(every)
+    os._exit(3)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
@@ -54,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--input", required=True)
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args(argv)
+    threading.Thread(target=_watch_parent, args=(os.getppid(),), daemon=True).start()
 
     from chronos import BaseChronosPipeline  # only this environment has it
 

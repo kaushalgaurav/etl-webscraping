@@ -21,7 +21,10 @@ YEAR_HEADINGS = "(column headings)"
 FIELDS = ("place_column", "state_column", "state_name", "year", "year_column",
           "years_in_headings", "indicator_column", "columns", "fill_merged")
 _SHARE = 0.8
+_MIN_MATCH = 0.5  # a rule picks the district column only when at least half its places match
 _YEAR_HEADER = re.compile(r"year|yr\b|\bfy\b|period|session|financial", re.I)
+# a year that dates the place, not the figures ("Year of establishment")
+_NOT_PERIOD = re.compile(r"establish|founded|foundation|since|built|birth|inception|opened|commission", re.I)
 _CODE_HEADER = re.compile(r"^(s\.?\s*no\.?|sr\.?\s*no\.?|sl\.?\s*no\.?|serial.*|.*\bcode|id|rank|#)$", re.I)
 _INDICATOR_HEADER = re.compile(r"indicator|parameter|particular|metric|measure", re.I)
 _TITLE_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?:\s*[-–/]\s*((?:19|20)?\d{2}))?(?!\d)")
@@ -68,9 +71,12 @@ def check_choice(df: pd.DataFrame, field: str, value) -> str | None:
         vals = _values(df[value])
         if not vals:
             return None
-        if field == "place_column":
-            share = _share(list(dict.fromkeys(vals)), lambda v: _is_district(v) or _is_state(v))
-            return f"{share:.0%} of its values are places in the district list" if share >= 0.6 else None
+        if field == "place_column":  # districts, never a column of states (review 2026-12-16)
+            distinct = list(dict.fromkeys(vals))
+            share = _share(distinct, _is_district)
+            if share < 0.6 or _share(distinct, _is_state) >= 0.5:
+                return None
+            return f"{share:.0%} of its values are districts in the district list"
         if field == "state_column":
             share = _share(list(dict.fromkeys(vals)), _is_state)
             return f"{share:.0%} of its values are states" if share >= 0.6 else None
@@ -100,13 +106,20 @@ def check_choice(df: pd.DataFrame, field: str, value) -> str | None:
 
 
 def _title_state(title: str) -> dict | None:
+    """The one state a title names; none when it names two ("Tamil Nadu and Kerala")."""
     words = re.findall(r"[A-Za-z&]+", title or "")
-    for size in (4, 3, 2, 1):
+    used: set[int] = set()
+    found: dict[str, dict] = {}
+    for size in (4, 3, 2, 1):  # longest names first; their words aren't read again
         for i in range(len(words) - size + 1):
+            span = set(range(i, i + size))
+            if span & used:
+                continue
             hit = district_crosswalk.lookup_state(" ".join(words[i:i + size]))
             if hit:
-                return hit
-    return None
+                found[hit["state"]] = hit
+                used |= span
+    return next(iter(found.values())) if len(found) == 1 else None
 
 
 def _title_years(title: str) -> tuple[list[str], str | None]:
@@ -114,10 +127,11 @@ def _title_years(title: str) -> tuple[list[str], str | None]:
     found = []
     for m in _TITLE_YEAR.finditer(title or ""):
         year = years.read_year(m.group(0))
+        if year is None and m.group(2):
+            continue  # a span that is no one year ("2019-21", NFHS-5): never its first year
         found.append(year or years.read_year(m.group(1)))
     note = _TITLE_NOTE.search(title or "")
-    words = note.group(1).split() if note else []
-    return [y for y in found if y], " ".join([words[0].lower(), *words[1:]]) if words else None
+    return [y for y in found if y], years.clean_note(note.group(1)) if note else None
 
 
 def _choice(value, how: str, evidence: str) -> dict:
@@ -125,12 +139,15 @@ def _choice(value, how: str, evidence: str) -> dict:
 
 
 def _distinct_years(values: list[str], part_note: str | None) -> list[str]:
-    seen = list(dict.fromkeys(y for y in (years.read_year(v) for v in values) if y))
-    if part_note and seen:
-        latest = max(range(len(seen)), key=lambda i: (int(years.base_year(seen[i])[:4]), i))
-        if not years.is_part_year(seen[latest]):
-            seen[latest] = years.read_year(seen[latest], part_note=part_note)
-    return seen
+    """The years as Save will write them: the part note on the latest year (`fill.note_latest`)."""
+    return list(dict.fromkeys(y for y in (years.read_year(v) for v in fill.note_latest(values, part_note)) if y))
+
+
+def _places_repeat(df: pd.DataFrame, place: str, state_col: str | None) -> bool:
+    keys = df[[c for c in (state_col, place) if c]].astype(str).apply(lambda r: "|".join(r), axis=1)
+    named = [k for k, v in zip(keys, df[place].tolist()) if not fill._empty(v)
+             and not district_crosswalk.is_summary_row(str(v))]
+    return len(named) != len(set(named))
 
 
 def propose(df: pd.DataFrame, title: str) -> dict:
@@ -139,16 +156,28 @@ def propose(df: pd.DataFrame, title: str) -> dict:
     cols = [str(c) for c in df.columns]
     df = df.set_axis(cols, axis=1)
     joined = scoring.joinable(df)
-    place = joined["place_column"] if joined else None
-    level = joined["level"] if joined else None
+    place = level = state_col = None
+    evidence = ""
+    if joined and joined["level"] == "district":
+        level, state_col = "district", joined["state_column"]
+        if joined["total"] and joined["matched"] / joined["total"] >= _MIN_MATCH:
+            place = joined["place_column"]
+            evidence = f"{joined['matched']} of {joined['total']} places match the district list"
+    elif joined:  # read as a column of states: it may be districts under a header like "Name"
+        col = joined["place_column"]
+        distinct = list(dict.fromkeys(_values(df[col])))
+        hits = sum(_is_district(v) for v in distinct)
+        if distinct and hits / len(distinct) >= 0.6 and _share(distinct, _is_state) < 0.5:
+            place, level = col, "district"
+            evidence = f"{hits} of {len(distinct)} places match the district list"
+        else:
+            level = "state"  # one row per state: there is no district column to save by
     if place:
-        choices["place_column"] = _choice(place, "rule", f"{joined['matched']} of {joined['total']} "
-                                          "places match the district list")
+        choices["place_column"] = _choice(place, "rule", evidence)
     else:
         needs.append("place_column")
     taken = {place}
 
-    state_col = joined["state_column"] if joined else None
     if state_col is None:
         state_col = next((c for c in cols if c not in taken
                           and _share(list(dict.fromkeys(_values(df[c]))), _is_state) >= _SHARE), None)
@@ -157,7 +186,7 @@ def propose(df: pd.DataFrame, title: str) -> dict:
     taken.add(state_col)
 
     title_years, part_note = _title_years(title)
-    year_col = next((c for c in cols if c not in taken and _values(df[c])
+    year_col = next((c for c in cols if c not in taken and _values(df[c]) and not _NOT_PERIOD.search(c)
                      and _share(_values(df[c]), lambda v: years.read_year(v) is not None) >= _SHARE
                      and (_YEAR_HEADER.search(c) or any(not v.isdigit() for v in _values(df[c]) if years.read_year(v)))), None)
     headings = [c for c in cols if c not in taken and years.read_year(c) is not None]
@@ -173,7 +202,7 @@ def propose(df: pd.DataFrame, title: str) -> dict:
         choices["year_column"] = _choice(year_col, "rule", text)
         taken.add(year_col)
     elif in_headings:
-        year_list = [years.read_year(h) for h in headings]
+        year_list = _distinct_years(headings, part_note)  # the title's part note on the latest
         choices["year_column"] = _choice(YEAR_HEADINGS, "rule", f"{len(headings)} column headings are years")
         choices["years_in_headings"] = _choice(True, "rule", "the value headings are years")
     elif len(set(title_years)) == 1:
@@ -215,15 +244,19 @@ def propose(df: pd.DataFrame, title: str) -> dict:
         figures = [c for c in cols if c not in taken_all and _numeric(df, c)]
     indicator = next((c for c in cols if c not in taken and c not in figures
                       and _INDICATOR_HEADER.search(c) and check_choice(df, "indicator_column", c)), None)
-    if indicator and len(figures) >= 1 and not in_headings:
+    if indicator and len(figures) >= 1:
         choices["indicator_column"] = _choice(indicator, "rule", "its values are names that repeat for each place")
+    elif in_headings and place and _places_repeat(df, place, state_col):
+        # several rows per place under year headings: something tells them apart, and filing them
+        # all under the table's name would let the last row win (review 2026-12-16)
+        needs.append("indicator_column")
     if figures:
         choices["columns"] = _choice(figures, "rule", f"{len(figures)} columns are mostly numbers")
     else:
         needs.append("columns")
 
     # merged-cell fill: proposed only for a column mostly empty that the fill brings to >= 95%
-    # (a title's part note also needs the year fill, to put the note on the last year)
+    # (a title's part note needs no fill: Save puts it on the latest year, `importer.filled_frame`)
     report, work = {}, df
     if place and level == "district":
         want = []
@@ -231,7 +264,7 @@ def propose(df: pd.DataFrame, title: str) -> dict:
         if state_col and (_filled(df[state_col]) < 0.5
                           or not all(_is_state(v) for v in _values(df[state_col]))):
             want.append("state")
-        if year_col and (_filled(df[year_col]) < 0.5 or part_note):
+        if year_col and _filled(df[year_col]) < 0.5:
             want.append("year")
         if want:
             trial, _ = fill.fill_merged(df, place, state_col, year_col, want, part_note=part_note)

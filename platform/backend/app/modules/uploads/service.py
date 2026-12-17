@@ -355,9 +355,23 @@ def delete_batch(db: Session, upload_id: str) -> None:
     store.delete_scan_dir(key, settings.upload_staging_dir)
 
 
+def trim_unsaved(db: Session, batch: UploadBatch) -> None:
+    """A batch some tables were saved from: the unsaved findings and the staged tables go; the
+    batch, its files and the saved findings stay as the record of where the tables came from."""
+    in_use = db.query(UploadTable.finding_id).filter(UploadTable.finding_id.is_not(None))
+    (db.query(UploadFinding)
+     .filter(UploadFinding.batch_id == batch.id, UploadFinding.imported_table_id.is_(None),
+             UploadFinding.id.not_in(in_use.scalar_subquery()))
+     .delete(synchronize_session=False))
+    batch.status, batch.expires_at = "imported", None
+    db.commit()
+    store.delete_scan_dir(batch.key, settings.upload_staging_dir)
+
+
 def purge_expired(db: Session, now: datetime | None = None) -> int:
     """Delete unsaved batches past their hold (rows + staging, never S3). A batch with a
-    saved table is provenance: it loses its expiry instead."""
+    saved table is provenance: only its unsaved leftovers go (`trim_unsaved`), and it loses
+    its expiry (before 2026-12-16 its staged tables stayed on disk for good)."""
     now = now or utcnow()
     expired = (db.query(UploadBatch)
                .filter(UploadBatch.expires_at.is_not(None), UploadBatch.expires_at < now,
@@ -366,8 +380,7 @@ def purge_expired(db: Session, now: datetime | None = None) -> int:
     purged = 0
     for batch in expired:
         if has_saved_tables(db, batch):
-            batch.expires_at = None
-            db.commit()
+            trim_unsaved(db, batch)
             continue
         key = batch.key
         _delete_rows(db, batch)
@@ -388,9 +401,7 @@ def reap_interrupted(db: Session) -> int:
         if batch.status == "reading":
             batch.status, batch.error, batch.finished_at = "failed", RESTARTED_MESSAGE, utcnow()
         else:
-            batch.status = "done"
-            if has_saved_tables(db, batch):
-                batch.expires_at = None
+            batch.status = "done"  # what was saved stays; the rest can be saved until its hold ends
         count += 1
     if count:
         db.commit()

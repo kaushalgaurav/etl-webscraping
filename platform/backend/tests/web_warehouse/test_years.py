@@ -100,3 +100,43 @@ def test_clean_keeps_numeric_looking_and_part_years(db):
     service.build_clean(db, survey_id=s)
     got = {r.year for r in db.query(WebClean).filter_by(web_table_id=t.id)}
     assert got == {str(y) for y in range(2000, 2024)} | {"2024 (till April)"}
+
+
+def test_long_part_notes_read_back_unchanged():
+    """Review: notes like '(till 30th April)' were written but never read back, so Save refused them."""
+    for note in ("till 30th April", "upto Dec 2024", "till end of April", "till 31.03.2024", "provisional"):
+        written = years.read_year("2024", part_note=note)
+        assert written == f"2024 ({note})"
+        assert years.read_year(written) == written
+        assert years.read_year("2023-24", part_note=note) == f"2023-2024 ({note})"
+
+
+def test_part_note_is_capped_to_fit_the_year_column():
+    written = years.read_year("2019-2020", part_note="till the end of the month of September as reported")
+    assert len(written) <= 40 and years.read_year(written) == written
+    assert written.startswith("2019-2020 (till the end")
+
+
+def test_future_year_limit_matches_the_save_list():
+    """Review: read_year allowed next year while the Save list stopped at this one."""
+    for today in (date(2026, 12, 15), date(2026, 2, 1)):
+        known = set(years.known_years(today))
+        for text in ("2025", "2026", "2027", "2025-26", "2026-27", "2027-28"):
+            got = years.read_year(text, today=today)
+            assert got is None or got in known, (today, text, got)
+        assert years.read_year("2026", today=today) == "2026"
+    assert years.read_year("2026-27", today=date(2026, 12, 15)) == "2026-2027"
+    assert years.read_year("2026-27", today=date(2026, 2, 1)) is None
+
+
+def test_excel_float_year_reads_as_a_year():
+    assert years.read_year("2000.0") == "2000" and years.read_year(2019.0) == "2019"
+    assert years.read_year("2019.5") is None
+
+
+def test_clean_still_blanks_placeholders_in_the_year_column():
+    """Review: the year marker hid '-' and 'NA' from normalize_nulls."""
+    import pandas as pd
+    frame = pd.DataFrame({service.ROW: [1, 2, 3], service.YEAR: ["2019", "-", "NA"], "beds": ["1", "2", "3"]})
+    out = service._clean_frame(frame, ["normalize_nulls", "coerce_numeric"])
+    assert out[service.YEAR].tolist()[0] == "2019" and out[service.YEAR].isna().tolist()[1:] == [True, True]

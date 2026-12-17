@@ -28,7 +28,7 @@ from langgraph.runtime import Runtime
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.llm.client import DeadlineClient, ToolCall
+from app.llm.client import DeadlineClient, LlmUnavailable, ToolCall
 from app.llm.guard import numbers_in, unsupported_numbers
 from app.llm.places import misplaced_numbers
 from app.llm.redact import redact
@@ -160,6 +160,7 @@ class TurnState(TypedDict, total=False):
     redo: bool                   # the check sent the answer back to be finished
     numbers_back: bool           # numbers not in the results were sent back to be queried (once)
     before_review: str           # the answer the check sent back (it had passed the number guard)
+    methods_before_review: list[dict]  # ... and how it was worked out
     redo_numbers: bool           # ... this time
     reply: dict | None           # last model reply: {"content", "calls": [ToolCall as dict]}
     text: str                    # the answer shown to the user
@@ -217,9 +218,17 @@ def call_model(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
         return {"rounds": rounds, "reply": None, "cut_off": True}
     tools = _tools(state)
     offered = registry.openai_tools([t for _, t in tools.values()]) + [tooling.ASK_USER]
-    reply = runtime.context.client.chat(
-        state["messages"], tools=offered if state["used"] < tooling.MAX_TOOL_CALLS else None,
-        reasoning="low", purpose="chat")
+    try:
+        reply = runtime.context.client.chat(
+            state["messages"], tools=offered if state["used"] < tooling.MAX_TOOL_CALLS else None,
+            reasoning="low", purpose="chat")
+    except LlmUnavailable as exc:
+        if not (state.get("before_review") or state.get("numbers_back")):
+            raise
+        # A second attempt ran out of time (or the model went away): end with what the turn
+        # already has, the first checked answer or the data as tables, never an error.
+        log.warning("agent redo stopped: %s", exc)
+        return {"rounds": rounds, "reply": None, "cut_off": True}
     return {"rounds": rounds,
             "reply": {"content": reply.content,
                       "calls": [dataclasses.asdict(c) for c in reply.tool_calls]}}
@@ -338,7 +347,11 @@ def check_answer(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
                else REPLACE.format(bad="; ".join(misplaced)))
         retry = [*state["messages"], {"role": "assistant", "content": text},
                  {"role": "user", "content": ask}]
-        text = ctx.client.chat(retry, tools=None, reasoning="low", purpose="chat").content.strip()
+        try:
+            text = ctx.client.chat(retry, tools=None, reasoning="low", purpose="chat").content.strip()
+        except LlmUnavailable as exc:  # out of time for the rewrite: tables, never an error
+            log.warning("agent rewrite stopped: %s", exc)
+            text = ""
         if not text or unsupported_numbers(text, facts) or misplaced_numbers(text, facts):
             log.warning("agent reply replaced by a table: unsupported %s, misplaced %s",
                         bad, misplaced)
@@ -347,7 +360,8 @@ def check_answer(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
     if fallback and state.get("before_review"):
         # the second attempt after the answer check failed: keep the first answer, which had
         # passed this guard, never tables in its place (2026-12-09: Kerala's 28.9%)
-        return {"text": state["before_review"], "fallback": False, "redo_numbers": False}
+        return {"text": state["before_review"], "fallback": False, "redo_numbers": False,
+                "methods": list(state.get("methods_before_review") or [])}
     return {"text": text, "fallback": fallback, "redo_numbers": False}
 
 
@@ -382,6 +396,7 @@ def review_answer(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
     if not gap:
         return {"reviewed": True, "redo": False}
     return {"reviewed": True, "redo": True, "before_review": state["text"],
+            "methods_before_review": list(state.get("methods") or []),
             "messages": [*state["messages"], {"role": "assistant", "content": state["text"]},
                          {"role": "user", "content": review.FOLLOW_UP.format(missing=gap)}]}
 

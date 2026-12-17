@@ -216,7 +216,8 @@ Buttons per table:
   (file download; for a file finding it is the file as fetched).
 
 **FileFinding**: `{ finding_id, name, url, content_type, bytes, extracted, flags[], produced[] }`
-(`produced` = finding ids of the tables read from it; `flags` e.g. `scanned`, `timeout`, `zip_truncated`).
+(`produced` = finding ids of the tables read from it; `flags` e.g. `scanned`, `timeout`, `zip_truncated`,
+`too_big` (an Excel workbook whose sheets unpack past the read limit: not read)).
 **TextFinding**: `{ finding_id, title, source, characters, snippet }`.
 
 **Discard**: `DELETE /scrape/scans/{scan_id}` → 204 (only for searches that weren't saved).
@@ -231,7 +232,9 @@ screen is **one block per ticked table**, not a form. `signals.proposal`:
 ```
 - **Draw each choice on one line** with its `evidence` ("37 of 38 places match the district list").
   `how: "assistant"` choices get a badge **"assistant's guess — check"**; `rule` choices need none.
-- **`needs`** lists choices nothing could settle (`place_column`, `state`, `year`, `columns`): show
+- **`needs`** lists choices nothing could settle (`place_column`, `state`, `year`, `columns`,
+  `indicator_column`: a table with years as headings that repeats each place, so something must say
+  what each row is; a table of states has no district column and needs `place_column`): show
   **"needs a choice: the year"** on that block, and **block Save** (message "1 table needs a choice")
   until the user opens **Change…** and picks it, or unticks the table.
 - **Change…** opens the form below, filled from the proposal. Save then sends that table's form.
@@ -283,10 +286,13 @@ saving.** A second click sends a second save and gets a 409.
 On `succeeded`, `job.result.items` has one entry per table:
 ```json
 { "finding_id": "a1b2…", "web_table_id": "c3d4…", "dataset_id": "…",
-  "rows": 38, "values": 37, "replaced": false }
+  "rows": 38, "values": 37, "replaced": false, "kept_years": [] }
 ```
 Show "Saved N table(s): 37 values …". `replaced: true` means an earlier save of the same page +
-table + year was replaced (another year is added beside it, not replaced).
+table + year was replaced (another year is added beside it, not replaced). A table whose years
+come from the data (a year column, or years as column headings) replaces **only the years this
+save holds**; earlier years it doesn't show stay, listed in `kept_years` (e.g. `["2018-2019"]`).
+Show it as "Kept earlier years: 2018-2019" when it isn't empty.
 
 Errors on the POST: `409` (scan is already being saved, or a table was already saved),
 `404` (scan expired/deleted), `422` (bad fields).
@@ -549,10 +555,15 @@ click gets a 409. On `succeeded`, `job.result` is:
 <!-- response: upload_import result -->
 ```json
 { "items": [ { "finding_id": "b4531b95-…", "upload_table_id": "8d77eb88-…", "dataset_id": "352d688d2056",
-               "rows": 2, "values": 2, "replaced": false } ] }
+               "rows": 2, "values": 2, "replaced": false, "kept_years": [] } ] }
 ```
 - **`replaced: true`**: an earlier Save of the same file name + sheet/table + year in this
   survey was replaced (the user uploaded a corrected file). Another year is added beside it.
+  A file for other states under the same name (Bihar's and UP's `data.xlsx`) is a separate table,
+  never a replacement.
+- **`kept_years`**: for a table with a Year column (or years as headings), a file with the same
+  name replaces only the years it holds. Earlier years it doesn't have are kept and listed here
+  (next year's `beds.csv` keeps 2018-2019 and 2019-2020). Empty when nothing was kept.
 - **422**: a choice doesn't fit the table, or the table is too big. Show `detail`, for example
   "This table has N cells; keep fewer columns (the limit is 2,000,000)".
 - **409**: still being read, already being saved, or already saved.
@@ -1172,7 +1183,7 @@ then `needs` contains `year` and the user picks the year column/value in Change�
 A PDF/Word table that continues on following pages (same headings, consecutive pages) is **one** `tables[]` entry.
 - `locator`: `{"source":"file","file_url":…,"joined":true,"title":…,"headings":[…],"pages":[1,347]}` (not-joined tables keep `page`/`table_index`).
 - Show `title` as given (the first text line of the first page); a fallback title reads "<file> - pages 1–347".
-- Re-uploading the same file with more pages and saving **replaces** the earlier table (`replaced: true`).
+- Re-uploading the same file with more pages and saving **replaces** the earlier table (`replaced: true`); years only the earlier file had are kept (`kept_years`).
 - PDF labels printed once in a tall merged cell (a year or state over many rows) are placed on a row inside their block; the fill then spreads them.
 
 ### 10.5 Dashboard, reports, Nima: years of different kinds

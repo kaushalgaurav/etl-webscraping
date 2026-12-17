@@ -112,14 +112,10 @@ def fill_years(df: pd.DataFrame, district_col: str, state_col: str | None, year_
         found = {years.read_year(values[r]) for r in rows if not _empty(values[r])} - {None}
         labelled.append(next(iter(found)) if len(found) == 1 else None)
     # Two or more labelled blocks beside an unlabelled one: a repeated district may have cut a year
-    # in two, so no block's label can be trusted. Nothing is invented.
+    # in two, so no block's label can be trusted. Nothing is invented (the part note still goes on).
     if sum(y is not None for y in labelled) >= 2 and any(y is None for y in labelled):
+        out[year_col] = note_latest(values, part_note)
         return out, {"filled": 0, "left_empty": sum(1 for v in values if _empty(v)), "ambiguous": True}
-    if part_note:
-        latest = max((i for i, y in enumerate(labelled) if y),
-                     key=lambda i: (int(years.base_year(labelled[i])[:4]), i), default=None)
-        if latest is not None:
-            labelled[latest] = years.read_year(labelled[latest], part_note=part_note)
     filled = 0
     for rows, year in zip(blocks, labelled):
         if year is None:
@@ -127,8 +123,26 @@ def fill_years(df: pd.DataFrame, district_col: str, state_col: str | None, year_
         for r in rows:
             filled += _empty(values[r])
             values[r] = year
-    out[year_col] = values
+    out[year_col] = note_latest(values, part_note)
     return out, {"filled": filled, "left_empty": sum(1 for v in values if _empty(v))}
+
+
+def note_latest(values: list, part_note: str | None) -> list:
+    """The title's part note ("till April") on every row of the latest year, wherever those rows
+    are: '2024' -> '2024 (till April)'. Other years, empty cells and text that isn't a year stay
+    as written. Without a note, the values come back unchanged."""
+    if not part_note:
+        return list(values)
+    read = [None if _empty(v) else years.read_year(v) for v in values]
+    found = [(i, y) for i, y in enumerate(read) if y]
+    if not found:
+        return list(values)
+    # the latest start year (a year already noted counts, so a second call changes nothing);
+    # between two kinds of the same start year, the one written last
+    _, latest = max(found, key=lambda iy: (int(years.base_year(iy[1])[:4]), iy[0]))
+    latest = years.base_year(latest)
+    return [years.read_year(v, part_note=part_note) if y == latest else v
+            for v, y in zip(values, read)]
 
 
 def fill_merged(df: pd.DataFrame, district_col: str, state_col: str | None, year_col: str | None,

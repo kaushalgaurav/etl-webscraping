@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -30,7 +31,24 @@ _backend: Backend | None = None
 
 
 class ForecastUnavailable(RuntimeError):
-    pass
+    """The forecast environment is missing or turned off: the previous run stays current."""
+
+
+class ForecastFailed(RuntimeError):
+    """The worker crashed before writing any estimate (a bug or out of memory, not a missing setup)."""
+
+
+@dataclass(frozen=True)
+class Stopped:
+    """Why a run ended before every chunk was done: the time budget ("timeout") or the worker
+    stopping with an error after some chunks ("crash", with the end of its error output)."""
+    why: str
+    detail: str = ""
+
+
+# The worker's error output when the environment, not the data, is the problem.
+_SETUP_PROBLEM = re.compile(r"No module named|ModuleNotFoundError|ImportError|LocalEntryNotFoundError|"
+                            r"Cannot find the requested files|HF_HUB_OFFLINE", re.IGNORECASE)
 
 
 def set_backend(fn: Backend | None) -> None:
@@ -74,10 +92,14 @@ def _roll_up(s: Series, steps: list[tuple[float, float, float]]):
 
 
 def run(chunks: list[list[Series]], timeout_seconds: float):
-    """-> ({(figure id, place key): [(low, mid, high) per target year]}, timed_out)."""
+    """-> ({(figure id, place key): [(low, mid, high) per target year]}, Stopped or None).
+    Raises ForecastUnavailable (no environment) or ForecastFailed (crashed with nothing written)."""
     frame = build_input(chunks)
     backend = _backend or _default_backend
-    output, timed_out = backend(frame, timeout_seconds)
+    output, stopped = backend(frame, timeout_seconds)
+    if stopped is True:              # a backend may answer True for "time budget reached"
+        stopped = Stopped("timeout")
+    stopped = stopped or None
     steps: dict[str, list[tuple[float, float, float]]] = {}
     if len(output):
         for key, g in output.sort_values(["item_id", "step"]).groupby("item_id", sort=False):
@@ -88,7 +110,12 @@ def run(chunks: list[list[Series]], timeout_seconds: float):
             rolled = _roll_up(s, steps[item_id(s)]) if item_id(s) in steps else None
             if rolled:
                 result[(s.figure_id, s.place_key)] = rolled
-    return result, timed_out
+    return result, stopped
+
+
+def enabled() -> bool:
+    """Estimates are on: the setting, or a test backend in its place."""
+    return _backend is not None or settings.forecast_enabled
 
 
 def check_available() -> None:
@@ -138,9 +165,16 @@ def _default_backend(frame: pd.DataFrame, timeout_seconds: float):
                         timed_out, code = True, None
                         break
         files = sorted(out_dir.glob("chunk_*.parquet")) if out_dir.exists() else []
-        if code not in (0, None) and not files:
-            tail = (tmp_path / "stderr.txt").read_text(errors="replace")[-2000:]
-            raise ForecastUnavailable(tail or f"The forecast worker exited with code {code}.")
+        crashed = code not in (0, None)
+        tail = (tmp_path / "stderr.txt").read_text(errors="replace")[-2000:].strip() if crashed else ""
+        if crashed:
+            log.error("forecast worker exited with code %s after %s of %s chunks: %s",
+                      code, len(files), total, tail or "(no error output)")
+        if crashed and not files:
+            message = tail or f"The forecast worker exited with code {code}."
+            raise (ForecastUnavailable if _SETUP_PROBLEM.search(message) else ForecastFailed)(message)
         output = (pd.concat([pd.read_parquet(f) for f in files], ignore_index=True) if files
                   else pd.DataFrame(columns=["item_id", "step", "lo", "mid", "hi"]))
-        return output, timed_out or code not in (0, None)
+        if timed_out:
+            return output, Stopped("timeout")
+        return output, Stopped("crash", tail or f"exit code {code}") if crashed else None

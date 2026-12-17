@@ -16,7 +16,7 @@ from app.modules.dashboard.scope import Scope
 from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report.figures import Figure
 from app.modules.dashboard_report.summary import Context
-from app.modules.forecast import estimate, store
+from app.modules.forecast import estimate, job, runner, store
 from app.modules.forecast.estimate import Estimate
 from app.modules.forecast.series import place_key
 
@@ -64,14 +64,15 @@ def _yearly_history(history: list, freq: str) -> list[tuple[str, float]]:
 def for_scope(db: Session, ctx: Context, survey_id: int, scope: Scope, figures: list[Figure],
               meanings: dict) -> tuple[str, dict[str, FigureEstimate]]:
     """-> (status, {figure id: FigureEstimate}); status ready | updating | older_period | none."""
+    if not runner.enabled():
+        return "none", {}              # estimates turned off: nothing is coming
     try:
         run = store.current(db, survey_id)
         newest = latest_merge(db, survey_id)
         if run is None or run.merged_dataset_id != newest:
-            last = store.latest(db, survey_id)
-            if last is not None and last.status in ("unavailable", "failed") and last.merged_dataset_id == newest:
-                return "none", {}      # the run for this merge ended without estimates: don't wait for it
-            return "updating", {}
+            # "being updated" only while a run is queued or going; otherwise (never run, ended
+            # without estimates, cut off by a restart) no estimate is on its way
+            return ("updating" if job.pending(db, survey_id) else "none"), {}
         if _older(ctx, scope):
             return "older_period", {}
         rows = store.rows_for_place(db, run.id, scope_place(scope))
@@ -94,6 +95,8 @@ def for_scope(db: Session, ctx: Context, survey_id: int, scope: Scope, figures: 
         if not history:
             continue
         ests = [Estimate(r.target, r.step, r.value, r.low, r.high, r.status) for r in rs]
+        if ests[0].status == "irregular" and len({v for _, v in history}) == 1:
+            continue   # the same value every year (often 0): no panel, nothing to say
         m = meanings[fid]
         text, numbers = estimate.sentence(m.label, shown[fid].unit, m.direction, history, ests[0])
         found[fid] = FigureEstimate(fid, m.label, shown[fid].unit, ests[0].status, history, ests, text, numbers)

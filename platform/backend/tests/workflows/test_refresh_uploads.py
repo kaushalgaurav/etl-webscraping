@@ -100,3 +100,15 @@ def test_uploads_never_fetched(db, monkeypatch):
     monkeypatch.setattr(fetch, "fetch_source", fake_fetch)
     steps.fetch_sources(ctx)
     assert fetched == ["hmis"]  # never the uploaded table
+
+
+def test_one_table_saved_for_two_years_counts_as_one_source(db):
+    # review 2026-12-16: the merge joins one table name into one source; counting each saved year
+    # passed this check, then every nightly merge failed with "needs at least two sources"
+    s = new_survey()
+    for year in ("2019-2020", "2020-2021"):
+        save_upload(db, s, ["District", "Beds"], [["Patna", "5"]], name="beds.csv", year=year,
+                    table_name="Beds")
+    cfg = hmis_config(s).model_copy(update={"sources": []})
+    with pytest.raises(ValueError, match="at least two sources"):
+        validate_against_db(db, cfg)

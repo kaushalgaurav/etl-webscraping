@@ -69,7 +69,8 @@ def rows_for_place(db: Session, run_id: int, place_key: str) -> list[DashForecas
             .order_by(DashForecast.figure_key, DashForecast.step).all())
 
 
-def reap_interrupted(db: Session) -> int:
+def reap_interrupted(db: Session) -> list[int]:
+    """Marks runs a restart cut off as failed; -> their survey ids (to queue them again)."""
     runs = db.query(DashForecastRun).filter(
         DashForecastRun.status.in_(("running", "queued"))).all()
     for run in runs:
@@ -77,4 +78,4 @@ def reap_interrupted(db: Session) -> int:
         run.error = INTERRUPTED
         run.finished_at = datetime.now(timezone.utc)
     db.commit()
-    return len(runs)
+    return [run.survey_id for run in runs]

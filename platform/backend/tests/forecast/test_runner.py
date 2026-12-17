@@ -86,3 +86,50 @@ def test_a_folder_is_not_a_python(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "forecast_python", str(tmp_path))
     with pytest.raises(runner.ForecastUnavailable, match="bin/python"):
         runner.check_available()
+
+
+def _fake_python(tmp_path, body: str):
+    import sys
+    script = tmp_path / "python"
+    script.write_text(f"#!{sys.executable}\n" + body)
+    script.chmod(0o755)
+    return str(script)
+
+
+CRASH_AFTER_CHUNK_0 = """
+import sys, pandas as pd
+args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+d = pd.read_parquet(args["--input"])
+import pathlib; out = pathlib.Path(args["--out-dir"]); out.mkdir(parents=True, exist_ok=True)
+first = d[d["chunk"] == 0]
+pd.DataFrame([{"item_id": i, "step": s, "lo": 1.0, "mid": 2.0, "hi": 3.0}
+              for i in first["item_id"].unique() for s in (1, 2)]).to_parquet(out / "chunk_00000.parquet")
+sys.stderr.write("Traceback: ValueError: something in chunk 1\\n")
+sys.exit(1)
+"""
+
+
+def test_crash_after_some_chunks_says_it_crashed(monkeypatch, tmp_path):
+    runner.set_backend(None)
+    monkeypatch.setattr(settings, "forecast_enabled", True)
+    monkeypatch.setattr(settings, "forecast_python", _fake_python(tmp_path, CRASH_AFTER_CHUNK_0))
+    results, stopped = runner.run([[_yearly("s1")], [_yearly("s2")]], 60)
+    assert ("f", "s1") in results and ("f", "s2") not in results
+    assert stopped.why == "crash" and "something in chunk 1" in stopped.detail
+
+
+def test_crash_with_nothing_written_is_failed_not_unavailable(monkeypatch, tmp_path):
+    runner.set_backend(None)
+    monkeypatch.setattr(settings, "forecast_enabled", True)
+    monkeypatch.setattr(settings, "forecast_python",
+                        _fake_python(tmp_path, "import sys\nsys.stderr.write('ValueError: boom')\nsys.exit(1)\n"))
+    with pytest.raises(runner.ForecastFailed, match="boom"):
+        runner.run([[_yearly("s1")]], 60)
+
+
+def test_worker_stops_when_the_server_is_gone(monkeypatch):
+    from app.modules.forecast import worker
+    monkeypatch.setattr(worker.os, "getppid", lambda: 1)
+    assert worker.parent_gone(4321) is True
+    monkeypatch.setattr(worker.os, "getppid", lambda: 4321)
+    assert worker.parent_gone(4321) is False

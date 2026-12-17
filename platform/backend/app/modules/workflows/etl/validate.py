@@ -8,6 +8,7 @@
 """
 from sqlalchemy.orm import Session
 
+from app.modules.merging import figure_kinds
 from app.modules.upload_warehouse import service as upload_service
 from app.modules.web_warehouse import service as web_service
 from app.modules.workflows.etl.config import EtlConfig, connector_for
@@ -20,7 +21,10 @@ def validate_against_db(db: Session, config: EtlConfig) -> None:
         warehouses &= set(config.merge.connectors)
     web_sources = [s for s in config.sources if s.kind == "web"]
     web = len(web_sources)
-    uploads = sum(1 for t in upload_service.list_tables(db, config.survey_id) if t.get("mergeable"))
+    # The merge joins tables of one name (one file saved for several years) into one source
+    # (`web_join.load_table_frames`), so they count once here too (review 2026-12-16).
+    uploads = len({figure_kinds.slug(t["name"])
+                   for t in upload_service.list_tables(db, config.survey_id) if t.get("mergeable")})
     if len(warehouses) + web + uploads < 2:
         have = sorted(warehouses) + (["website"] * web) + (["uploaded file"] * uploads)
         raise ValueError(

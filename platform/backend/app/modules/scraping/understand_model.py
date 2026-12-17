@@ -17,19 +17,19 @@ from app.core.config import settings
 from app.llm import client as llm_client
 from app.llm.jsonreply import json_reply
 from app.modules.scraping import understand
-from app.modules.web_warehouse import years
 
 log = logging.getLogger(__name__)
 
 # what each open need can be answered with
 ANSWERS = {"place_column": ["place_column"], "state": ["state_column"],
-           "year": ["year_column"], "columns": ["columns"]}
+           "year": ["year_column"], "columns": ["columns"], "indicator_column": ["indicator_column"]}
 SYSTEM = (
     "You help read a table from an Indian health or demographic report. Some choices could not be "
     "settled by rules. Answer using only column names that appear in the table's headings. "
     "place_column is the "
     "district column; state_column the column of states; year_column the column of years; columns "
-    "the list of numeric figure columns. Leave out any choice you are not sure of. Never write a "
+    "the list of numeric figure columns; indicator_column the column naming what each row's values "
+    "are (a long table repeats each place once per indicator). Leave out any choice you are not sure of. Never write a "
     "number.")
 
 
@@ -62,21 +62,23 @@ def _apply(df: pd.DataFrame, proposal: dict, answer: Answer) -> dict:
     for need in list(needs):
         for field in ANSWERS.get(need, []):
             value = answer.choices.get(field)
-            if value in (None, "", []):
-                continue
+            if value in (None, "", []) or field in choices:
+                continue   # a choice the rules already made can't settle what they left open
             evidence = understand.check_choice(df, field, value)
             if not evidence:
                 continue
+            if field == "columns" and "years_in_headings" not in choices and \
+                    sum(understand.years.read_year(c) is not None for c in value) >= 2:
+                continue  # year headings are years, not one figure per year (the admin chooses)
             choices[field] = {"value": value, "how": "assistant", "evidence": evidence}
             if field == "year_column":
-                out_years = list(dict.fromkeys(
-                    y for y in (years.read_year(v) for v in understand._values(df[value])) if y))
-            if field == "year":
-                value = years.read_year(value)
-                choices[field]["value"] = value
-                out_years = [value]
+                out_years = understand._distinct_years(understand._values(df[value]),
+                                                       proposal.get("part_note"))
             needs.remove(need)
             break
+    if "place_column" in choices and not ({"state_column", "state_name"} & set(choices)) \
+            and "state" not in needs:
+        needs.append("state")  # a district column found now still needs its state (review 2026-12-16)
     return {**proposal, "choices": choices, "needs": needs, "years": out_years}
 
 

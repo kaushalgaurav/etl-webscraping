@@ -28,7 +28,7 @@ def hide_last_year(s: series_mod.Series) -> series_mod.Series | None:
     if s.freq != "year" or len(s.values) - 1 < series_mod.MIN_YEARS:
         return None
     return dataclasses.replace(s, labels=s.labels[:-1], values=s.values[:-1],
-                               targets=[s.labels[-1], s.targets[1]])
+                               targets=[s.labels[-1], s.targets[0]])
 
 
 def main() -> int:
@@ -44,14 +44,14 @@ def main() -> int:
         ctx = context.get_context(db, args.survey)
     finally:
         db.close()
-    built, _ = series_mod.build(ctx, ctx.figures)
+    built, _ = series_mod.build(ctx, ctx.figures, refuse_outdated=False)   # old data is fine to test on
     truth = {(s.figure_id, s.place_key): s.values[-1] for s in built}
     hidden = [h for s in built if (h := hide_last_year(s)) is not None][: args.max_series]
     if not hidden:
         print("No yearly series with at least 6 points in this survey: nothing to test.")
         return 0
     print(f"Testing {len(hidden)} series (of {len(built)} built)...")
-    results, timed_out = runner.run(job._chunks(ctx.figures, hidden), settings.forecast_timeout_seconds)
+    results, stopped = runner.run(job._chunks(ctx.figures, hidden), settings.forecast_timeout_seconds)
     miss, naive, inside = [], [], []
     for s in hidden:
         quantiles = results.get((s.figure_id, s.place_key))
@@ -65,7 +65,7 @@ def main() -> int:
     if not miss:
         print("The model returned nothing.")
         return 1
-    print(f"Scored {len(miss)} series{' (time budget hit: partial)' if timed_out else ''}.")
+    print(f"Scored {len(miss)} series{f' (stopped early: {stopped.why})' if stopped else ''}.")
     print(f"Typical miss (median):            {statistics.median(miss):6.1f}%")
     print(f"'Same as last year' typical miss: {statistics.median(naive):6.1f}%")
     print(f"Real value inside the range:      {sum(inside) / len(inside) * 100:6.1f}%  (about 80% expected)")

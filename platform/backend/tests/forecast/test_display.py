@@ -39,9 +39,65 @@ def test_refused_rows_are_not_returned(db, ctx_with_run):
     assert all(to_key[k] not in found for k in refused if k in to_key)
 
 
+def _no_queued_runs(db):
+    from app.models import Job
+    db.query(Job).filter(Job.job_type == "dashboard_forecast").delete()
+    db.commit()
+
+
+def _queue_run(db, survey_id):
+    from app.models import Job
+    db.add(Job(job_type="dashboard_forecast", status="queued", result={"request": {"survey_id": survey_id}}))
+    db.commit()
+
+
 def test_stale_run_shows_updating(db, ctx_with_run, monkeypatch):
     monkeypatch.setattr(display, "latest_merge", lambda db_, sid: "newer")
+    _queue_run(db, 1)
     assert _for(db) == ("updating", {})
+
+
+def test_stale_run_with_nothing_queued_is_none_not_updating_forever(db, ctx_with_run, monkeypatch):
+    """Review: no run would ever come, yet the Dashboard said 'Estimates are being updated'."""
+    monkeypatch.setattr(display, "latest_merge", lambda db_, sid: "newer")
+    _no_queued_runs(db)
+    assert _for(db) == ("none", {})
+
+
+def test_estimates_turned_off_show_none(db, ctx_with_run, monkeypatch):
+    from app.core.config import settings
+    from app.modules.forecast import runner
+    runner.set_backend(None)
+    monkeypatch.setattr(settings, "forecast_enabled", False)
+    _queue_run(db, 1)
+    assert _for(db) == ("none", {})
+
+
+def test_interrupted_run_is_queued_again_at_startup(db, ctx_with_run, monkeypatch):
+    """Review: a restart mid-run left the survey without estimates until the next merge."""
+    import importlib
+
+    from app.core.config import settings
+    from app.modules.jobs import service as jobs
+    init_db = importlib.import_module("app.db.init_db")
+    _no_queued_runs(db)
+    monkeypatch.setattr(settings, "forecast_enabled", True)
+    monkeypatch.setattr(jobs._forecast_executor, "submit", lambda *a, **k: None)
+    monkeypatch.setattr(display, "latest_merge", lambda db_, sid: "m2")
+    store.start_run(db, 1, "m2", "job-x", "m")
+    init_db._reap_forecast_runs(db)
+    assert _for(db) == ("updating", {})
+
+
+def test_flat_irregular_history_is_not_shown(db, ctx_with_run):
+    """Review: 'Too irregular to estimate: values have moved between 0 and 0.'"""
+    from app.models import DashForecast
+    run = store.current(db, 1)
+    key = config.key_maps(db, 1, _state(db).ctx.figures)[0][KEY_FIG]
+    for r in db.query(DashForecast).filter_by(run_id=run.id, place_key="s:Bihar", figure_key=key):
+        r.status, r.history = "irregular", [["2018-2019", 0.0], ["2019-2020", 0.0]]
+    db.commit()
+    assert KEY_FIG not in _for(db)[1]
 
 
 def test_older_year_is_older_period(db, ctx_with_run):
@@ -96,7 +152,10 @@ def test_unavailable_run_shows_none_not_updating_forever(db, ctx_with_run):
     store.finish(db, run, "unavailable", {}, 0.1, "The forecast environment is not set up.")
     st = _state(db)
     assert display.for_scope(db, st.ctx, 77, st.scope, st.figures, st.meanings) == ("none", {})
-    assert display.for_scope(db, st.ctx, 78, st.scope, st.figures, st.meanings) == ("updating", {})   # never run
+    _no_queued_runs(db)
+    assert display.for_scope(db, st.ctx, 78, st.scope, st.figures, st.meanings) == ("none", {})   # never run
+    _queue_run(db, 78)
+    assert display.for_scope(db, st.ctx, 78, st.scope, st.figures, st.meanings) == ("updating", {})
 
 
 def test_summary_reports_the_last_failed_run_when_nothing_is_current(db, six_year_ctx):

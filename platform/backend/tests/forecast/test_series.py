@@ -210,3 +210,66 @@ def test_the_upcoming_year_is_estimated(monkeypatch):
     monkeypatch.setattr(series_mod, "today", lambda: date(2021, 4, 1))   # 2020-21 is over
     series, refusals = series_mod.build(ctx, [_fig(ctx, "pct_anc4_hmis")])
     assert not series and {r.reason for r in refusals} == {"outdated"}
+
+
+def test_each_year_kind_keeps_its_own_figures():
+    """Review: one Website table with a calendar year newer than HMIS's April–March years made
+    every HMIS series disappear, without a refusal."""
+    df = h.merged_frame(years=SIX)
+    ctx0 = h.context(df)
+    base, _ = series_mod.build(ctx0, ctx0.figures)
+    extra = df[(df["year"] == SIX[-1]) & (df["period_hmis"] == fr.FULL_YEAR)].copy()
+    extra["year"] = "2020"
+    for c in ["report_year_hmis", "period_hmis", "pct_inst_del_hmis", "pct_inst_del_prev_hmis",
+              "pct_anc4_hmis", "deliveries_hmis"]:
+        extra[c] = None
+    extra["web_tbl_score"] = 5.0
+    ctx = h.context(pd.concat([df, extra], ignore_index=True))
+    built, _ = series_mod.build(ctx, ctx.figures)
+    hmis = lambda ss: sorted((s.figure_id, s.place_key) for s in ss if s.figure_id.endswith("_hmis"))  # noqa: E731
+    assert hmis(built) == hmis(base) and hmis(built)
+
+
+def test_latest_year_with_only_its_full_year_is_estimated_yearly():
+    """Review: earlier years with all four quarters and the newest with only its full year read as
+    'too old to estimate'."""
+    periods = {y: ALL4 for y in SIX[:-1]}
+    periods[SIX[-1]] = (MAR,)
+    ctx = _quarterly_ctx(periods, SIX)
+    series, refusals = series_mod.build(ctx, [_count_figure(ctx)])
+    india = next(s for s in series if s.place_key == "india")
+    assert india.freq == "year" and india.labels[-1] == SIX[-1]
+    assert india.targets == series_mod.next_years(SIX[-1], 2)
+    assert not [r for r in refusals if r.reason == "outdated"]
+
+
+def test_a_lower_cumulative_total_does_not_inflate_the_next_quarter():
+    """Review: a revised-down Apr–Sep total made Apr–Dec minus it too big."""
+    cum = {JUNE: 10, SEP: 8, DEC: 30, MAR: 40}
+    ctx = _quarterly_ctx({y: dict(cum) for y in SIX}, SIX)
+    series, _ = series_mod.build(ctx, [_count_figure(ctx)])
+    s = next(x for x in series if x.place_key == "india" and x.freq == "quarter")
+    first_year = dict(zip(s.labels, s.values))
+    q1 = first_year[f"{SIX[0]} Q1"]
+    assert f"{SIX[0]} Q2" not in first_year
+    assert round(first_year[f"{SIX[0]} Q3"] / q1, 6) == 2.0 and round(first_year[f"{SIX[0]} Q4"] / q1, 6) == 1.0
+
+
+def test_backtest_can_build_series_from_old_data(monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(series_mod, "today", lambda: date(2026, 12, 15))
+    ctx = h.context(h.merged_frame(years=SIX))
+    assert series_mod.build(ctx, ctx.figures)[0] == []
+    assert series_mod.build(ctx, ctx.figures, refuse_outdated=False)[0]
+
+
+def test_backtest_aims_at_the_hidden_year_then_the_one_after():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("bt", Path(__file__).resolve().parents[2] / "scripts" / "forecast_backtest.py")
+    bt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bt)
+    ctx = h.context(h.merged_frame(years=SIX))
+    s = next(x for x in series_mod.build(ctx, ctx.figures)[0] if x.freq == "year")
+    hidden = bt.hide_last_year(s)
+    assert hidden.targets == [SIX[-1], series_mod.next_years(SIX[-1], 1)[0]] and hidden.labels[-1] == SIX[-2]

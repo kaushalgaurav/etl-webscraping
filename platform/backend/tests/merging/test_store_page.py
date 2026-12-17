@@ -163,8 +163,10 @@ def test_paging_lists_figures_once(conn):
             page(conn, filters={"survey_id": S, "level_census": "district"}, limit=2, offset=offset)
 
     seen = _statements(conn, pages)
-    assert sum("DISTINCT j.key" in q for q in seen) == 1      # the figure list, once for all pages
-    assert sum("IS NOT NULL LIMIT 1" in q for q in seen) == 1  # "is level_census a figure?", once
+    # the survey's figure list ("is level_census a figure?") and the filtered rows' list, once
+    # each for all pages; no look-up over every survey's rows (2026-12-16)
+    assert sum("DISTINCT j.key" in q for q in seen) == 2
+    assert sum("IS NOT NULL LIMIT 1" in q for q in seen) == 0
 
 
 def test_figure_list_follows_new_rows(conn):
@@ -183,3 +185,25 @@ def test_rewritten_survey_gets_fresh_figure_list(conn):
                                             "survey_id": [OTHER], "_dataset_id": ["m2b"]}))
     second = page(conn, filters={"survey_id": OTHER})["columns"]
     assert "other_only_hmis" in first and "other_only_hmis" not in second and "swapped_hmis" in second
+
+
+def test_a_rewrite_committed_below_another_surveys_rows_refreshes_the_list(conn):
+    """Postgres hands out ids at insert, not at commit: a re-merge that started first commits ids
+    below another survey's newer rows, so the table's newest id doesn't move (review 2026-12-16)."""
+    store.write(conn, MASTER, pd.DataFrame({"unique_id": [5.0], "x_hmis": [1.0],
+                                            "survey_id": [OTHER], "_dataset_id": ["m7"]}))
+    conn.execute(text("UPDATE dashboard_master SET id = 100000 WHERE _dataset_id = 'm7'"))
+    assert "population_census" in page(conn, filters={"survey_id": S})["columns"]   # remembered
+    conn.execute(text("DELETE FROM dashboard_master WHERE survey_id = :s"), {"s": S})
+    store.write(conn, MASTER, pd.DataFrame({"unique_id": [1028.0], "fresh_hmis": [3.0],
+                                            "survey_id": [S], "_dataset_id": ["m1b"]}))
+    conn.execute(text("UPDATE dashboard_master SET id = 50000 WHERE _dataset_id = 'm1b'"))  # below 100000
+    got = page(conn, filters={"survey_id": S})
+    assert "fresh_hmis" in got["columns"] and "population_census" not in got["columns"]
+    assert got["rows"][0]["fresh_hmis"] == 3.0
+
+
+def test_a_survey_emptied_without_new_rows_lists_no_figures(conn):
+    assert store.figure_names(conn, MASTER, survey_id=OTHER) == ["other_only_hmis"]
+    conn.execute(text("DELETE FROM dashboard_master WHERE survey_id = :s"), {"s": OTHER})
+    assert store.figure_names(conn, MASTER, survey_id=OTHER) == []

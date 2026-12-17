@@ -321,3 +321,40 @@ def test_a_failed_second_attempt_keeps_the_first_checked_answer(db, view):
 def test_the_check_only_flags_clear_failures():
     from app.modules.agent import review
     assert "when unsure" in review.REVIEW.lower()
+
+
+# ---- 2026-12-16 (branch review): the turn's time running out during a redo ----
+
+def test_time_running_out_in_the_redo_keeps_the_first_checked_answer(db, view):
+    from app.llm.client import LlmUnavailable
+    first = _change(view, "home_del_hmis")
+    llm = FakeLlm([_query("c1", first),
+                   LlmReply(content="Home deliveries fell 9.09%."),
+                   LlmReply(content='{"complete": false, "missing": "something"}'),
+                   _query("c2", _by_year(view, "home_del_hmis")),
+                   LlmUnavailable("The reply took too long.")])
+    reply = handle_message(db, SCOPE, "By what % did home deliveries change?", client=llm)
+    assert reply.text.startswith("Home deliveries fell 9.09%.")
+    # how the answer was worked out is the first answer's, not the abandoned redo's
+    assert [m["sql"] for m in reply.method] == [first]
+
+
+def test_time_running_out_while_requerying_numbers_gives_the_tables(db, view, monkeypatch):
+    from app.llm.client import LlmUnavailable
+    monkeypatch.setattr(settings, "agent_review_answers", False)
+    llm = FakeLlm([_query("c1", _by_year(view, "home_del_hmis")),
+                   LlmReply(content="Home deliveries were 999."),
+                   LlmUnavailable("The reply took too long.")])
+    reply = handle_message(db, SCOPE, "Home deliveries?", client=llm)
+    assert "999" not in reply.text and "Here are the numbers" in reply.text
+
+
+def test_time_running_out_in_the_rewrite_gives_the_tables(db, view, monkeypatch):
+    from app.llm.client import LlmUnavailable
+    monkeypatch.setattr(settings, "agent_review_answers", False)
+    llm = FakeLlm([_query("c1", _by_year(view, "home_del_hmis")),
+                   LlmReply(content="Home deliveries were 999."),
+                   LlmReply(content="Home deliveries were 998."),   # sent back with tools: still wrong
+                   LlmUnavailable("The reply took too long.")])     # the rewrite runs out of time
+    reply = handle_message(db, SCOPE, "Home deliveries?", client=llm)
+    assert "998" not in reply.text and "Here are the numbers" in reply.text

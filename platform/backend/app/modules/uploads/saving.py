@@ -113,14 +113,16 @@ def _save_one(db: Session, batch: UploadBatch, finding: UploadFinding, item: dic
     year = item.get("year") or None
     place, state = importer.place_column(finding, item), importer.state_column(finding, item)
 
-    table = importer.same_table(db, UPLOAD, survey_id, year, finding.locator, file_name=file.name)
+    df = importer.filled_frame(finding, item, service.read_staged_table(batch, finding))
+    table = importer.same_table(db, UPLOAD, survey_id, year, finding.locator,
+                                states=importer.item_states(df, item, state), file_name=file.name)
     replaced = table is not None
     old_card = table.dataset_id if replaced else None
     if table is None:
         table = UploadTable(survey_id=survey_id, file_name=file.name,
                             source_locator=finding.locator or {}, year=year)
         db.add(table)
-    else:
+    elif year:              # one year for the whole table: that year is replaced whole
         importer.clear_rows(db, table, UPLOAD)
     table.file_id, table.finding_id, table.name = file.id, finding.id, name
     table.place_column, table.state_column = place, state
@@ -132,33 +134,31 @@ def _save_one(db: Session, batch: UploadBatch, finding: UploadFinding, item: dic
     table.status, table.match_summary = "saved", None
     db.flush()
 
-    df = importer.filled_frame(finding, item, service.read_staged_table(batch, finding))
-    card = _record_card(db, batch, file, finding, name, survey_id,
-                        (int(df.shape[0]), int(df.shape[1])), importer.fill_note(item))
-    table.dataset_id = card.id
-    if old_card:
-        importer.retire_card(db, old_card)
-    count = bulk_insert(db.connection(), UploadRaw, importer.raw_rows(
+    rows = importer.raw_rows(
         df, table, survey_id, importer.value_columns(finding, item), place, state,
         None if item.get("years_in_headings") else item.get("year_column"),
         item.get("indicator_column"), id_column=ID_COLUMN,
-        years_in_headings=bool(item.get("years_in_headings"))))
+        years_in_headings=bool(item.get("years_in_headings")),
+        part_note=importer.proposal_note(finding))
+    kept = importer.replace_years(db, table, UPLOAD, rows) if replaced and not year else []
+    card = _record_card(db, batch, file, finding, name, survey_id,
+                        (int(df.shape[0]), int(df.shape[1])),
+                        importer.fill_note(item) + importer.years_note(kept))
+    table.dataset_id = card.id
+    if old_card:
+        importer.retire_card(db, old_card)
+    count = bulk_insert(db.connection(), UploadRaw, rows)
     finding.imported_table_id = table.id
     db.commit()
     return {"finding_id": finding.key, "upload_table_id": table.key, "dataset_id": card.id,
-            "rows": int(df.shape[0]), "values": count, "replaced": replaced}
+            "rows": int(df.shape[0]), "values": count, "replaced": replaced, "kept_years": kept}
 
 
 # The Save job -------------------------------------------------------------------------------
 
 def _keep_only_saved(db: Session, batch: UploadBatch) -> None:
     """Unticked findings go, with the staged tables; the batch and its files stay."""
-    (db.query(UploadFinding)
-     .filter(UploadFinding.batch_id == batch.id, UploadFinding.imported_table_id.is_(None))
-     .delete(synchronize_session=False))
-    batch.status, batch.expires_at = "imported", None
-    db.commit()
-    store.delete_scan_dir(batch.key, settings.upload_staging_dir)
+    service.trim_unsaved(db, batch)
 
 
 def run_import(db: Session, upload_id: str, survey_id: int, items: list[dict],
@@ -174,9 +174,9 @@ def run_import(db: Session, upload_id: str, survey_id: int, items: list[dict],
     except Exception:
         db.rollback()
         batch = service.get_batch(db, upload_id)
-        batch.status = "done"  # what was saved stays saved; the rest can be saved again
-        if service.has_saved_tables(db, batch):
-            batch.expires_at = None  # provenance for the saved tables: never purged
+        # What was saved stays saved; the rest can be saved again until the batch's hold ends,
+        # when purge keeps the batch (provenance) and trims the unsaved leftovers.
+        batch.status = "done"
         db.commit()
         raise
     _keep_only_saved(db, batch)

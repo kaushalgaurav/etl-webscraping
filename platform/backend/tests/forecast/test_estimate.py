@@ -83,3 +83,13 @@ def test_notes_are_word_for_word():
     assert estimate.FOOTNOTE == ("Estimates from past values by a forecasting model (Chronos). "
                                  "Not a certainty: real values depend on what changes.")
     assert estimate.OLDER_YEAR_NOTE == "Estimates are shown for the latest year only."
+
+
+def test_sentence_direction_follows_the_printed_numbers():
+    """Review: 'about 87.4%, up from 87.4%. That would be an improvement.'"""
+    text, _ = estimate.sentence("ANC", "%", "up", [("2018-2019", 81.2), ("2019-2020", 87.41)],
+                                Estimate("2020-2021", 1, 87.44, 85.0, 89.0, "ok"))
+    assert "unchanged from 87.4%" in text and "improvement" not in text and "step back" not in text
+    text, _ = estimate.sentence("X", "", "up", [("2019-2020", 1232000.0)],
+                                Estimate("2020-2021", 1, 1232000.4, 1100000.0, 1350000.0, "ok"))
+    assert "unchanged from" in text and "improvement" not in text   # both print as the same rounded count

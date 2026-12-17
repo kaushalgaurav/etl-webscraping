@@ -107,3 +107,34 @@ def test_assistant_cannot_invent_a_state_or_year(monkeypatch):
     p = f.signals["proposal"]
     assert p["needs"] == ["state", "year"] and "year" not in p["choices"]
     assert p["choices"].get("state_name", {}).get("how") != "assistant"
+
+
+def test_assistant_cannot_clear_the_year_need_with_the_chosen_column():
+    """Review: when the year labels can't be spread safely, echoing the chosen Year column cleared the need."""
+    names = ["Patna", "Gaya", "Nalanda", "Gaya", "Bhojpur", "Patna", "Gaya", "Nalanda", "Bhojpur"]
+    rows = [["Bihar", n, "", "1"] for n in names]
+    rows[0][2], rows[5][2] = "2000", "2001"
+    df = pd.DataFrame(rows, columns=["State", "District", "Year", "Cases"])
+    p = understand.propose(df, "Malaria cases")
+    assert "year" in p["needs"]
+    after = understand_model._apply(df, p, understand_model.Answer(choices={"year_column": "Year"}))
+    assert "year" in after["needs"] and after["choices"]["year_column"]["how"] == "rule"
+
+
+def test_a_district_column_the_assistant_picks_still_needs_the_state():
+    # review 2026-12-16: the proposal then had neither a state nor a need, and Save refused it
+    df = pd.DataFrame({"Area": ["Patna", "Gaya", "Nalanda"], "Beds": ["1", "2", "3"]})
+    proposal = {"choices": {"year": {"value": "2023", "how": "rule", "evidence": "x"},
+                            "columns": {"value": ["Beds"], "how": "rule", "evidence": "x"}},
+                "needs": ["place_column"], "years": ["2023"], "part_note": None}
+    out = understand_model._apply(df, proposal, understand_model.Answer(choices={"place_column": "Area"}))
+    assert out["choices"]["place_column"]["value"] == "Area" and out["needs"] == ["state"]
+
+
+def test_year_headed_columns_are_not_taken_as_plain_figures():
+    df = pd.DataFrame({"District": ["Patna", "Gaya"], "2019": ["1", "2"], "2020": ["3", "4"]})
+    proposal = {"choices": {"place_column": {"value": "District", "how": "rule", "evidence": "x"},
+                            "state_name": {"value": "Bihar", "how": "rule", "evidence": "x"}},
+                "needs": ["columns"], "years": [], "part_note": None}
+    out = understand_model._apply(df, proposal, understand_model.Answer(choices={"columns": ["2019", "2020"]}))
+    assert "columns" not in out["choices"] and out["needs"] == ["columns"]

@@ -193,3 +193,55 @@ def test_unavailable_is_logged_as_a_warning(db, six_year_ctx, monkeypatch, caplo
     with caplog.at_level(logging.INFO, logger="app"):
         job.run(db, 106)
     assert any(r.levelno == logging.WARNING and "unavailable" in r.getMessage() for r in caplog.records)
+
+
+def test_worker_crash_after_some_chunks_is_partial_with_its_error(db, six_year_ctx, caplog):
+    """Review: a crash read as 'Time budget reached' and its error was thrown away."""
+    def crashes_after_one_chunk(frame, timeout):
+        first = frame[frame["chunk"] == 0]
+        rows = [{"item_id": i, "step": s, "lo": 1.0, "mid": 2.0, "hi": 3.0}
+                for i in first["item_id"].unique() for s in range(1, 9)]
+        import pandas as pd
+        return pd.DataFrame(rows), runner.Stopped("crash", "ValueError: something in chunk 1")
+    runner.set_backend(crashes_after_one_chunk)
+    try:
+        result = job.run(db, 905)   # a survey with no earlier run
+    finally:
+        runner.set_backend(None)
+    error = db.get(DashForecastRun, result["run_id"]).error
+    assert result["status"] == "partial" and "stopped with an error" in error and "chunk 1" in error
+    assert "Time budget" not in error and "something in chunk 1" in caplog.text
+
+
+def test_worker_crash_with_nothing_written_is_failed(db, six_year_ctx):
+    def crashes(frame, timeout):
+        raise runner.ForecastFailed("ValueError: boom")
+    runner.set_backend(crashes)
+    try:
+        result = job.run(db, 906)
+    finally:
+        runner.set_backend(None)
+    assert result["status"] == "failed" and "boom" in db.get(DashForecastRun, result["run_id"]).error
+
+
+def test_post_reuses_a_run_already_queued(db, six_year_ctx, no_workers):
+    first = client.post("/dashboards/1/forecast").json()["job_id"]
+    assert client.post("/dashboards/1/forecast").json()["job_id"] == first
+
+
+def test_building_series_counts_against_the_time_budget(db, six_year_ctx, fake_backend, monkeypatch):
+    from app.modules.forecast import series as series_mod
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(job.time, "monotonic", lambda: clock["now"])
+    real_build = series_mod.build
+
+    def slow_build(*a, **k):
+        clock["now"] += 300
+        return real_build(*a, **k)
+    monkeypatch.setattr(series_mod, "build", slow_build)
+    seen = []
+    fake_backend.auto = True
+    real_call = fake_backend.__call__
+    monkeypatch.setattr(runner, "_backend", lambda frame, timeout: (seen.append(timeout), real_call(frame, timeout))[1])
+    job.run(db, 907, budget_seconds=1000)
+    assert seen and seen[0] == pytest.approx(700)

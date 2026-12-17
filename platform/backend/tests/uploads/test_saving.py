@@ -215,8 +215,46 @@ def test_a_failed_save_keeps_what_was_saved(db, monkeypatch):
         saving.run_import(db, upload_id, SURVEY, [beds_item(db, upload_id), doctors], lambda _m: None)
     db.expire_all()
     batch = service.get_batch(db, upload_id)
-    assert batch.status == "done" and batch.expires_at is None
+    # the rest can still be saved during the usual hold; then purge trims what wasn't (2026-12-16)
+    assert batch.status == "done" and batch.expires_at is not None
     assert db.query(UploadTable).count() == 1
+
+
+def test_a_partly_saved_batch_is_trimmed_after_its_hold(db, monkeypatch):
+    from datetime import timedelta
+
+    from app.models.common import utcnow
+    from app.modules.scraping import store
+    from app.modules.uploads import saving
+
+    upload_id = read_upload(db)
+    real = saving._save_one
+    calls = []
+
+    def second_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("disk full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(saving, "_save_one", second_fails)
+    doctors = {"finding_id": finding(db, upload_id, "beds.xlsx - Doctors").key,
+               "place_column": "District", "state_name": "Bihar", "year": "2023-2024"}
+    saving.claim_for_import(db, upload_id, [beds_item(db, upload_id), doctors])
+    with pytest.raises(RuntimeError):
+        saving.run_import(db, upload_id, SURVEY, [beds_item(db, upload_id), doctors], lambda _m: None)
+    db.expire_all()
+    batch = service.get_batch(db, upload_id)
+    batch.expires_at = utcnow() - timedelta(minutes=1)
+    db.commit()
+    assert service.purge_expired(db) == 0           # kept: a saved table came from it
+    db.expire_all()
+    batch = service.get_batch(db, upload_id)
+    assert batch.expires_at is None and batch.status == "imported"
+    left = db.query(UploadFinding).filter_by(batch_id=batch.id).all()
+    assert len(left) == 1 and left[0].imported_table_id is not None
+    assert db.query(UploadFile).filter_by(batch_id=batch.id).count() == 1
+    assert not store.scan_dir(upload_id, settings.upload_staging_dir).exists()
 
 
 def test_restart_mid_save_returns_the_batch(db):
@@ -285,3 +323,38 @@ def test_a_batch_a_table_points_at_is_never_purged(db):
     db.commit()
     assert service.has_saved_tables(db, batch)
     assert service.purge_expired(db) == 0
+
+
+# ---- 2026-12-16 (branch review): a generic file name is not the same table for another state ----
+
+UP_BOOK = xlsx({"Beds": [["District", "Beds"], ["Lucknow", 30], ["Agra", 20]],
+                "Doctors": [["District", "Doctors"], ["Lucknow", 9], ["Agra", 8]]})
+
+
+def test_another_states_file_under_the_same_name_is_another_table(db):
+    first = read_upload(db)
+    save(first, beds_item(db, first))
+    second = read_upload(db, body=UP_BOOK)
+    result = save(second, beds_item(db, second, state_name="Uttar Pradesh"))
+    assert result["items"][0]["replaced"] is False
+    db.expire_all()
+    tables = db.query(UploadTable).filter_by(survey_id=SURVEY).all()
+    assert sorted(t.state_name for t in tables) == ["Bihar", "Uttar Pradesh"]
+    assert all(db.query(UploadRaw).filter_by(upload_table_id=t.id).count() == 2 for t in tables)
+
+
+def test_state_column_files_of_different_states_are_different_tables(db):
+    bihar = xlsx({"Beds": [["State", "District", "Beds"], ["Bihar", "Patna", 10], ["Bihar", "Gaya", 12]]})
+    up = xlsx({"Beds": [["State", "District", "Beds"], ["Uttar Pradesh", "Lucknow", 30],
+                        ["Uttar Pradesh", "Agra", 20]]})
+    for body in (bihar, up):
+        upload = read_upload(db, name="data.xlsx", body=body)
+        save(upload, {"finding_id": finding(db, upload, "data.xlsx - Beds").key, "place_column": "District",
+                      "state_column": "State", "year": "2023-2024"})
+    db.expire_all()
+    assert db.query(UploadTable).filter_by(survey_id=SURVEY).count() == 2
+    # the same state again still replaces
+    upload = read_upload(db, name="data.xlsx", body=bihar)
+    result = save(upload, {"finding_id": finding(db, upload, "data.xlsx - Beds").key, "place_column": "District",
+                           "state_column": "State", "year": "2023-2024"})
+    assert result["items"][0]["replaced"] is True

@@ -55,15 +55,41 @@ def column_labels(db: Session, survey_id: int, columns) -> dict[str, str]:
     wanted, labels = set(columns), {}
     for family in (WEB, UPLOAD):
         id_col = family.table_id(family.master)
-        pairs = (db.query(family.table.name, family.master.indicator)
+        pairs = (db.query(family.table.id, family.table.name, family.master.indicator)
                  .join(family.master, id_col == family.table.id)
                  .filter(family.table.survey_id == survey_id).distinct().all())
-        for table_name, indicator in pairs:
+        shown = _percent_headers(db, family, {table_id for table_id, _n, _i in pairs})
+        for table_id, table_name, indicator in pairs:
             column = figure_kinds.merged_column(family.figures, table_name, indicator)
             if column in wanted:
-                same = table_name.strip().lower() in indicator.lower()
-                labels[column] = indicator if same else f"{table_name} · {indicator}"
+                name = shown.get((table_id, indicator), indicator)
+                same = table_name.strip().lower() in name.lower()
+                labels[column] = name if same else f"{table_name} · {name}"
     return labels
+
+
+def _percent_headers(db: Session, family: TableFamily, table_ids: set) -> dict[tuple, str]:
+    """{(table id, indicator): header as written} for headers with a "%" sign. An indicator is
+    the header in snake_case ("Coverage %" -> coverage), which drops the sign; without it in
+    the label the figure isn't a percentage (no 0-100 limit, no over-100% warning, no "%").
+    The stored indicator and merged column keep their names."""
+    if not table_ids:
+        return {}
+    from sqlalchemy import func
+    from app.modules.web_warehouse.service import indicator_names
+    raw, id_col = family.raw, family.table_id(family.raw)
+    found = (db.query(id_col, raw.column_name, func.min(raw.row_number), func.min(raw.id))
+             .filter(id_col.in_(table_ids)).group_by(id_col, raw.column_name).all())
+    headers: dict = {}
+    for table_id, header, *_order in sorted(found, key=lambda r: (r[0], r[2], r[3])):
+        headers.setdefault(table_id, []).append(header)
+    out = {}
+    for table_id, names in headers.items():
+        if any("%" in h for h in names):
+            for header, indicator in indicator_names(names).items():
+                if "%" in header:
+                    out[(table_id, indicator)] = header.strip()
+    return out
 
 
 def _as_key(series: pd.Series) -> pd.Series:

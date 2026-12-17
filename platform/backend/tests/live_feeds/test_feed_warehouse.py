@@ -112,3 +112,16 @@ def test_a_later_snapshot_still_replaces_an_earlier_one(db):
     service.build_master(db, survey_id=t.survey_id)
     values = {m.district_name: m.value for m in db.query(WebMaster).filter_by(web_table_id=t.id, level="district")}
     assert values["Gaya"] == 127
+
+
+def test_a_place_listed_twice_in_one_snapshot_is_counted_once():
+    # review 2026-12-16: a repeated row (not a part) doubled the district's count
+    from types import SimpleNamespace
+
+    from app.modules.web_warehouse.service import _parts_value
+
+    def row(value):
+        return SimpleNamespace(value=value, district_name="Jaipur")
+    found = [(row(1000.0), "Jaipur"), (row(1000.0), "Jaipur"), (row(131.0), "Jaipur (Gramin)")]
+    assert _parts_value(found, "count") == 1131.0
+    assert _parts_value(found, "rate") == 1000.0

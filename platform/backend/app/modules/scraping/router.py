@@ -137,8 +137,11 @@ def import_tables(scan_id: str, body: ImportRequest, db: Session = Depends(get_d
     just `name` and optionally `indicators` (name / kind / keep per figure).
 
     On `succeeded`, `job.result.items` has one entry per table:
-    `{finding_id, web_table_id, dataset_id, rows, values, replaced}`. `replaced: true` = an
-    earlier save of the same page + table + year was replaced (another year is added beside it).
+    `{finding_id, web_table_id, dataset_id, rows, values, replaced, kept_years}`. `replaced:
+    true` = an earlier save of the same page + table + year was replaced (another year is added
+    beside it). A table whose years come from the data (a year column, or years as headings)
+    replaces only the years this save holds; earlier years it doesn't show stay, listed in
+    `kept_years`.
     For a live feed, `states_failed` lists states that couldn't be read this time.
 
     Next: Fetched Data → Website tables → Clean (`/warehouse/web/...`), then Merge.

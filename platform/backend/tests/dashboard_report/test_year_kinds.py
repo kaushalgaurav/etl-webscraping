@@ -46,13 +46,15 @@ def test_website_only_year_is_labelled_no_hmis_data():
     assert not any("Website data only" in label for label in labels)
 
 
-def _years(*labels):
-    return forecast_series._years(SimpleNamespace(slices=[S(y) for y in labels]))
+def _runs(*labels):
+    return forecast_series._year_runs(SimpleNamespace(slices=[S(y) for y in labels]))
 
 
 def test_estimates_skip_part_year():
-    assert _years("2020", "2021", "2022", "2023 (till April)") == ["2020", "2021", "2022"]
+    assert _runs("2020", "2021", "2022", "2023 (till April)") == [["2020", "2021", "2022"]]
 
 
-def test_estimates_use_one_kind_of_year():
-    assert _years("2019", "2019-2020", "2020-2021", "2021-2022") == ["2019-2020", "2020-2021", "2021-2022"]
+def test_estimates_never_mix_kinds_of_year_in_one_series():
+    """Each kind keeps its own run (newest first): a calendar year never hides April–March years."""
+    assert _runs("2019", "2019-2020", "2020-2021", "2021-2022") == [["2019-2020", "2020-2021", "2021-2022"], ["2019"]]
+    assert _runs("2019-2020", "2020-2021", "2022") == [["2022"], ["2019-2020", "2020-2021"]]

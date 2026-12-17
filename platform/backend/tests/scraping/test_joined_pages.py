@@ -127,3 +127,66 @@ def test_year_in_a_merged_cell_is_not_lost():
     df = read(buf.getvalue()).tables[0].df
     assert {y for y in df["Year"] if str(y).strip()} == {"2000", "2001"}
     assert len(df) == 6
+
+
+def test_merged_last_column_does_not_stretch_a_row():
+    """Review: rows took their height from the last column, so a merged Source column made the
+    first row of each block as tall as the block and the year landed on two rows."""
+    from reportlab.platypus import Table as T
+    rows = [["Year", "District", "Cases", "Source"],
+            ["2000", "Patna", "1", "HMIS"], ["", "Gaya", "2", ""], ["", "Nalanda", "3", ""],
+            ["2001", "Patna", "4", "NFHS"], ["", "Gaya", "5", ""], ["", "Nalanda", "6", ""]]
+    t = T(rows)
+    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .5, colors.black),
+                           ("LINEBELOW", (0, 0), (-1, 0), .5, colors.black),
+                           ("LINEAFTER", (0, 0), (-1, -1), .5, colors.black),
+                           ("GRID", (1, 0), (2, -1), .5, colors.black),
+                           ("LINEBELOW", (0, 3), (-1, 3), .5, colors.black),
+                           ("SPAN", (0, 1), (0, 3)), ("SPAN", (0, 4), (0, 6)),
+                           ("SPAN", (3, 1), (3, 3)), ("SPAN", (3, 4), (3, 6)),
+                           ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+    buf = io.BytesIO()
+    SimpleDocTemplate(buf, pagesize=A4).build([t])
+    df = read(buf.getvalue()).tables[0].df
+    years = [str(y).strip() for y in df["Year"]]
+    assert years.count("2000") == 1 and years.count("2001") == 1
+    assert [str(s).strip() for s in df["Source"]].count("HMIS") == 1
+
+
+# ---- 2026-12-16 (branch review) ----
+
+def titled_pdf(pages: list[tuple[str, list[list]]]) -> bytes:
+    """Each page with its own title line above its table."""
+    buf = io.BytesIO()
+    style = getSampleStyleSheet()["Normal"]
+    story = []
+    for n, (title, rows) in enumerate(pages, 1):
+        story += [Paragraph(title, style), _grid(rows)]
+        if n < len(pages):
+            story.append(PageBreak())
+    SimpleDocTemplate(buf, pagesize=A4).build(story)
+    return buf.getvalue()
+
+
+def test_pages_with_their_own_titles_stay_apart():
+    rows = lambda state: [HEAD, *[[state, f"D{j}", str(j)] for j in range(3)]]  # noqa: E731
+    out = read(titled_pdf([("Bihar - district cases 2019", rows("Bihar")),
+                           ("Jharkhand - district cases 2019", rows("Jharkhand"))]))
+    assert [len(t.df) for t in out.tables] == [3, 3]
+    assert [t.locator.get("page") for t in out.tables] == [1, 2]
+
+
+def test_a_title_repeated_on_every_page_still_joins():
+    rows = [HEAD, *[["Bihar", f"D{j}", str(j)] for j in range(3)]]
+    out = read(titled_pdf([("District wise Malaria Data", rows), ("District wise Malaria Data", rows)]))
+    assert len(out.tables) == 1 and len(out.tables[0].df) == 6
+
+
+def test_a_grown_file_whose_title_moved_on_is_the_same_table():
+    saved = {"source": "file", "file_url": "u", "joined": True, "headings": ["a", "b"],
+             "title": "Malaria data 2000 to 2024 (till April)", "pages": [1, 3]}
+    grown = {**saved, "title": "Malaria data 2000 to 2024 (till June)", "pages": [2, 5]}
+    assert feeds.locator_matches(saved, grown)
+    other = {**saved, "title": "Dengue data 2000 to 2024 (till June)"}
+    assert not feeds.locator_matches(saved, other)
+    assert not feeds.locator_matches(saved, {**grown, "headings": ["a", "c"]})

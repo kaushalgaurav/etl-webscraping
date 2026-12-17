@@ -110,7 +110,7 @@ def test_clean_errors(db):
 
 
 def test_indicator_names_never_collide():
-    assert list(service._indicators(["Total %", "Total", "Total 2", "Total_3", "Total."]).values()) == [
+    assert list(service.indicator_names(["Total %", "Total", "Total 2", "Total_3", "Total."]).values()) == [
         "total", "total_2", "total_2_2", "total_3", "total_4"]
 
 
@@ -145,3 +145,17 @@ def test_long_table_repeated_indicator_is_reported(db):
     # can be kept, so the place is flagged rather than silently overwritten.
     assert "Patna" in t.match_summary["duplicate_places"]
     assert "Gaya" not in t.match_summary["duplicate_places"]
+
+
+def test_clean_reads_and_writes_in_batches_without_losing_rows(db, monkeypatch):
+    # big uploaded tables: raw read and clean rows written a batch at a time (review 2026-12-16)
+    monkeypatch.setattr(service, "REBUILD_BATCH", 2)
+    monkeypatch.setattr(service, "CLEAN_BATCH", 3)
+    s = new_survey()
+    rows = [[d, str(i), str(i * 2)] for i, d in enumerate(["Patna", "Gaya", "Nalanda", "Siwan", "Saran"])]
+    t = saved_table(db, s, ["District", "Beds", "Doctors"], rows)
+    result = service.build_clean(db, survey_id=s)
+    assert result["rows"] == 10 and len(clean_rows(db, t)) == 10
+    service.build_clean(db, survey_id=s)  # repeatable: old rows replaced, not added to
+    got = {(r.district_name, r.indicator): r.value for r in clean_rows(db, t)}
+    assert len(got) == 10 and got[("Siwan", "doctors")] == 6.0
