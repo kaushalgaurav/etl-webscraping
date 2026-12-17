@@ -484,6 +484,33 @@ def survey_indicators(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+class TemplateMatchRequest(BaseModel):
+    survey_id: int = Field(description="Which survey to match template indicators for.", examples=[101])
+
+
+@router.post("/template/match", status_code=202,
+             responses=errors(e404="The survey has nothing merged."))
+def rerun_template_match(body: TemplateMatchRequest, db: Session = Depends(get_db)) -> dict:
+    """Match Sambodhi's template indicators to this survey's figures again (it also runs by
+    itself after every merge). Rules first (same name and kind of number), then the assistant
+    for what's left: it sees names only, never values, and every answer is checked (no clash
+    of kind or survey round). A person's choices are kept.
+
+    Job `kpi_template_match`; `result` = `{request, rule, assistant, stored, kept_person,
+    unmatched, ai_calls, fingerprint}`.
+    """ + _JOB_NOTE
+    _merge_dataset(db, body.survey_id)
+    from app.modules.kpi import template_job
+    try:
+        limits.check_tokens(db)
+    except limits.LimitReached as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    template_job.enqueue(db, body.survey_id)
+    job = (db.query(Job).filter(Job.job_type == template_job.JOB_TYPE, Job.survey_id == body.survey_id)
+           .order_by(Job.created_at.desc()).first())
+    return {"job_id": job.id, "status": job.status}
+
+
 @router.post("/compute")
 def compute_kpis(body: KpiComputeRequest, db: Session = Depends(get_db)) -> dict:
     """Compute the template's indicators for a survey, district by district.

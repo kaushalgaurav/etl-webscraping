@@ -135,6 +135,8 @@ def _run(job_id: str, payload: dict | None = None) -> None:
                 _run_dashboard_prepare_job(db, job, payload or {})
             elif job.job_type == "dashboard_forecast":
                 _run_dashboard_forecast_job(db, job, payload or {})
+            elif job.job_type == "kpi_template_match":
+                _run_kpi_template_match_job(db, job, payload or {})
             elif job.job_type in KPI_JOBS:
                 _run_kpi_job(db, job, payload or {})
             else:
@@ -391,6 +393,17 @@ def _run_dashboard_prepare_job(db: Session, job: Job, payload: dict) -> None:
     summary = run(db, int(survey_id), job_id=job.id)
     _update(db, job, status="succeeded", result={"request": payload, **summary},
             progress=f"Done: {summary['pending']} figure(s) still neutral", finished_at=_now())
+
+
+def _run_kpi_template_match_job(db: Session, job: Job, payload: dict) -> None:
+    """Match Sambodhi template indicators to the survey's figures (rules, then the assistant)."""
+    from app.modules.kpi.template_job import run
+
+    _update(db, job, progress="Matching template indicators")
+    summary = run(db, int(payload.get("survey_id")), job_id=job.id)
+    _update(db, job, status="succeeded", result={"request": payload, **summary},
+            progress=f"Done: {summary['rule'] + summary['assistant']} indicator(s) matched",
+            finished_at=_now())
 
 
 def _run_dashboard_forecast_job(db: Session, job: Job, payload: dict) -> None:

@@ -62,6 +62,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("POST", "/kpi/generate"): edit(),
     ("POST", "/kpi/suggestions"): edit(),
     ("POST", "/kpi/added"): edit(),
+    ("POST", "/kpi/template/match"): edit(),
     ("DELETE", "/kpi/added/{kpi_id}"): obj_edit("kpi_added", "kpi_id"),
     ("GET", "/kpi/{kpi_id}"): obj_view("kpi_request", "kpi_id"),
     ("GET", "/kpi/{kpi_id}/export/pdf"): obj_view("kpi_request", "kpi_id"),

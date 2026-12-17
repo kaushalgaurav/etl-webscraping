@@ -217,6 +217,12 @@ def enqueue_after_merge(db: Session, survey_id: int | None) -> None:
         db.rollback()
         log.exception("dashboard_forecast not queued for survey %s", survey_id)
     try:
+        from app.modules.kpi import template_job
+        template_job.enqueue(db, survey_id)
+    except Exception:  # noqa: BLE001 - a merge never fails because of template matching
+        db.rollback()
+        log.exception("kpi_template_match not queued for survey %s", survey_id)
+    try:
         from app.models import Job
         from app.modules.jobs import service as jobs
         queued = (db.query(Job).filter(Job.job_type == JOB_TYPE, Job.status == "queued").all())

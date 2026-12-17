@@ -10,10 +10,17 @@ Spec: docs/superpowers/specs/2026-12-17-dynamic-kpis-design.md §5.4.
 from __future__ import annotations
 
 import difflib
+import logging
 import re
 from dataclasses import dataclass, field
 
+from pydantic import BaseModel, Field
+
+from app.llm import client as llm
+from app.llm.jsonreply import json_reply
 from app.modules.kpi.template_store import Match
+
+log = logging.getLogger(__name__)
 
 SAME_KIND_SCORE = 0.85      # names this alike match when both kinds are known and agree
 UNKNOWN_KIND_SCORE = 0.95   # ...near-exact when either kind can't be read
@@ -164,3 +171,97 @@ def rule_matches(entries: list[dict], candidates: list[Candidate]) -> list[Match
         evidence = "same name and unit" if best >= UNKNOWN_KIND_SCORE else "similar name, same unit"
         out.append(Match(entry["id"], top.key, "rule", evidence, year_note=year_note(entry, top)))
     return out
+
+
+# --- the assistant: pairs names the rules left open ------------------------------------
+
+PURPOSE = "kpi_template_match"
+MAX_PER_CALL = 60
+MAX_FIGURES = 150
+SYSTEM = (
+    "You pair indicators from a public-sector report template with figures one survey has. "
+    "Pair an indicator with a figure only when the figure measures the same thing: the same "
+    "concept and the same kind of number (a percentage with a percentage, a count with a count, "
+    "a rate per 1,000 with a rate per 1,000). Never pair on a shared word alone. A figure may "
+    "fill several indicators; an indicator takes at most one figure. Leave an indicator out "
+    "when no figure clearly measures it. You see names only, never values; never write numbers "
+    "or values. Answer with the numbers shown (I<n> for indicators, F<n> for figures) and a "
+    "short reason (under 15 words).")
+
+
+class _Pair(BaseModel):
+    indicator: int
+    figure: int
+    reason: str = Field(default="", max_length=200)
+
+
+class _Reply(BaseModel):
+    matches: list[dict] = []
+
+
+def _figure_line(i: int, c: Candidate) -> str:
+    return f"F{i} | {c.label} | {c.unit or '-'} | {c.context or '-'}"
+
+
+def _indicator_line(i: int, e: dict) -> str:
+    name = " ".join(e["name"].split())
+    definition = " ".join((e.get("definition") or "").split())[:160]
+    return f"I{i} | {name} | {definition or '-'}"
+
+
+def assistant_matches(entries: list[dict], candidates: list[Candidate]) -> tuple[list[Match], int] | None:
+    """(matches, model calls), or None when the assistant can't be used (no key, timeout, bad
+    JSON). Every answer is checked: indices in range, `rule_ok`, one figure per indicator."""
+    entries = [e for e in entries if not is_identity(e)]
+    candidates = candidates[:MAX_FIGURES]
+    if not entries or not candidates:
+        return [], 0
+    try:
+        client = llm.get_client()
+    except Exception as exc:  # noqa: BLE001 - no key: no assistant matches
+        log.info("kpi_template_match: no assistant (%s)", exc)
+        return None
+    figures_text = "\n".join(_figure_line(i, c) for i, c in enumerate(candidates))
+    out: list[Match] = []
+    calls = 0
+    for start in range(0, len(entries), MAX_PER_CALL):
+        chunk = entries[start:start + MAX_PER_CALL]
+        user = ("Indicators (I<n> | name | definition):\n"
+                + "\n".join(_indicator_line(i, e) for i, e in enumerate(chunk))
+                + "\n\nFigures (F<n> | name | unit | source):\n" + figures_text)
+        try:
+            calls += 1
+            reply = json_reply(client, [{"role": "system", "content": SYSTEM},
+                                        {"role": "user", "content": user}],
+                               _Reply, reasoning="low", purpose=PURPOSE, max_tokens=4000)
+        except Exception as exc:  # noqa: BLE001 - timeout, bad JSON: what came back so far stays
+            log.warning("kpi_template_match: the assistant could not match indicators: %s", exc)
+            return (out, calls) if out else None
+        taken: set[str] = set()
+        for item in reply.matches:
+            try:
+                pair = _Pair.model_validate(item)
+            except Exception:  # noqa: BLE001 - one bad answer never spoils the rest
+                continue
+            if not (0 <= pair.indicator < len(chunk) and 0 <= pair.figure < len(candidates)):
+                continue
+            entry, cand = chunk[pair.indicator], candidates[pair.figure]
+            if entry["id"] in taken or not rule_ok(entry, cand):
+                continue
+            taken.add(entry["id"])
+            out.append(Match(entry["id"], cand.key, "assistant", pair.reason.strip() or "suggested by the assistant",
+                             year_note=year_note(entry, cand)))
+    return out, calls
+
+
+def recipe_columns(formula: dict | None) -> list[str]:
+    """The merged columns a template recipe (kpi_catalog.FORMULAS entry) reads."""
+    if not formula:
+        return []
+    out: list[str] = []
+    for key in ("column", "numerator", "denominator", "denominator_minuend", "denominator_subtrahend",
+                "minuend", "subtrahend"):
+        if formula.get(key):
+            out.append(formula[key])
+    out.extend(formula.get("columns") or [])
+    return list(dict.fromkeys(out))
