@@ -105,9 +105,12 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
                      and r.figure_key in keys and r.indicator_id in open_ids]
     else:
         found = tm.assistant_matches(left, free)
-        assistant, calls = found if found is not None else ([], 0)
-        for m in assistant:
-            m.fingerprint = fp
+        assistant, calls, complete = found if found is not None else ([], 0, False)
+        if complete:
+            for m in assistant:
+                m.fingerprint = fp
+        else:
+            fp = None     # a failed or partial call: the next run asks again
     try:
         written = store.replace_auto(db, survey_id, rule + assistant)
     except store.TableMissing as exc:

@@ -22,6 +22,7 @@ from app.modules.dashboard import context as dashboard_context
 from app.modules.dashboard import meaning
 from app.modules.dashboard_report import fmt, webinfo
 from app.modules.dashboard_report import figures as figs
+from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report.figures import Figure
 from app.modules.dashboard_report.summary import Context, scope_values
 from app.modules.kpi import suggestions, template_job
@@ -90,6 +91,16 @@ def _recipe_figure(ctx: Context, formula: dict) -> Figure | None:
     return None
 
 
+def _has_places(ctx: Context, entry: dict) -> bool:
+    """An identity row (State / District…) is covered when the survey has places at that level:
+    states from either frame, districts and below only from the district frame."""
+    def rows(df) -> bool:
+        return df is not None and not df.empty
+    if entry["name"].strip().lower().startswith("state"):
+        return rows(ctx.df) or rows(ctx.state_df)
+    return rows(ctx.df)
+
+
 def _scope(ctx: Context) -> tuple[str | None, str | None]:
     place = suggestions.place_of(ctx)
     return place, (None if place else "district")
@@ -134,11 +145,17 @@ def _rolled_up(ctx: Context, formula: dict) -> tuple[float | None, object | None
 def _figure_value(ctx: Context, f: Figure, asked: list[str]) -> tuple[float | None, object | None]:
     """The figure's value at the indicator's own year when it has it, else the Dashboard's view."""
     place, level = _scope(ctx)
-    for current in ctx.slices:
-        if current.year and any(tm._same_year(a, current.year) for a in asked):
-            v = scope_values(ctx, current, place, [f], level=level).overall.get(f.id)
-            if not fmt.missing(v) and math.isfinite(float(v)):
-                return float(v), current
+    in_year = [c for c in ctx.slices if c.year and any(tm._same_year(a, c.year) for a in asked)]
+    # The full year first (as the Dashboard's default period), then the latest period of that year.
+    ordered = [c for c in in_year if c.period in (fr.FULL_YEAR, None)] + list(reversed(in_year))
+    seen: set[str] = set()
+    for current in ordered:
+        if current.key in seen:
+            continue
+        seen.add(current.key)
+        v = scope_values(ctx, current, place, [f], level=level).overall.get(f.id)
+        if not fmt.missing(v) and math.isfinite(float(v)):
+            return float(v), current
     view = suggestions.views(ctx, [f]).get(f.id)
     return (view[1], view[0]) if view else (None, None)
 
@@ -182,7 +199,7 @@ def template(db: Session, survey_id: int, theme: str | None = None, coverage: st
                "value": None, "value_text": None, "scope_text": None, "match": None,
                "year_note": None, "reason": None}
         if tm.is_identity(entry):
-            row.update(coverage="recipe" if not ctx.df.empty else "unavailable", value_text="Place names")
+            row.update(coverage="recipe" if _has_places(ctx, entry) else "unavailable", value_text="Place names")
         elif cov == "matched":
             r = {"person": person, "named": named, "other": other}[which]
             f = ctx.by_id[to_id[r.figure_key]]

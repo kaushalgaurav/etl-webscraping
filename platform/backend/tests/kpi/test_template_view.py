@@ -119,3 +119,21 @@ def test_filters(db, census_hmis):
 def test_nothing_merged_is_404():
     resp = client.get("/kpi/template", params={"survey_id": new_survey()})
     assert resp.status_code == 404 and "no merged data" in resp.json()["detail"]
+
+
+def test_state_only_survey_does_not_crash(db, monkeypatch):
+    ctx = h.state_only_context()
+    monkeypatch.setattr(dashboard_context, "get_context", lambda db, sid: ctx)
+    rows = _rows(template_view.template(db, next(_ids)))
+    assert rows["demographic__state"]["coverage"] == "recipe"
+    assert rows["socio_economic__district"]["coverage"] == "unavailable"
+
+
+def test_matched_figure_at_its_year_takes_the_full_year(db, census_hmis):
+    sid, ctx = census_hmis
+    f = ctx.by_id["KPI-10"]
+    value, current = template_view._figure_value(ctx, f, ["2019-2020"])
+    full = next(s for s in ctx.slices if s.year == "2019-2020" and s.period == h.FY)
+    place, level = template_view._scope(ctx)
+    expected = template_view.scope_values(ctx, full, place, [f], level=level).overall[f.id]
+    assert current.key == full.key and value == pytest.approx(expected)

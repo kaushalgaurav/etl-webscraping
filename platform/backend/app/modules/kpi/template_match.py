@@ -215,13 +215,14 @@ def _indicator_line(i: int, e: dict) -> str:
     return f"I{i} | {name} | {definition or '-'}"
 
 
-def assistant_matches(entries: list[dict], candidates: list[Candidate]) -> tuple[list[Match], int] | None:
-    """(matches, model calls), or None when the assistant can't be used (no key, timeout, bad
-    JSON). Every answer is checked: indices in range, `rule_ok`, one figure per indicator."""
+def assistant_matches(entries: list[dict], candidates: list[Candidate]) -> tuple[list[Match], int, bool] | None:
+    """(matches, model calls, every call answered), or None when the assistant can't be used
+    (no key, timeout, bad JSON on the first call). Every answer is checked: indices in range,
+    `rule_ok`, one figure per indicator."""
     entries = [e for e in entries if not is_identity(e)]
     candidates = candidates[:MAX_FIGURES]
     if not entries or not candidates:
-        return [], 0
+        return [], 0, True
     try:
         client = llm.get_client()
     except Exception as exc:  # noqa: BLE001 - no key: no assistant matches
@@ -242,7 +243,7 @@ def assistant_matches(entries: list[dict], candidates: list[Candidate]) -> tuple
                                _Reply, reasoning="low", purpose=PURPOSE, max_tokens=4000)
         except Exception as exc:  # noqa: BLE001 - timeout, bad JSON: what came back so far stays
             log.warning("kpi_template_match: the assistant could not match indicators: %s", exc)
-            return (out, calls) if out else None
+            return (out, calls, False) if out else None
         taken: set[str] = set()
         for item in reply.matches:
             try:
@@ -257,7 +258,7 @@ def assistant_matches(entries: list[dict], candidates: list[Candidate]) -> tuple
             taken.add(entry["id"])
             out.append(Match(entry["id"], cand.key, "assistant", pair.reason.strip() or "suggested by the assistant",
                              year_note=year_note(entry, cand)))
-    return out, calls
+    return out, calls, True
 
 
 def recipe_columns(formula: dict | None) -> list[str]:

@@ -132,3 +132,13 @@ def test_rerun_endpoint_is_202(db, survey):
         time.sleep(0.1)
     assert job["status"] == "succeeded", job
     assert job["result"]["rule"] >= 2
+
+
+def test_failed_assistant_call_is_asked_again_next_run(db, survey):
+    llm_client.set_client(FakeLlm([RuntimeError("Bedrock key expired")]))
+    first = template_job.run(db, survey)
+    assert first["assistant"] == 0 and first["fingerprint"] is None
+    fake = FakeLlm([_pick("No of ABHA IDs", "ABHA cards created")] * 10)
+    llm_client.set_client(fake)
+    template_job.run(db, survey)
+    assert fake.calls and _active(db, survey)[ABHA].how == "assistant"
