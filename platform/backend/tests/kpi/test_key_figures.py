@@ -13,7 +13,7 @@ from tests.dashboard import helpers as h
 from tests.kpi.test_survey_figures import survey  # noqa: F401  (Website-only survey fixture)
 
 client = TestClient(app)
-_next = iter(range(980_000, 989_999))
+_next = iter(range(970_000, 979_999))
 
 
 @pytest.fixture
