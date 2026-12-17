@@ -409,14 +409,19 @@ def kpi_dimensions(body: KpiDimensionsRequest, db: Session = Depends(get_db)) ->
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.get("/catalog")
+@router.get("/catalog", responses=errors(e404="The survey has nothing merged."))
 def kpi_catalog(
     theme: str | None = Query(default=None, description="Filter to one theme."),
     status: str | None = Query(
         default=None,
         description="computed | proxy | unavailable — filter by whether we can "
-                    "answer the indicator from ingested data.",
+                    "answer the indicator (with `survey_id`: from this survey's data).",
     ),
+    survey_id: int | None = Query(
+        default=None,
+        description="Count for this survey: only the themes its data supports, by its coverage.",
+    ),
+    db: Session = Depends(get_db),
 ) -> dict:
     """The 227 Key Performance Indicators of the report template.
 
@@ -430,7 +435,16 @@ def kpi_catalog(
       and labelled so a facility-reported rate is never mistaken for a
       household-survey one.
     * `unavailable` — nothing ingested answers it; `reason` says what is missing.
+
+    **With `survey_id`** (the theme table of one survey): `by_theme` holds only the themes this
+    survey's data can fill at least one indicator of, each `{computed: recipe + matched, proxy,
+    unavailable: not_in_survey + unavailable, detail: {recipe, matched, proxy, not_in_survey,
+    unavailable}}`; `indicators` only those themes' indicators, each with `coverage` and `reason`
+    (as `GET /kpi/template`); `status` filters on the same three labels; `note` when no theme is
+    supported. Place-name rows (State, District) are not counted.
     """
+    if survey_id is not None:
+        return _survey_catalog(db, survey_id, theme, status)
     entries = load_catalog()
     if theme:
         entries = [e for e in entries if e["theme"].lower() == theme.lower()]
@@ -457,6 +471,34 @@ def kpi_catalog(
             for e in entries
         ],
     }
+
+
+def _survey_catalog(db: Session, survey_id: int, theme: str | None, status: str | None) -> dict:
+    try:
+        cv = template_view.covers(db, survey_id)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    by_theme = template_view.theme_counts(cv.items)
+    entries = {e["id"]: e for e in load_catalog()}
+    rows = [c.row for c in cv.items if not c.identity and c.row["theme"] in by_theme]
+    total = len(rows)
+    if theme:
+        rows = [r for r in rows if r["theme"].lower() == theme.lower()]
+    if status:
+        rows = [r for r in rows if template_view.survey_status(r["coverage"]) == status.lower()]
+    out = {
+        "survey_id": survey_id, "total": total, "returned": len(rows), "by_theme": by_theme,
+        "indicators": [
+            {"id": r["id"], "theme": r["theme"], "name": r["name"], "definition": r["definition"],
+             "unit": entries[r["id"]]["unit"], "status": r["status"], "basis": entries[r["id"]]["basis"],
+             "template_source": r["template_source"], "coverage": r["coverage"],
+             "reason": r["reason"] or entries[r["id"]].get("reason")}
+            for r in rows
+        ],
+    }
+    if not by_theme:
+        out["note"] = template_view.NO_THEMES
+    return out
 
 
 @router.get("/indicators", responses=errors(e404="The survey has nothing merged."))

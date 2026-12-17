@@ -207,6 +207,28 @@ def supported_themes(items: list[Cover]) -> list[str]:
     return out
 
 
+_DETAIL = ("recipe", "matched", "proxy", "not_in_survey", "unavailable")
+SURVEY_STATUS = {"computed": ("recipe", "matched"), "proxy": ("proxy",),
+                 "unavailable": ("not_in_survey", "unavailable")}
+
+
+def survey_status(coverage: str) -> str:
+    """The theme table's old three labels, for this survey: computed / proxy / unavailable."""
+    return next(k for k, v in SURVEY_STATUS.items() if coverage in v)
+
+
+def theme_counts(items: list[Cover]) -> dict[str, dict]:
+    """The theme table: supported themes only, template order, place-name rows left out."""
+    out: dict[str, dict] = {}
+    for theme in supported_themes(items):
+        detail = dict.fromkeys(_DETAIL, 0)
+        for c in items:
+            if c.row["theme"] == theme and not c.identity:
+                detail[c.row["coverage"]] += 1
+        out[theme] = {k: sum(detail[x] for x in v) for k, v in SURVEY_STATUS.items()} | {"detail": detail}
+    return out
+
+
 def covers(db: Session, survey_id: int) -> Covers:
     """Every template indicator's coverage in this survey. Raises SummaryError when the survey
     has nothing merged."""
