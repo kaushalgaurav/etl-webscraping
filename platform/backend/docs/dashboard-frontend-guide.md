@@ -1231,6 +1231,45 @@ an `added` array:
   (the KPI is hidden from the Dashboard and PDFs until a merge brings the column back).
 - When a percentage is over 100%, `data_quality_flag` is set: show a small quality badge.
 
+### 22.1 `key_figures`: the Dashboard KPIs tab for any survey (2026-12-17)
+
+The 28 fixed cards are Census + HMIS only, so a survey built from Website tables, uploaded
+files or live feeds showed mostly "unavailable". `GET /kpi/dashboard` now also returns
+`key_figures`: **this survey's own key figures**, from any source. Build the Dashboard KPIs
+tab from `key_figures`; `kpis` (the 28) and `added` stay unchanged so you can switch when
+ready (the 28 appear inside `key_figures` anyway when the survey has Census and HMIS).
+
+Order: the Dashboard's cards (Configure's, else its default six), then the other named
+figures, rates worked out from two figures, and added KPIs. Hidden figures (Configure) are
+left out. The number is the Dashboard's own for `scope_text`.
+
+```json
+"key_figures": [
+  {
+    "figure_id": "web_abdm_abha_cards_created",
+    "key": "web:e939d7b3-0e15-4d2d-91ec-1d059b2304e7:abha_cards_created",
+    "name": "ABHA cards created",
+    "theme": "Health Services",
+    "unit": "",
+    "kind": "count",
+    "direction": "up",
+    "source": "Website: health.example.gov.in",
+    "formula": "As reported by Website: health.example.gov.in",
+    "meaning": null,
+    "value": 1100.0,
+    "value_text": "1,100",
+    "scope_text": "Bihar · 2019-2020",
+    "available": true
+  }
+]
+```
+
+- Columns to show: `name`, `theme`, `source`, `formula`, `unit`, `value_text` (`"—"` when
+  `available` is false, with `reason` as a tooltip), `scope_text`.
+- `meaning` is set for the named cards and added KPIs; `null` otherwise.
+- `data_quality_flag` (a % over 100): small quality badge, as for `added`.
+- `source` is one of `Census 2011`, `HMIS`, `Website: <site>`, `Uploaded file: <name>`.
+
 ---
 
 ## 23. Suggesting indicators: `POST /kpi/suggestions` & `GET /kpi/suggestions`
@@ -1292,3 +1331,111 @@ KPIs › Dashboard KPIs                                    [ + Suggest indicator
 background jobs (`kpi_generate` and `kpi_prompt`), returning `202 { "job_id": "...", "status": "queued" }`
 instead of blocking the request. Poll `GET /jobs/{job_id}` until `succeeded` or `failed`;
 `job.result` has the same shape the endpoints previously returned directly.
+
+---
+
+## 27. Template Indicators tab: this survey's indicators and the Sambodhi template (2026-12-17)
+
+The tab gets two views. Spec: `docs/superpowers/specs/2026-12-17-dynamic-kpis-design.md`.
+
+```
+[ This survey's indicators ]   [ Sambodhi template (227) ]
+```
+
+### 27.1 This survey's indicators (opens first): `GET /kpi/indicators?survey_id=`
+
+Every figure the survey has, from any source, grouped by theme. Same row fields as
+`key_figures` (§22.1). Optional filters `theme` and `source` (a prefix: `Website`,
+`Uploaded file`, `HMIS`, `Census`). `themes` counts every figure, for the theme drop-down.
+
+```json
+{
+  "survey_id": 5000,
+  "themes": { "Health Services": 1, "Website": 2 },
+  "indicators": [ { "figure_id": "web_abdm_abha_cards_created", "name": "ABHA cards created", "...": "as in §22.1" } ]
+}
+```
+
+Nothing here is "unavailable": it lists only what the survey has. `404` when nothing is merged.
+
+### 27.2 Sambodhi template: `GET /kpi/template?survey_id=`
+
+The 227 indicators in template order, each saying how **this survey** covers it. Optional
+filters `theme` and `coverage`.
+
+| `coverage` | Meaning | Show |
+|---|---|---|
+| `recipe` | the fixed Census/HMIS recipe, and this survey has its data | `value_text` |
+| `proxy` | the recipe's HMIS stand-in for a survey we don't hold (e.g. NFHS-5) | `value_text` + a "stand-in" tag |
+| `matched` | a figure of this survey from any source fills it; `match` says which and how | `value_text` + a tag from `match.how`: `rule` = "Matched automatically", `assistant` = "Matched by the assistant, check it", `person` = "Chosen by <someone>" |
+| `not_in_survey` | a recipe or match exists, but this survey lacks the data | `reason` |
+| `unavailable` | nothing can answer it yet | `reason` |
+
+```json
+{
+  "survey_id": 5000,
+  "summary": { "Demographic": { "recipe": 1, "unavailable": 12, "not_in_survey": 11 } },
+  "indicators": [
+    {
+      "id": "communicable_diseases__tb_deaths_hmis_2019_20",
+      "theme": "Communicable diseases",
+      "name": "TB deaths\n HMIS (2019-20)",
+      "definition": "Number of deaths due to TB (HMIS, 2019-20).",
+      "template_source": "",
+      "status": "unavailable",
+      "coverage": "matched",
+      "unit": "",
+      "value": 29.0,
+      "value_text": "29",
+      "scope_text": "Bihar · 2023-2024",
+      "match": {
+        "figure_id": "web_tb_report_tb_deaths",
+        "figure_label": "Tb deaths",
+        "source": "Website: health.example.gov.in",
+        "how": "rule",
+        "evidence": "same name and unit"
+      },
+      "year_note": "Template asks for 2019-20; this value is for 2023-2024",
+      "reason": null
+    },
+    {
+      "id": "demographic__infant_mortality_rate",
+      "coverage": "not_in_survey",
+      "value": null,
+      "match": null,
+      "reason": "HMIS isn't merged in this survey.",
+      "...": "other fields as above"
+    }
+  ]
+}
+```
+
+- `status` is the old platform-wide label (same as `GET /kpi/catalog`); use `coverage` now.
+- `year_note`: show it under the value when set (the value is for another year than the
+  indicator names).
+- `summary` gives per-theme counts by `coverage` for the theme chips.
+- `warning` (only when the `dash_template_matches` migration isn't applied): show it; the view
+  then has recipes only.
+- Matches are made by the background job `kpi_template_match` after each merge. A freshly
+  merged survey may show fewer matches for a minute; reload the view after the job ends, or
+  run it again with `POST /kpi/template/match` `{ "survey_id": 5000 }` → `202 {job_id, status}`
+  (poll `GET /jobs/{job_id}`; `429` when today's shared AI limit is reached).
+
+### 27.3 Correcting a match: `PATCH /kpi/template/matches`
+
+Next to a `matched` row show **Wrong match** and **Pick another column**; next to a row a
+person chose, **Back to automatic**. Anyone with edit access to the survey can do this.
+
+```json
+{ "survey_id": 5000, "indicator_id": "<id>", "figure_id": "<figure_id> | null | \"auto\"" }
+```
+
+- `figure_id` = one of `GET /kpi/indicators`' `figure_id`s: use this figure (also works on a
+  `recipe` row, to override it).
+- `null`: the current match is wrong; no later run gives that figure back (`409` when there
+  is no match to mark wrong).
+- `"auto"`: forget the person's choice and rejections; the next run decides again.
+- Answers `200` with the indicator's row as in §27.2; replace that row. `404` unknown
+  indicator or figure; `503` migration not applied.
+- Corrections survive re-merges and table renames.
+
