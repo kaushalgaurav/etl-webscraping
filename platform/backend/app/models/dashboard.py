@@ -114,6 +114,32 @@ class DashKpi(WebTableBase, Base):
     added_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
+class DashTemplateMatch(WebTableBase, Base):
+    """Which survey figure fills a Sambodhi template indicator (kpi_catalog.tsv id), and how.
+
+    how: rule | assistant (written by job kpi_template_match, replaced on each run) or person
+    (a correction, never overwritten). status: active, or rejected = "not this figure"
+    (person only; no run matches the pair again). `figure_key` is the Dashboard's stable
+    figure key, so a renamed Website / uploaded table keeps its matches. Spec:
+    docs/superpowers/specs/2026-12-17-dynamic-kpis-design.md §5.4-5.6.
+    """
+    __tablename__ = "dash_template_matches"
+    __table_args__ = (UniqueConstraint("survey_id", "indicator_id", "figure_key",
+                                       name="uq_dash_template_matches_survey_indicator_figure"),)
+
+    partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
+                                            default=default_partner_id)
+    survey_id: Mapped[int] = mapped_column(Integer, index=True)
+    indicator_id: Mapped[str] = mapped_column(String(120))
+    figure_key: Mapped[str] = mapped_column(Text)
+    how: Mapped[str] = mapped_column(String(16))                 # rule | assistant | person
+    status: Mapped[str] = mapped_column(String(16), default="active")   # active | rejected
+    evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class DashForecastRun(WebTableBase, Base):
     """One `dashboard_forecast` job: status queued|running|succeeded|partial|failed|unavailable."""
     __tablename__ = "dash_forecast_runs"
