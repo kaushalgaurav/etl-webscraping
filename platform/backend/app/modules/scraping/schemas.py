@@ -34,7 +34,7 @@ class ImportItem(BaseModel):
         "Column holding each row's state. Defaults to the guessed signals.joinable.state_column. "
         "Send this or state_name."))
     year: str | None = Field(default=None, description=(
-        "Financial year like 2019-2020 (see GET /warehouse/web/years). Give this or year_column."),
+        "A calendar year like 2019 or a financial year like 2019-2020 (see GET /warehouse/web/years). Give this or year_column."),
         examples=["2019-2020"])
     year_column: str | None = Field(default=None, description="Column holding each row's year.")
     indicator_column: str | None = Field(default=None, description=(
@@ -48,6 +48,13 @@ class ImportItem(BaseModel):
         "name. Only `count` figures are ever added up."),
         examples=[{"abhaCount": {"name": "ABHA numbers created", "kind": "count", "keep": True},
                    "linkedPct": {"name": "Linked %", "kind": "rate", "keep": False}}])
+    fill_merged: list[Literal["state", "year"]] = Field(default=[], description=(
+        "Fill cells that were merged in the source (a state or year printed once over several "
+        "rows) from the table's own labels. Needs the district column, plus the state column "
+        "for \"state\" and the year column for \"year\". The proposal suggests it."))
+    years_in_headings: bool = Field(default=False, description=(
+        "The value columns' headings are the years (2019-20, 2020-21): send no `year` or "
+        "`year_column`; each kept heading must be a year."))
     columns: list[str] | None = Field(default=None, description=(
         "Value columns to keep (e.g. one year's columns when years are in the headings). "
         "Omit to keep all."))

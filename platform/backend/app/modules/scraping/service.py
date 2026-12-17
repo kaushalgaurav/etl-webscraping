@@ -46,7 +46,8 @@ def hold_until(start: datetime) -> datetime:
     return start + timedelta(hours=settings.scrape_hold_hours)
 
 
-def create_scan(db: Session, url: str, include_files: bool, render: str = "auto") -> ScrapeScan:
+def create_scan(db: Session, url: str, include_files: bool, render: str = "auto",
+                survey_id: int | None = None) -> ScrapeScan:
     url = (url or "").strip()
     try:
         safety.check_url(url)
@@ -55,7 +56,7 @@ def create_scan(db: Session, url: str, include_files: bool, render: str = "auto"
     purge_expired(db)
     now = utcnow()
     scan = ScrapeScan(url=url, status="running", options={"include_files": include_files, "render": render},
-                      blocked=[], created_at=now, expires_at=hold_until(now))
+                      blocked=[], created_at=now, expires_at=hold_until(now), survey_id=survey_id)
     db.add(scan)
     db.commit()
     db.refresh(scan)
@@ -243,8 +244,11 @@ def manifest(db: Session, scan_id: str) -> dict:
     }
 
 
-def list_scans(db: Session, limit: int) -> list[dict]:
-    scans = db.query(ScrapeScan).order_by(ScrapeScan.created_at.desc()).limit(limit).all()
+def list_scans(db: Session, limit: int, survey_id: int | None = None) -> list[dict]:
+    query = db.query(ScrapeScan)
+    if survey_id is not None:
+        query = query.filter(ScrapeScan.survey_id == survey_id)
+    scans = query.order_by(ScrapeScan.created_at.desc()).limit(limit).all()
     return [{"scan_id": s.key, "url": s.url, "status": s.status, "created_at": _iso(s.created_at),
              "expires_at": _iso(s.expires_at), "summary": s.summary} for s in scans]
 

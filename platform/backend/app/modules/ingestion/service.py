@@ -3,6 +3,7 @@ import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import urlparse
 
 import pandas as pd
@@ -59,6 +60,21 @@ def ingest_with_params(connector: str, config: dict) -> IngestResult:
     if connector == "data_gov_catalog":
         return data_gov_catalog.ingest(**config)
     raise ConnectorError(f"'{connector}' is not a parameterized connector.")
+
+
+_CHUNK = 1024 * 1024
+
+
+def read_capped(stream: BinaryIO, max_bytes: int) -> bytes:
+    """Read an uploaded file a chunk at a time; past `max_bytes` stop at once (ValueError)
+    instead of holding the whole body in memory first."""
+    chunks, size = [], 0
+    while chunk := stream.read(min(_CHUNK, max_bytes + 1 - size)):
+        size += len(chunk)
+        if size > max_bytes:
+            raise ValueError(f"The file is larger than {max_bytes:,} bytes.")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def ingest_from_upload(

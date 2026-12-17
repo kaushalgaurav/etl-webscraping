@@ -81,3 +81,25 @@ def test_districts_already_at_the_ceiling_are_not_counted_against_a_jump():
     # half the districts were at 95% and can't rise 15 points; the other half jumped 40 -> 99
     frame = _frame([95.0] * 12 + [40.0] * 12, [100.0] * 12 + [99.0] * 12)
     assert breaks.year_jump(frame, "x", kind="rate", unit="%", average_only=True) is not None
+
+
+# ---- 2026-12-16 (branch review): only years of one kind, never a part year ----
+
+def _web(values: dict[str, float], n: int = 40) -> pd.DataFrame:
+    return pd.DataFrame([{"district_id": i, "year": y, "x": v} for i in range(n) for y, v in values.items()])
+
+
+def test_a_part_year_is_never_compared_with_its_full_year():
+    frame = _web({"2023": 1200.0, "2024 (till April)": 300.0})
+    assert breaks.year_jump(frame, "x", kind="count", unit="", average_only=False) is None
+
+
+def test_calendar_and_april_march_years_are_not_paired():
+    frame = _web({"2019": 1200.0, "2019-2020": 100.0})
+    assert breaks.year_jump(frame, "x", kind="count", unit="", average_only=False) is None
+
+
+def test_a_calendar_jump_is_found_across_april_march_years_in_between():
+    frame = _web({"2018": 1000.0, "2018-2019": 5.0, "2019": 100.0})
+    note = breaks.year_jump(frame, "x", kind="count", unit="", average_only=False)
+    assert note and "in 2018 to" in note and "in 2019" in note and "2018-2019" not in note

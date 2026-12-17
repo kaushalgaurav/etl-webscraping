@@ -10,6 +10,7 @@ import re
 
 from sqlalchemy.orm import Session
 
+from app.modules.agent.capabilities.etl import query_prompt
 from app.modules.agent.capability import Tool, ToolError
 from app.modules.agent.query import checks, engine
 from app.modules.agent.query.view import SurveyView, get_view
@@ -64,7 +65,9 @@ def describe_data(db: Session, scope: AgentScope, args: dict) -> dict:
     view = _view(db, scope)
     text = str(args.get("text") or "").strip()
     found = _matches(view, text)
-    tables = [{"name": name, "rows": int(len(frame)), "columns": int(len(frame.columns))}
+    descriptions = {"uploads": "figures from uploaded files"}
+    tables = [{"name": name, "rows": int(len(frame)), "columns": int(len(frame.columns)),
+               **({"description": descriptions[name]} if name in descriptions else {})}
               for name, frame in view.tables.items()]
     out = {"summary": f"Survey data: {len(view.figures)} figures"
                       + (f"; {len(found)} match '{text}'" if text else ""),
@@ -74,6 +77,8 @@ def describe_data(db: Session, scope: AgentScope, args: dict) -> dict:
            "not_an_answer": True}   # what the data holds, never shown as an answer
     if len(found) > FIGURE_LIMIT:
         out["more"] = f"{len(found) - FIGURE_LIMIT} more; narrow with text"
+    if missing := query_prompt.not_in_survey(view):
+        out["not_in_survey"] = missing
     return out
 
 
@@ -100,7 +105,15 @@ def _compared_places(sql: str) -> list[str]:
     return out
 
 
+_CONDITION = re.compile(r"[<>]|\bHAVING\b|\bBETWEEN\b", re.IGNORECASE)
+
+
 def _empty_note(view: SurveyView, sql: str) -> str:
+    if _CONDITION.search(sql):
+        # 2026-12-09: "no district far from the typical one" was told as "no district data"
+        return ("No rows met the query's conditions. That is not missing data: it is the answer to the "
+                "condition (e.g. no place above that level). Say it that way; if unsure the figure has "
+                "values, query it without the condition.")
     note = "No data for this: the query returned nothing (the figure has no value for that place or period)."
     hints = []
     known = _place_names(view)
@@ -152,7 +165,7 @@ def run_query(db: Session, scope: AgentScope, args: dict) -> dict:
 
 DESCRIBE_DATA = Tool(
     "describe_data",
-    "What this survey's data holds: the tables (places, hmis, web, state_figures), HMIS periods, and "
+    "What this survey's data holds: the tables (places, hmis, web, uploads, state_figures), HMIS periods, and "
     "the figures matching `text` with their column name, table, unit and how they combine across "
     "places. Call it before writing a query.",
     {"type": "object", "properties": {"text": {"type": "string", "description": "Words the figure's "

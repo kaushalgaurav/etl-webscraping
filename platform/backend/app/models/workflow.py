@@ -114,7 +114,7 @@ class MetricSnapshot(Base):
     group_level: Mapped[str] = mapped_column(String(16))  # india|state|district|<other>
     group_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     group_label: Mapped[str | None] = mapped_column(Text, nullable=True)
-    period: Mapped[str] = mapped_column(String(32))
+    period: Mapped[str] = mapped_column(String(64))  # a Website year as written (migration a9e4c2f71d38)
     period_order: Mapped[int] = mapped_column(Integer, default=0)
     value: Mapped[float | None] = mapped_column(Float, nullable=True)
     unit: Mapped[str | None] = mapped_column(String(32), nullable=True)

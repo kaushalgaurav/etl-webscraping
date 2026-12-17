@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import pandas as pd
 
+from app.modules.web_warehouse import years
+
 from app.modules.dashboard_report import frame as fr
 
 MIN_DISTRICTS = 10       # fewer districts reporting both years: not judged
@@ -117,7 +119,12 @@ def year_jump(frame: pd.DataFrame, name: str, *, kind: str, unit: str, average_o
     if frame is None or name not in frame.columns or "year" not in frame.columns \
             or "district_id" not in frame.columns:
         return None
-    years = sorted(set(frame.loc[frame[name].notna(), "year"].dropna().astype(str)))
-    notes = [note for y0, y1 in zip(years, years[1:])
-             if (note := _pair(frame, name, kind, unit, average_only, y0, y1))]
+    found = set(frame.loc[frame[name].notna(), "year"].dropna().astype(str))
+    # Neighbours within one kind of year only (2019 with 2020, 2019-2020 with 2020-2021), never a
+    # part year ("2024 (till April)" is never compared) (review 2026-12-16).
+    notes = []
+    for kind_of_year in ("calendar", "financial"):
+        same = sorted(y for y in found if years.year_kind(y) == kind_of_year and not years.is_part_year(y))
+        notes += [note for y0, y1 in zip(same, same[1:])
+                  if (note := _pair(frame, name, kind, unit, average_only, y0, y1))]
     return " ".join(notes) or None

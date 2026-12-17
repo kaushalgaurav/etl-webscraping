@@ -85,6 +85,7 @@ def test_success_replaces_old_year_rows(db, monkeypatch, two_branches):
     assert all(r["replace_survey"] is False and r["survey_id"] == 801 for r in fake.calls)
     jobs = db.query(Job).filter(Job.dataset_id.in_(out.dataset_ids)).all()
     assert len(jobs) == 2 and all(j.status == "succeeded" and j.result["by_workflow"] for j in jobs)
+    assert all(j.survey_id == 801 for j in jobs)  # the login check traces jobs to their survey
 
 
 def test_failed_branch_keeps_old_rows(db, monkeypatch, two_branches):

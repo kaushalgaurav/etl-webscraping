@@ -20,12 +20,14 @@ def merge_datasets(body: MergeRequest, db: Session = Depends(get_db)):
     """Merge a survey's sources, clean the result, and write dashboard_master.
 
     **Merge Data screen:** list Census / HMIS as before, plus Website tables from
-    `GET /warehouse/web/tables?survey_id=…`, each with a tick box: `mergeable: true` → ticked,
+    `GET /warehouse/web/tables?survey_id=…` and uploaded tables from
+    `GET /warehouse/upload/tables?survey_id=…`, each with a tick box: `mergeable: true` → ticked,
     "ready"; a live feed with `reason: "not cleaned"` → ticked, "ready · cleaned on merge"
     (call `POST /warehouse/web/master?survey_id=…` once before merging); anything else →
-    disabled, with `reason` shown. Website tables join HMIS on district + year and Census on
-    district; their columns are named `web_<table name>_<indicator>`. A website-only merge is
-    allowed. Live feeds' state rows go to `dashboard_state`. Latest merge:
+    disabled, with `reason` shown. Website and uploaded tables join HMIS on district + year and
+    Census on district; their columns are named `web_<table name>_<indicator>` and
+    `upload_<table>_<indicator>`. A website-only merge is allowed; uploaded tables need at least
+    two sources. Live feeds' state rows go to `dashboard_state`. Latest merge:
     `GET /datasets/merge?survey_id=…&limit=1`.
 
     Runs as a background job; returns a job id immediately. Poll

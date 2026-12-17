@@ -9,6 +9,7 @@ from app.modules.dashboard.meaning import Meaning
 from app.modules.dashboard.scope import Scope
 from app.modules.dashboard_report.figures import Figure
 from app.modules.dashboard_report.summary import ScopeValues
+from app.modules.merging import figure_kinds
 
 OVER = 100.0
 OUTLIER_Z = 3.5
@@ -81,7 +82,7 @@ def figure_flags(meaning: Meaning, figure: Figure, values: ScopeValues, scope: S
     no_change = values.prev_mode.get(figure.id) is None
     if figure.undated or (figure.period_type == "running_total" and no_change):
         out.append(Flag("no_period", figure.period_text or "Running total; no change shown."))
-    if figure.group == "Website" and unmatched:
+    if figure_kinds.is_table_group(figure.group) and unmatched:
         names = _unmatched_in_scope(unmatched, scope)
         if names:
             out.append(Flag("unmatched_places",

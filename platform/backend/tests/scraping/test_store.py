@@ -46,3 +46,16 @@ def test_write_text_and_delete():
     store.delete_scan_dir("scandel")
     assert not store.scan_dir("scandel").exists()
     store.delete_scan_dir("scandel")  # deleting twice is fine
+
+
+def test_another_base_folder(tmp_path):
+    """Uploads stage in their own folder through the same functions."""
+    df = pd.DataFrame({"a": [1, 2]})
+    rel = store.write_table("up1", "f1", df, base=tmp_path)
+    assert (tmp_path / "up1" / rel).is_file()
+    assert not store.scan_dir("up1").exists()
+    assert store.read_table("up1", rel, base=tmp_path)["a"].tolist() == [1, 2]
+    with pytest.raises(ValueError):
+        store.resolve("up1", "../up2/x", base=tmp_path)
+    store.delete_scan_dir("up1", base=tmp_path)
+    assert not (tmp_path / "up1").exists()

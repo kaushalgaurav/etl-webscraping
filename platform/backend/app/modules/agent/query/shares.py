@@ -89,7 +89,9 @@ def find(groups: dict[str, tuple[str, str]] | None, sdf: pd.DataFrame | None, st
         if not share.denominator or not RATIO_RANGE[0] <= share.india <= RATIO_RANGE[1]:
             continue
         share.with_base = int(latest_ok[state].nunique())
-        share.without_base = sorted(set(latest.loc[~latest.index.isin(latest_ok.index), state].astype(str)))
+        missing = latest.loc[~latest.index.isin(latest_ok.index)]
+        share.without_base = [f"{st} ({n:,.0f} {fields[part]})" for st, n in
+                              sorted(zip(missing[state].astype(str), missing[part]))]
         rows = frame[ok].assign(value=frame[ok][part] / frame[ok][base] * 100)
         share.rows = rows.rename(columns={state: "state"})[["state", "year", "value"]].reset_index(drop=True)
         out.append(share)
@@ -106,7 +108,8 @@ def caution(share: Share) -> str | None:
     if not share.without_base:
         return None
     return (f"The source records no {share.base_name} for {', '.join(share.without_base)}: there is no % "
-            "for them (never 0%); give their count instead.")
+            f"for them (never 0%); give their count instead. India: {share.india:.1f}% across the "
+            f"{share.with_base} states with a base, for comparison.")
 
 
 def base_label(share: Share) -> str:

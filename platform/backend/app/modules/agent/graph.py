@@ -28,7 +28,7 @@ from langgraph.runtime import Runtime
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.llm.client import DeadlineClient, ToolCall
+from app.llm.client import DeadlineClient, LlmUnavailable, ToolCall
 from app.llm.guard import numbers_in, unsupported_numbers
 from app.llm.places import misplaced_numbers
 from app.llm.redact import redact
@@ -49,13 +49,16 @@ comparison gets a one-line lead and then a short list, or a table when there are
 Only a broad question ("how are we doing on …") gets more. No padding: don't restate the question, \
 don't open with "Here is what the data shows", don't close by repeating the answer, and don't use \
 labels like "Caution:" or "Note:" (say it in a sentence).
-- Where it helps, end with one natural follow-up, such as offering the district picture or last \
-year's comparison. Not after every answer, and never more than one.
+- Now and then, when there is an obvious next step the user is likely to want, end with one short \
+follow-up offer (the district picture, last year's comparison). Most answers end without one, and \
+never more than one.
 - Greetings, thanks and small talk: reply briefly and naturally, like a person would, and say what \
 you can help with when it fits.
 - Questions outside what you do here (general knowledge, news, advice for a person, writing code, \
 another survey): say kindly, in one sentence, that it's out of scope here, and suggest one or two \
-things this survey's data can answer that come closest to what they asked. Never lecture.
+things this survey's data can answer that come closest to what they asked. Never lecture. A \
+question about data (population, deliveries, a figure, a place) is not out of scope: if the survey \
+doesn't have it, follow the "not included" rule below.
 - Never technical with the user: no table, column, field, query, feed, dataset or code names, no SQL \
 or formulas, no talk of how the data is stored, matched, flagged or labelled, and no reasoning about \
 your own look-ups ("the column holds counts", "the query flagged it"). Say what the numbers mean in \
@@ -68,9 +71,9 @@ guess or fill a gap from general knowledge. Never say the data lacks something (
 figure) unless a tool result showed it: look first. If it exists only for another year or period \
 than the one asked about (or talked about earlier), give it for the year it has and name that year; \
 don't refuse.
-- If the data doesn't have what was asked, say so in one sentence and give the closest figure it \
-does have, with its value and how it differs ("there are no discharge counts, but 4,717,567 hospital \
-admissions under PM-JAY"). Don't list everything else it has.
+- If the data doesn't have what was asked (a figure, a source like Census or HMIS, a place), say \
+kindly, in one short sentence, that it is not included in this survey ("Discharge counts are not \
+included in this survey."), and stop there: no other figures, suggestions or explanations.
 - You only see the current survey and partner. If asked about another one, say you can only help \
 with this one.
 
@@ -156,6 +159,8 @@ class TurnState(TypedDict, total=False):
     reviewed: bool               # the answer check ran (once per turn)
     redo: bool                   # the check sent the answer back to be finished
     numbers_back: bool           # numbers not in the results were sent back to be queried (once)
+    before_review: str           # the answer the check sent back (it had passed the number guard)
+    methods_before_review: list[dict]  # ... and how it was worked out
     redo_numbers: bool           # ... this time
     reply: dict | None           # last model reply: {"content", "calls": [ToolCall as dict]}
     text: str                    # the answer shown to the user
@@ -213,9 +218,17 @@ def call_model(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
         return {"rounds": rounds, "reply": None, "cut_off": True}
     tools = _tools(state)
     offered = registry.openai_tools([t for _, t in tools.values()]) + [tooling.ASK_USER]
-    reply = runtime.context.client.chat(
-        state["messages"], tools=offered if state["used"] < tooling.MAX_TOOL_CALLS else None,
-        reasoning="low", purpose="chat")
+    try:
+        reply = runtime.context.client.chat(
+            state["messages"], tools=offered if state["used"] < tooling.MAX_TOOL_CALLS else None,
+            reasoning="low", purpose="chat")
+    except LlmUnavailable as exc:
+        if not (state.get("before_review") or state.get("numbers_back")):
+            raise
+        # A second attempt ran out of time (or the model went away): end with what the turn
+        # already has, the first checked answer or the data as tables, never an error.
+        log.warning("agent redo stopped: %s", exc)
+        return {"rounds": rounds, "reply": None, "cut_off": True}
     return {"rounds": rounds,
             "reply": {"content": reply.content,
                       "calls": [dataclasses.asdict(c) for c in reply.tool_calls]}}
@@ -334,12 +347,21 @@ def check_answer(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
                else REPLACE.format(bad="; ".join(misplaced)))
         retry = [*state["messages"], {"role": "assistant", "content": text},
                  {"role": "user", "content": ask}]
-        text = ctx.client.chat(retry, tools=None, reasoning="low", purpose="chat").content.strip()
+        try:
+            text = ctx.client.chat(retry, tools=None, reasoning="low", purpose="chat").content.strip()
+        except LlmUnavailable as exc:  # out of time for the rewrite: tables, never an error
+            log.warning("agent rewrite stopped: %s", exc)
+            text = ""
         if not text or unsupported_numbers(text, facts) or misplaced_numbers(text, facts):
             log.warning("agent reply replaced by a table: unsupported %s, misplaced %s",
                         bad, misplaced)
             text = answers.tables(reads)
             fallback = True
+    if fallback and state.get("before_review"):
+        # the second attempt after the answer check failed: keep the first answer, which had
+        # passed this guard, never tables in its place (2026-12-09: Kerala's 28.9%)
+        return {"text": state["before_review"], "fallback": False, "redo_numbers": False,
+                "methods": list(state.get("methods_before_review") or [])}
     return {"text": text, "fallback": fallback, "redo_numbers": False}
 
 
@@ -373,7 +395,8 @@ def review_answer(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
                          rows=review.result_rows(state["results"]))
     if not gap:
         return {"reviewed": True, "redo": False}
-    return {"reviewed": True, "redo": True,
+    return {"reviewed": True, "redo": True, "before_review": state["text"],
+            "methods_before_review": list(state.get("methods") or []),
             "messages": [*state["messages"], {"role": "assistant", "content": state["text"]},
                          {"role": "user", "content": review.FOLLOW_UP.format(missing=gap)}]}
 
@@ -390,13 +413,21 @@ def finish(state: TurnState, runtime: Runtime[TurnContext]) -> TurnState:
     # The user gets the answer only; how it was worked out stays in `method` (and in the
     # chat, so "how did you get that?" can be answered), never in the text (user, 2026-12-08).
     cut = [m for m in state.get("methods") or [] if m.get("cut")]
-    if cut and text and not text.startswith(answers.CUT_OFF):
+    if cut and text and not text.startswith(answers.CUT_OFF) and _shows_list(text, cut[-1]):
         total = cut[-1]["total"]
         if total is not None and not any(abs(n - total) < 0.5 for n in numbers_in(text)):
             # A partial list never passes for the whole one (2026-12-08: 50 of 254, unannounced).
             text = text.rstrip() + f"\n\nThere are {total:,} in all; ask for one state or the top 10 to narrow it down."
     conversations.append(ctx.db, convo, "assistant", text)
     return {"text": text, "methods": methods}  # the summary is updated after the reply (router)
+
+
+def _shows_list(text: str, method: dict) -> bool:
+    """The answer lists places of the cut-off result (2026-12-09: the "N in all" note followed
+    an answer that listed nothing)."""
+    names = {str(v) for row in method.get("rows") or [] for k, v in row.items()
+             if k in ("state", "district", "name", "place") and isinstance(v, str) and len(v) > 2}
+    return any(name in text for name in names)
 
 
 def checked_methods(state: TurnState) -> list[dict]:

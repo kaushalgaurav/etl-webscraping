@@ -32,6 +32,7 @@ from app.modules.workflows import runner, service, snapshots
 from app.modules.workflows.etl import TYPE_NAME as ETL_TYPE
 from app.modules.workflows.etl import sources as etl_sources
 from app.modules.workflows.etl.adopt import NothingToAdopt, draft_from_history
+from app.modules.workflows.etl.validate import validate_against_db
 from app.modules.workflows.schemas import (RunDetail, RunOut, StepOut,
                                            WorkflowCreate, WorkflowDetail, WorkflowOut,
                                            WorkflowUpdate)
@@ -64,6 +65,10 @@ def adopt(survey_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail=str(exc))
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=service._validation_message(exc))
+    try:
+        validate_against_db(db, config)  # e.g. fewer than two sources, uploaded tables counted
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return {"draft": {"type": ETL_TYPE, "survey_id": survey_id, "name": f"Survey {survey_id}",
                       "config": config.model_dump(mode="json"),
                       "schedule": {"kind": "daily", "time": None, "weekday": None}},

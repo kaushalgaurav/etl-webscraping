@@ -17,6 +17,7 @@ import pandas as pd
 
 from app.constants import dashboard_kpis
 from app.modules.kpi import aggregation, indicators
+from app.modules.merging import figure_kinds
 from app.modules.workflows.etl.config import KpiSettings
 from app.modules.workflows.snapshots import MetricRow
 
@@ -29,7 +30,7 @@ YEAR_COLUMNS = ("report_year_hmis", "report_year")
 PERIOD_COLUMNS = ("period_hmis", "period")
 STATE_COLUMNS = ("state_name_census", "state_name_hmis", "state_name")
 DISTRICT_COLUMNS = ("district_name_census", "district_name_hmis", "district_name")
-WEB_TEXT_COLUMNS = {"web_state_name", "web_district_name"}
+WEB_TEXT_COLUMNS = figure_kinds.PLACE_COLUMNS
 
 
 def _first(df: pd.DataFrame, names: tuple[str, ...]) -> str | None:
@@ -141,7 +142,7 @@ def _web(df: pd.DataFrame) -> list[MetricRow]:
         return []
     name_col = _first(df, DISTRICT_COLUMNS)
     out = []
-    for column in (c for c in df.columns if aggregation.is_web(c) and c not in WEB_TEXT_COLUMNS):
+    for column in (c for c in df.columns if figure_kinds.is_table_figure(str(c))):
         values = pd.to_numeric(df[column], errors="coerce")
         if values.isna().all():
             continue

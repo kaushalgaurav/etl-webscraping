@@ -24,6 +24,7 @@ from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report import geo
 from app.modules.dashboard_report import insights as ins
 from app.modules.kpi import explorer
+from app.modules.merging import figure_kinds
 
 IST = ZoneInfo("Asia/Kolkata")
 PREV = "|prev"
@@ -232,7 +233,7 @@ def scope_values(ctx: Context, current: fr.Slice, place: str | None,
     # Live feeds' own state figures: state-only figures, and the state level of
     # drill-down feeds (never summed from districts).
     for f in figures:
-        if f.difference or f.derived or f.added or not f.columns or not f.columns[0].startswith("web_"):
+        if f.difference or f.derived or f.added or not f.columns or not figure_kinds.is_table_figure(f.columns[0]):
             continue  # a derived or added rate's first column is its numerator, not the rate
         column = f.columns[0]
         y = _state_year(ctx, column, year)
@@ -359,6 +360,7 @@ def build(ctx: Context, slice_key: str | None, place: str | None,
         "meta": {"generated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
                  "merged_at": ctx.merged_at,
                  "sources": sorted({f.group for f in figures if f.group != "Other"} or {"Other"}),
+                 "files": figs.uploaded_files(figures),
                  "sub_places": len(sub_places), "unmatched": _unmatched_in(ctx.unmatched, place)},
     }
     summary["insights"] = ins.build(summary, by_id)
@@ -417,7 +419,7 @@ def _base_definition(f: figs.Figure) -> str:
         return text
     if f.group == "Census":
         return f"{f.label}: sum over districts (Census counted once per district)."
-    if f.group == "Website":
+    if figure_kinds.is_table_group(f.group):
         return f"{f.label}: sum over districts, each district counted once per year."
     return f"{f.label}: sum over districts."
 

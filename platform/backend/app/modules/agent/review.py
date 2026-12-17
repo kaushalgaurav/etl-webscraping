@@ -15,7 +15,8 @@ from app.llm.jsonreply import strip_fences
 log = logging.getLogger(__name__)
 
 REVIEW = """You check an assistant's answer before it is sent. Don't judge whether its numbers are \
-right (that is checked elsewhere). Check only:
+right (that is checked elsewhere). Mark it NOT complete only for a clear, specific failure of one item \
+below, and say which; when unsure, it is complete. Check only:
 1. Does it answer every part of the question? For example "did it rise or fall, and by what %" \
 needs both the direction and the % change; "which states, and by how much" needs both. Saying \
 plainly that the data can't answer a part counts as answering it.
@@ -36,9 +37,8 @@ order, a place a query picked out)? A query's own test (a > b) is exact. If so, 
 the results show.
 {p}. Does it give reasons or causes that nothing listed here shows (timing, rounding, \
 duplicates, corrections)? If so, NOT complete: say "leave out reasons the data doesn't show".
-{q}. If it says the data doesn't have what was asked, does it name the closest figure the data does \
-have, with its value (e.g. hospital admissions when asked about discharges)? If a look-up found one and \
-it doesn't, NOT complete: say "give the closest figure the data has".
+{q}. If it says the data doesn't have what was asked, does it go on to other figures, suggestions or \
+explanations? If so, NOT complete: say "just say kindly that it isn't included in this survey".
 {earlier}
 Question: {question}
 
@@ -104,6 +104,8 @@ def figures_used(results: list[dict]) -> list[str]:
 
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _SQL = re.compile(r"\bSELECT\b[\s\S]{1,400}?\bFROM\b")
+# the data's own table names in words ("the state figures table", "the web table")
+_TABLE_WORDS = re.compile(r"\b(?:state[ _]figures|web|hmis|places|figures)\s+tables?\b", re.IGNORECASE)
 _FORMULA = re.compile(r"\b(?:SUM|AVG|COUNT|MEDIAN|NULLIF|COALESCE)\s*\(")  # written in capitals, as in SQL
 
 
@@ -114,6 +116,8 @@ def internal_names(answer: str, question: str, internal: list[str]) -> list[str]
     known = {w for text in internal for w in _SNAKE.findall(text or "")}
     asked = set(_SNAKE.findall((question or "").lower()))
     found = [w for w in dict.fromkeys(_SNAKE.findall(answer or "")) if w in known and w not in asked]
+    if _TABLE_WORDS.search(answer or "") and "table" not in (question or "").lower():
+        found.append("table names")
     if (_SQL.search(answer or "") or _FORMULA.search(answer or "")) and not _SQL.search(question or ""):
         found.append("SQL")
     return found

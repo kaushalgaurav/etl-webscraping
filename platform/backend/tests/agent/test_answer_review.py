@@ -281,9 +281,11 @@ def test_the_reviewer_sees_the_result_rows_and_checks_the_answer_against_them(db
     assert "contradict" in prompt
 
 
-def test_the_reviewer_sends_back_reasons_and_missing_data_without_the_closest_figure():
+def test_the_reviewer_sends_back_reasons_and_extras_beside_not_included():
     from app.modules.agent import review
-    assert "reasons" in review.REVIEW and "closest" in review.REVIEW
+    assert "reasons" in review.REVIEW
+    # 2026-12-14 (user): something the survey doesn't hold gets "not included", nothing else
+    assert "closest" not in review.REVIEW and "isn't included in this survey" in review.REVIEW
 
 
 def test_result_rows_for_the_reviewer_are_short():
@@ -291,3 +293,68 @@ def test_result_rows_for_the_reviewer_are_short():
     results = [{"rows": [{"state": f"S{i}", "value": i} for i in range(200)]}]
     text = review.result_rows(results)
     assert "S0" in text and "S199" not in text and len(text) <= review.ROWS_CHARS + 50
+
+
+def test_internal_table_words_are_caught_unless_the_user_used_them():
+    from app.modules.agent import review
+    found = review.internal_names("The state figures table says 53 million; the web table sums 47 million.",
+                                  "Compare Gujarat's ABHA accounts", [])
+    assert found
+    assert not review.internal_names("The state figures table says 53 million.",
+                                     "Compare ABHA across both tables", [])
+
+
+# ---- 2026-12-09: a second attempt after the check never ends worse than the first ----
+
+def test_a_failed_second_attempt_keeps_the_first_checked_answer(db, view):
+    # Kerala: a right 28.9% answer was sent back, the redo wandered, the user got raw tables
+    llm = FakeLlm([_query("c1", _change(view, "home_del_hmis")),
+                   LlmReply(content="Home deliveries fell 9.09%."),
+                   LlmReply(content='{"complete": false, "missing": "something"}'),
+                   LlmReply(content="Home deliveries fell 77.7%."),     # not in the results
+                   LlmReply(content="Home deliveries fell 77.7%."),     # still not, after being sent back
+                   LlmReply(content="Home deliveries fell 77.7%.")])    # the rewrite fails too
+    reply = handle_message(db, SCOPE, "By what % did home deliveries change?", client=llm)
+    assert reply.text.startswith("Home deliveries fell 9.09%.") and "Here are the numbers" not in reply.text
+
+
+def test_the_check_only_flags_clear_failures():
+    from app.modules.agent import review
+    assert "when unsure" in review.REVIEW.lower()
+
+
+# ---- 2026-12-16 (branch review): the turn's time running out during a redo ----
+
+def test_time_running_out_in_the_redo_keeps_the_first_checked_answer(db, view):
+    from app.llm.client import LlmUnavailable
+    first = _change(view, "home_del_hmis")
+    llm = FakeLlm([_query("c1", first),
+                   LlmReply(content="Home deliveries fell 9.09%."),
+                   LlmReply(content='{"complete": false, "missing": "something"}'),
+                   _query("c2", _by_year(view, "home_del_hmis")),
+                   LlmUnavailable("The reply took too long.")])
+    reply = handle_message(db, SCOPE, "By what % did home deliveries change?", client=llm)
+    assert reply.text.startswith("Home deliveries fell 9.09%.")
+    # how the answer was worked out is the first answer's, not the abandoned redo's
+    assert [m["sql"] for m in reply.method] == [first]
+
+
+def test_time_running_out_while_requerying_numbers_gives_the_tables(db, view, monkeypatch):
+    from app.llm.client import LlmUnavailable
+    monkeypatch.setattr(settings, "agent_review_answers", False)
+    llm = FakeLlm([_query("c1", _by_year(view, "home_del_hmis")),
+                   LlmReply(content="Home deliveries were 999."),
+                   LlmUnavailable("The reply took too long.")])
+    reply = handle_message(db, SCOPE, "Home deliveries?", client=llm)
+    assert "999" not in reply.text and "Here are the numbers" in reply.text
+
+
+def test_time_running_out_in_the_rewrite_gives_the_tables(db, view, monkeypatch):
+    from app.llm.client import LlmUnavailable
+    monkeypatch.setattr(settings, "agent_review_answers", False)
+    llm = FakeLlm([_query("c1", _by_year(view, "home_del_hmis")),
+                   LlmReply(content="Home deliveries were 999."),
+                   LlmReply(content="Home deliveries were 998."),   # sent back with tools: still wrong
+                   LlmUnavailable("The reply took too long.")])     # the rewrite runs out of time
+    reply = handle_message(db, SCOPE, "Home deliveries?", client=llm)
+    assert "998" not in reply.text and "Here are the numbers" in reply.text

@@ -28,6 +28,7 @@ from app.modules.dashboard_report import fmt
 from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report.figures import Figure
 from app.modules.dashboard_report.summary import Context, scope_values
+from app.modules.merging import figure_kinds
 
 log = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ def allowed(num: Figure, den: Figure) -> bool:
         return True
     if num.group == "HMIS" and den.group == "HMIS":
         return True
-    if num.group == "Website" and den.group == "Website":
+    if figure_kinds.is_table_group(num.group) and num.group == den.group:
         return figs._pairable(num, den)
     return False
 
@@ -258,7 +259,10 @@ def check(ctx: Context, proposals: list[dict], parts: list[Figure],
 
 def stable_key(figure: Figure, fields: dict[str, str]) -> str:
     column = figure.columns[0]
-    return f"web:{fields[column]}" if column in fields else column
+    if column not in fields:
+        return column
+    val = fields[column]
+    return val if any(val.startswith(f"{k.key_kind}:") for k in figure_kinds.KINDS) else f"web:{val}"
 
 
 def public(row: DashKpi) -> dict:
@@ -312,7 +316,7 @@ def run(db: Session, survey_id: int, job_id: str | None = None,
     proposals = ask(ctx, parts, labels, totals)
     progress(f"checking {len(proposals)} proposals")
     kept, dropped = check(ctx, proposals, parts, labels)
-    fields = meaning.web_fields(db, survey_id)
+    fields = meaning.table_fields(db, survey_id)
     keys = {f.columns[0]: stable_key(f, fields) for f in parts}
 
     db.query(DashKpi).filter(DashKpi.survey_id == survey_id, DashKpi.status == "suggested").delete()
@@ -376,7 +380,7 @@ def dashboard_rows(db: Session, survey_id: int) -> list[dict]:
     by_id = ctx.by_id if ctx else {}
     present = [by_id[added_kpis.figure_id(r)] for r in rows if added_kpis.figure_id(r) in by_id]
     found = views(ctx, present) if present else {}
-    fields = meaning.web_fields(db, survey_id) if ctx else {}
+    fields = meaning.table_fields(db, survey_id) if ctx else {}
     filled = ctx.filled if ctx else set()
     out = []
     for r in rows:

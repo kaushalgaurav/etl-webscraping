@@ -7,7 +7,7 @@ its own CSV, named and foldered by the method that produced it.
 
     api/      rest_api, data_gov_in, data_gov_catalog, census_india, hmis_reports
     web/      html_table, dynamic_site
-    file/     csv_excel  (upload or direct download link)
+    file/     csv_excel, upload_file  (upload or direct download link)
     merged/   merge, merge_clean  (a master built from several of the above)
 
 The category alone cannot say *which* source a file came from — census and
@@ -39,6 +39,8 @@ CONNECTOR_CATEGORY = {
     "web_feed": "api",
     "csv_excel": "file",
     "web_file": "file",
+    # File uploads: tables read from files a person uploaded.
+    "upload_file": "file",
     "merge": "merged",
     # A re-clean rewrites the merged table in place; its output is the same
     # kind of artefact as the merge that produced it.
@@ -53,6 +55,7 @@ CONNECTOR_SLUGS = {
     "data_gov_in": "datagov",
     "data_gov_catalog": "datagov",
     "merge_clean": "merge_clean",
+    "upload_file": "upload",
 }
 
 CATEGORY_LABELS = {

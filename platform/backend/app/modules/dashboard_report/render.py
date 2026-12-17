@@ -17,6 +17,7 @@ from markupsafe import Markup
 from app.modules.dashboard.charts import line
 from app.modules.dashboard_report import designs, i18n
 from app.modules.dashboard_report.languages import ENGLISH
+from app.modules.forecast.estimate import FOOTNOTE
 
 BASE = "https://report.invalid/"
 EVIDENCE_TYPES = ("map", "ranking", "table")
@@ -133,7 +134,7 @@ def html(view: dict, *, design: str, survey_name: str, maps: dict[str, dict], la
                "map_attribution": t("Boundaries: Census 2011 (DataMeet)")}
     return _env().get_template("report.html").render(
         view=view, design=d, survey_name=survey_name, indicator_label=_indicator_label(view),
-        lang=language, t=t,
+        lang=language, t=t, footnote=FOOTNOTE,
         evidence=evidence, base=BASE, payload=payload,
         chart_id=lambda panel: by_panel.get(panel["key"]),
         tokens=_read(folder / "tokens.css"), base_css=_read(designs.TEMPLATES_DIR / "base.css"),

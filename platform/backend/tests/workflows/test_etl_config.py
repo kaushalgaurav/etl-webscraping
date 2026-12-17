@@ -3,6 +3,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.modules.workflows.etl.config import EtlConfig, connector_for
+from app.modules.workflows.etl.validate import validate_against_db
 
 CENSUS = {"kind": "fetch", "key": "census", "label": "Census 2011", "refresh": "once",
           "request": {"survey_id": 7, "type": "api",
@@ -21,9 +22,10 @@ def test_valid_census_hmis_config():
     assert cfg.report.headline_count == 8 and cfg.sources[1].recent_years == 2
 
 
-def test_config_rejects_single_source():
-    with pytest.raises(ValidationError) as err:
-        EtlConfig(survey_id=7, sources=[CENSUS])
+def test_config_rejects_single_source(db):
+    cfg = EtlConfig(survey_id=7, sources=[CENSUS])
+    with pytest.raises(ValueError) as err:
+        validate_against_db(db, cfg)
     assert "at least two sources" in str(err.value)
     assert "census" in str(err.value)
 
@@ -74,7 +76,8 @@ def test_second_census_source_refused():
         EtlConfig(survey_id=7, sources=[CENSUS, bihar, HMIS])
 
 
-def test_merge_connectors_must_still_reach_two_sources():
-    with pytest.raises(ValidationError, match="at least two sources"):
-        EtlConfig(survey_id=7, sources=[CENSUS, HMIS], merge={"connectors": ["hmis"]})
+def test_merge_connectors_must_still_reach_two_sources(db):
+    cfg = EtlConfig(survey_id=7, sources=[CENSUS, HMIS], merge={"connectors": ["hmis"]})
+    with pytest.raises(ValueError, match="at least two sources"):
+        validate_against_db(db, cfg)
     assert EtlConfig(survey_id=7, sources=[CENSUS, HMIS, WEB], merge={"connectors": ["hmis"]})

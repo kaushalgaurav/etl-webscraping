@@ -25,7 +25,9 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
 # Report PDFs print one at a time (one headless Chrome) on their own worker, so a long
 # report run or a second one waiting never takes a worker from fetches, merges and Searches.
 _report_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report")
-_OWN_POOL = {"state_reports": _report_executor}
+# Predictive estimates run the Chronos model for minutes: their own single worker too.
+_forecast_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="forecast")
+_OWN_POOL = {"state_reports": _report_executor, "dashboard_forecast": _forecast_executor}
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
 
@@ -59,17 +61,34 @@ def reap_orphaned_jobs(db: Session) -> int:
     return len(orphans)
 
 
+def _whole_number(value) -> int | None:
+    """An int (or digits as text) → int; anything else (None, "x", True) → None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
 def enqueue(
-    db: Session, job_type: str, source_id: str | None = None, payload: dict | None = None
+    db: Session, job_type: str, source_id: str | None = None, payload: dict | None = None,
+    survey_id: int | None = None,
 ) -> Job:
     """Create a queued Job row and hand it to the worker pool.
 
     `payload` carries request parameters for jobs not tied to a registered
     source (e.g. POST /ingest/fetch). It is echoed into `result.request` so
     the job shows what it was asked to do.
+
+    The job's survey (checked against the caller's note on GET /jobs/{id}) is `survey_id`
+    when given, else the payload's `survey_id` when it is a whole number.
     """
+    if survey_id is None:
+        survey_id = _whole_number((payload or {}).get("survey_id"))
     job = Job(
-        job_type=job_type, source_id=source_id, status="queued",
+        job_type=job_type, source_id=source_id, status="queued", survey_id=survey_id,
         result={"request": payload} if payload else None,
     )
     db.add(job)
@@ -106,10 +125,18 @@ def _run(job_id: str, payload: dict | None = None) -> None:
                 _run_scrape_scan_job(db, job, payload or {})
             elif job.job_type == "scrape_import":
                 _run_scrape_import_job(db, job, payload or {})
+            elif job.job_type == "upload_read":
+                _run_upload_read_job(db, job, payload or {})
+            elif job.job_type == "upload_import":
+                _run_upload_import_job(db, job, payload or {})
             elif job.job_type == "state_reports":
                 _run_state_reports_job(db, job, payload or {})
             elif job.job_type == "dashboard_prepare":
                 _run_dashboard_prepare_job(db, job, payload or {})
+            elif job.job_type == "dashboard_forecast":
+                _run_dashboard_forecast_job(db, job, payload or {})
+            elif job.job_type == "kpi_template_match":
+                _run_kpi_template_match_job(db, job, payload or {})
             elif job.job_type in KPI_JOBS:
                 _run_kpi_job(db, job, payload or {})
             else:
@@ -368,6 +395,28 @@ def _run_dashboard_prepare_job(db: Session, job: Job, payload: dict) -> None:
             progress=f"Done: {summary['pending']} figure(s) still neutral", finished_at=_now())
 
 
+def _run_kpi_template_match_job(db: Session, job: Job, payload: dict) -> None:
+    """Match Sambodhi template indicators to the survey's figures (rules, then the assistant)."""
+    from app.modules.kpi.template_job import run
+
+    _update(db, job, progress="Matching template indicators")
+    summary = run(db, int(payload.get("survey_id")), job_id=job.id)
+    _update(db, job, status="succeeded", result={"request": payload, **summary},
+            progress=f"Done: {summary['rule'] + summary['assistant']} indicator(s) matched",
+            finished_at=_now())
+
+
+def _run_dashboard_forecast_job(db: Session, job: Job, payload: dict) -> None:
+    """Estimates for the next two years of a survey's dashboard figures (Chronos, own environment)."""
+    from app.modules.forecast.job import run
+
+    _update(db, job, progress="Estimating the next two years")
+    summary = run(db, int(payload["survey_id"]), job_id=job.id)
+    status = "failed" if summary["status"] == "failed" else "succeeded"
+    _update(db, job, status=status, result={"request": payload, **summary},
+            progress=f"Done: {summary['status']}", finished_at=_now())
+
+
 KPI_JOBS = ("kpi_prompt", "kpi_generate", "kpi_suggest")
 
 
@@ -449,9 +498,47 @@ def _run_scrape_import_job(db: Session, job: Job, payload: dict) -> None:
     )
 
 
+def _run_upload_read_job(db: Session, job: Job, payload: dict) -> None:
+    """File uploads: read an upload's files into findings."""
+    from app.modules.uploads import reading
+
+    def progress(message: str) -> None:
+        with _lock:
+            _update(db, job, progress=message)
+
+    summary = reading.run_read(db, payload["upload_id"], progress)
+    counts = summary.get("summary") or {}
+    _update(
+        db, job, status="succeeded",
+        progress=f"Done: {counts.get('tables', 0)} table(s) in {counts.get('files', 0)} file(s), "
+                 f"{counts.get('unreadable', 0)} couldn't be read",
+        result={"request": payload, **summary}, finished_at=_now(),
+    )
+
+
+def _run_upload_import_job(db: Session, job: Job, payload: dict) -> None:
+    """File uploads Save: each ticked table becomes an uploaded table."""
+    from app.modules.uploads import saving
+
+    def progress(message: str) -> None:
+        with _lock:
+            _update(db, job, progress=message)
+
+    summary = saving.run_import(db, payload["upload_id"], payload["survey_id"],
+                                payload["items"], progress)
+    items = summary["items"]
+    _update(
+        db, job, status="succeeded",
+        dataset_id=items[0]["dataset_id"] if items else None,
+        progress=f"Done: saved {len(items)} table(s)",
+        result={"request": payload, **summary}, finished_at=_now(),
+    )
+
+
 def shutdown() -> None:
     _executor.shutdown(wait=False, cancel_futures=True)
     _report_executor.shutdown(wait=False, cancel_futures=True)
+    _forecast_executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _run_state_reports_job(db: Session, job: Job, payload: dict) -> None:

@@ -11,6 +11,8 @@ from pathlib import Path
 _TMP = Path(tempfile.mkdtemp(prefix="platform-tests-"))
 os.environ["PLATFORM_DATABASE_URL"] = f"sqlite:///{(_TMP / 'test.db').as_posix()}"
 os.environ["PLATFORM_SCRAPE_DIR"] = str(_TMP / "staging")
+os.environ["PLATFORM_UPLOAD_STAGING_DIR"] = str(_TMP / "upload_staging")
+os.environ["PLATFORM_UPLOADS_LOCAL_DIR"] = str(_TMP / "uploads")
 os.environ["PLATFORM_SCRAPE_HOST_INTERVAL_SECONDS"] = "0"
 # Browser tests opt in (the `browser_ok` fixture); the rest stay plain HTTP.
 os.environ["PLATFORM_SCRAPE_BROWSER_ENABLED"] = "false"
@@ -19,7 +21,11 @@ os.environ["PLATFORM_WORKFLOW_SCHEDULER_ENABLED"] = "false"
 os.environ["PLATFORM_AGENT_INDEX_ON_STARTUP"] = "false"  # tests index what they need
 os.environ["PLATFORM_AGENT_DATA_TOOLS"] = "lookups"  # query-mode tests switch it on themselves
 os.environ["PLATFORM_AGENT_REVIEW_ANSWERS"] = "false"  # scripted replies; review tests switch it on
+os.environ["PLATFORM_SCRAPE_SUGGEST_CHOICES"] = "false"  # tests switch it on themselves
+os.environ["PLATFORM_FORECAST_ENABLED"] = "false"  # forecast tests switch it on / use a fake backend
 os.environ["PLATFORM_REPORTS_DIR"] = str(_TMP / "reports")
+# No login check by default (the server's default is enforce); tests/auth switch it on themselves.
+os.environ["PLATFORM_AUTH_MODE"] = "off"
 # No test may reach the real model (.env holds a real key): an empty key makes
 # every real client call fail fast as "unavailable". Tests use FakeLlm.
 os.environ["PLATFORM_LLM_API_KEY"] = ""

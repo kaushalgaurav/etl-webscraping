@@ -34,14 +34,13 @@ def _cands_scope(db, flt: Filters):
     return cands, scope
 
 
-def _blocks(db, flt: Filters):
+def _blocks(db, flt: Filters, estimates=None):
     st, cands, scope, trends = _state_cands(db, flt)
     prev = fr.previous_slice(st.ctx.slices, scope.period)
     prev_label = prev.label if prev else None
-    latest = bool(st.ctx.slices) and scope.period.key == rules.distinct_slices(st.ctx, st.ctx.slices[-1])[-1].key
     return [b for c in cands
             if (b := insights.indicator_block(c, scope, trends.get(c.fid, []),
-                                              latest=latest, previous_label=prev_label)) is not None]
+                                              estimates=estimates or {}, previous_label=prev_label)) is not None]
 
 
 def test_level_first_and_at_most_three(db, ctx):
@@ -141,3 +140,26 @@ def test_focus_worse_is_none_without_an_earlier_period(db, ctx):
     cands = [dataclasses.replace(c, values=sv) for c in cands]
     places = insights.focus(cands, scope, None)["places"]
     assert places and all(p["worse"] is None for p in places)
+
+
+def _estimate(fid="KPI-10", status="ok"):
+    from app.modules.forecast.display import FigureEstimate
+    from app.modules.forecast.estimate import Estimate, sentence
+    hist = [("2018-2019", 60.0), ("2019-2020", 62.0)]
+    ests = [Estimate("2020-2021", 1, 70.0, 66.0, 74.0, status), Estimate("2021-2022", 2, 72.0, 65.0, 79.0, status)]
+    text, nums = sentence("Institutional delivery rate", "%", "up", hist, ests[0])
+    return FigureEstimate(fid, "Institutional delivery rate", "%", status, hist, ests, text, nums)
+
+
+def test_block_projection_uses_the_stored_sentence(db, ctx):
+    fe = _estimate()
+    b = next(b for b in _blocks(db, Filters(state="Bihar"), {"KPI-10": fe}) if b["figure"] == "KPI-10")
+    assert b["projection"]["sentence"] == fe.sentence and b["projection"]["n"] == 2
+    assert b["projection"]["projected"][0] == {"label": "2020-2021", "value": 70.0, "low": 66.0, "high": 74.0}
+    assert "slope" not in b["projection"] and "r2" not in b["projection"]
+
+
+def test_irregular_estimate_gives_no_projection(db, ctx):
+    b = next(b for b in _blocks(db, Filters(state="Bihar"), {"KPI-10": _estimate(status="irregular")})
+             if b["figure"] == "KPI-10")
+    assert b["projection"] is None and all(i["type"] != "projection" for i in b["insights"])

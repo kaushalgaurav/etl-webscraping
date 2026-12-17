@@ -7,9 +7,9 @@ private: a PDF is opened through a short-lived presigned link.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from pathlib import Path
 
+from app.core import s3
 from app.core.config import settings
 
 
@@ -17,8 +17,7 @@ class StorageError(RuntimeError):
     """A PDF could not be written to (or read from) S3."""
 
 
-def configured() -> bool:
-    return bool(settings.aws_bucket)
+configured = s3.configured
 
 
 def key(job_id: str, slug: str) -> str:
@@ -29,23 +28,8 @@ def local_path(job_id: str, slug: str) -> Path:
     return Path(settings.reports_dir) / "state" / job_id / f"{slug}.pdf"
 
 
-@lru_cache(maxsize=4)
-def _cached_client(region: str, key_id: str | None, secret: str | None):
-    import boto3
-    from botocore.config import Config
-
-    extra = {"aws_access_key_id": key_id, "aws_secret_access_key": secret} if key_id and secret else {}
-    # Short timeouts and few retries: with S3 unreachable a place fails in seconds, not minutes.
-    config = Config(connect_timeout=5, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"})
-    return boto3.client("s3", region_name=region, config=config, **extra)
-
-
-def _client():
-    """One client per settings (building one costs ~10 ms; the list presigns many links)."""
-    return _cached_client(settings.aws_region, settings.aws_access_key_id, settings.aws_secret_access_key)
-
-
-_client.cache_clear = _cached_client.cache_clear
+# The shared client (app/core/s3.py); kept under this name for the callers and tests here.
+_client = s3.client
 
 
 def put(job_id: str, slug: str, data: bytes) -> str:

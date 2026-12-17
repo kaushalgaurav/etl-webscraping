@@ -15,9 +15,13 @@ The long-form guide for the portal screens is `docs/frontend-guide.md` in the ba
 ### Base URL
 Deployed under `/etl`: `POST /scrape/scan` means `POST https://<host>/etl/scrape/scan`.
 
-### No login, no partner
-- There is **no authentication** yet. The portal identifies the person with a `user_id`
-  query parameter (any string up to 64 characters). Required on every `/agent/...` call.
+### Signed note on every call, no partner
+- Every call needs `Authorization: Bearer <note>`: a short-lived note signed by the portal
+  (Laravel), naming the person, their role, the survey and view/edit access. The backend refuses
+  calls without a valid note (401) and anything outside the note's survey (403), with
+  `{"detail", "code"}`. Contract, codes and a test note: `docs/service-auth-contract.md`.
+- The `user_id` query parameter on `/agent/...` calls is read only while the portal moves to
+  notes; the person is taken from the note.
 - **Do not send `partner_id`.** White-label is postponed; every request works on Nimbli's data
   and responses don't contain `partner_id`.
 

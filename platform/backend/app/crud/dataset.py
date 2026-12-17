@@ -16,6 +16,9 @@ from app.models.common import utcnow
 from app.modules.census_warehouse import schema as census_schema
 from app.modules.hmis_warehouse import schema as hmis_schema
 from app.modules.merging import schema as merging_schema
+from app.modules.merging import store as merging_store
+from app.modules.upload_warehouse import schema as upload_schema
+from app.modules.uploads.names import clean_name
 from app.modules.web_warehouse import schema as web_schema
 
 
@@ -111,9 +114,11 @@ def to_sql_method(conn):
 
 
 def save_raw_file(dataset_id: str, raw: bytes, filename: str) -> str:
+    """Keep a source file under RAW_DIR/<dataset_id>/, by its own name only: a name with
+    folders in it ("../../x.csv", "/tmp/x.csv") can't write anywhere else."""
     folder = RAW_DIR / dataset_id
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / filename
+    path = folder / clean_name(filename)
     path.write_bytes(raw)
     return str(path)
 
@@ -176,7 +181,11 @@ def persist_dataframe(
             safe_df[census_schema.SURVEY_COL] = dataset.survey_id
 
     conn = db.connection()
-    if table_name:
+    if table_name and merging_store.is_store_table(dataset.table_name):
+        # dashboard_master / dashboard_state: fixed shape, figures in one bundle column, so a
+        # survey bringing new figures never widens the table every survey shares.
+        merging_store.write(conn, dataset.table_name, safe_df)
+    elif table_name:
         # A shared table is appended to, not replaced, or writing survey 2
         # would drop survey 1's rows along with the table. Appending also means
         # the table keeps whatever columns the first writer gave it, so a later
@@ -205,7 +214,7 @@ def persist_dataframe(
 
 
 
-def clear_survey(db: Session, table_name: str, survey_id: int) -> int:
+def clear_survey(db: Session, table_name: str, survey_id: int, *, commit: bool = True) -> int:
     """Delete a survey's rows from a shared layer, and retire its old datasets.
 
     Re-running a survey replaces it rather than stacking a second copy beside
@@ -229,7 +238,8 @@ def clear_survey(db: Session, table_name: str, survey_id: int) -> int:
         Dataset.survey_id == survey_id, Dataset.table_name == table_name).all()]
     if stale:
         db.query(Dataset).filter(Dataset.id.in_(stale)).delete(synchronize_session=False)
-    db.commit()
+    if commit:
+        db.commit()
     return int(removed or 0)
 
 
@@ -242,8 +252,11 @@ def create_dataset_shell(
     source_ref: str | None,
     table_name: str | None = None,
     survey_id: int | None = None,
+    commit: bool = True,
 ) -> Dataset:
     """Register an empty Dataset whose table is filled later by append_dataframe().
+    With `commit=False` it is only flushed, so it commits (or rolls back) with the caller's
+    other changes.
 
     Used for chunked ingests too large to hold in memory as one DataFrame.
     `table_name` overrides the default `ds_<id>` so several datasets can share
@@ -257,8 +270,9 @@ def create_dataset_shell(
     db.add(dataset)
     db.flush()
     dataset.table_name = table_name or dataset_table_name(dataset.id)
-    db.commit()
-    db.refresh(dataset)
+    if commit:
+        db.commit()
+        db.refresh(dataset)
     return dataset
 
 
@@ -284,6 +298,13 @@ def append_dataframe(db: Session, dataset: Dataset, df: pd.DataFrame) -> None:
 
     conn = db.connection()
     insp = inspect(conn)
+    if merging_store.is_store_table(dataset.table_name):
+        merging_store.write(conn, dataset.table_name, df)
+        dataset.row_count += int(df.shape[0])
+        dataset.column_count = int(df.shape[1])
+        db.add(dataset)
+        db.commit()
+        return
     if insp.has_table(dataset.table_name):
         existing = {c["name"] for c in insp.get_columns(dataset.table_name)}
         quote = conn.dialect.identifier_preparer.quote
@@ -315,11 +336,12 @@ def _scope(dataset: Dataset) -> tuple[str, dict]:
     layer table it filters on the stamped dataset id, so every caller that goes
     through load_dataframe/load_page keeps seeing one dataset.
     """
-    if web_schema.is_layer_table(dataset.table_name):
-        # A Website record card: its rows are those of the web_tables row it
-        # belongs to (the web layers carry no _dataset_id).
-        return (f" WHERE web_table_id IN (SELECT id FROM {web_schema.TABLES} "
-                "WHERE dataset_id = :_ds)", {"_ds": dataset.id})
+    for family in (web_schema, upload_schema):
+        if family.is_layer_table(dataset.table_name):
+            # A Website or upload record card: its rows are those of the saved table
+            # it belongs to (these layers carry no _dataset_id).
+            return (f" WHERE {family.DATASET_COL} IN (SELECT id FROM {family.TABLES} "
+                    "WHERE dataset_id = :_ds)", {"_ds": dataset.id})
     if not _is_shared(dataset.table_name):
         return "", {}
     quote = engine.dialect.identifier_preparer.quote
@@ -355,6 +377,10 @@ def _hide_bookkeeping(df: pd.DataFrame) -> pd.DataFrame:
 def load_dataframe(dataset: Dataset) -> pd.DataFrame:
     if not dataset.table_name:
         raise ValueError(f"Dataset {dataset.id} has no backing table.")
+    if merging_store.is_store_table(dataset.table_name):
+        with engine.connect() as conn:
+            df = merging_store.read(conn, dataset.table_name, dataset_ids=[dataset.id])
+        return _hide_bookkeeping(df)
     where, params = _scope(dataset)
     if not where:
         return pd.read_sql_table(dataset.table_name, engine)
@@ -368,6 +394,12 @@ def load_page(dataset: Dataset, limit: int, offset: int) -> tuple[int, pd.DataFr
     """(total rows, one page) read with LIMIT/OFFSET, so large tables stay on disk."""
     if not dataset.table_name:
         raise ValueError(f"Dataset {dataset.id} has no backing table.")
+    if merging_store.is_store_table(dataset.table_name):
+        with engine.connect() as conn:
+            page = merging_store.page(conn, dataset.table_name, limit=limit, offset=offset,
+                                      dataset_ids=[dataset.id])
+        frame = pd.DataFrame(page["rows"], columns=page["columns"])
+        return int(page["total"]), _hide_bookkeeping(frame)
     table = engine.dialect.identifier_preparer.quote(dataset.table_name)
     where, params = _scope(dataset)
     with engine.connect() as conn:

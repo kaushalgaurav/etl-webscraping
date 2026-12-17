@@ -25,6 +25,28 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 
 ---
 
+## 0. What changed: Looking ahead (predictive estimates)
+
+**New feature.** After every merge the backend estimates the next two years of each figure
+at each place and stores them. The Dashboard gets a new **Looking ahead** section and the PDF
+report's "Looking ahead" page now uses these estimates. Details in §6.4a, §6.7, §21.
+
+| What | Change for the front end |
+|---|---|
+| `POST /dashboards/{id}/view` | New section `ahead` (included by default) and a new top-level `ahead` object: `{status, footnote, notes}`. Old clients that ignore them keep working |
+| `sections.ahead` | 0–6 panels, `type: "estimate"`, `renderer: "apexcharts"`, drawn with the generic box (§7.1). Each has its own `sentence` |
+| Chart series names | The line chart's projection series are now **Actual / Estimate / Likely low / Likely high** (were "Projection" and a straight-line band). The legend text comes from the backend, nothing to change in code |
+| `insights.projections` (§6.7) | Now the stored estimates (1 and 2 years ahead, with `low`/`high`), not a straight line. `projection` on an indicator block is `null` or the same estimate shape. The fixed footnote text changed (§6.7) |
+| New endpoints | `POST /dashboards/{id}/forecast` (re-run, 202) and `GET /dashboards/{id}/forecast` (status). Optional: an admin "Refresh estimates" button |
+| Wording | Every `sentence` states the next value and says whether it is **up from** or **down from** the last actual. "About the same as now" no longer exists. Show sentences exactly as sent |
+| No estimate for the past | Estimates are made only for years still to come. Data that stops long before today (latest data 2019-2020, today 2026) gets `ahead.status = "outdated"` and a plain note, never a guess for 2020-21 or 2027 |
+| Nothing to configure | No new filter, no new setting. The portal draws what it gets |
+
+Things the front end must **not** do: compute, round, reword or "smooth" an estimate; show
+old numbers while `status` is `updating`; call the model or poll for it while a page loads.
+
+---
+
 ## 1. The contract in five rules
 
 1. **One dashboard per survey.** It shows whatever the survey merged: Census, HMIS, Website
@@ -44,7 +66,9 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 
 - **Base URL:** the API is under `/etl`: `POST /dashboards/101/view` means
   `POST https://<host>/etl/dashboards/101/view` (or the portal's existing proxy to it).
-- **No login, no partner:** no authentication; don't send `partner_id`.
+- **Authentication:** every call carries the portal's signed note (`Authorization: Bearer <note>`,
+  from Laravel's server, never the browser). See `frontend-guide.md` §0 and
+  `docs/service-auth-contract.md`. Don't send `partner_id`.
 - **`survey_id`** is the survey the user is in, in the path.
 - **Errors:** JSON `{"detail": "<text>"}`. On this API `detail` is a **string** for 404/422
   (other APIs in the portal may send a list for 422; handle both, see `frontend-guide.md` §0).
@@ -75,6 +99,8 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 │ ┌──────────────────────────── full ───────────────────────────┐           │
 │ └─────────────────────────────────────────────────────────────┘           │
 ├───────────────────────────────────────────────────────────────────────────┤
+│ Looking ahead       sections.ahead    (0–6 estimate panels + footnote)    │
+├───────────────────────────────────────────────────────────────────────────┤
 │ Data notes (notes)                                       Merged on …      │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
@@ -83,7 +109,7 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 
 1. **Load:** read the filters from the page's query string → `GET /dashboards/{id}/filters`
    with them → draw the filter bar → `POST /dashboards/{id}/view` with them.
-2. **Draw:** findings, cards, `sections.act`, `sections.explore`, notes. Each panel by its
+2. **Draw:** findings, cards, `sections.act`, `sections.explore`, `sections.ahead` (§6.4a), notes. Each panel by its
    `renderer` (§7): ApexCharts box, Leaflet map (outlines fetched once per name, §8) or table.
 3. **Filter change or chart click:** merge the new filter (§5.3), put the result in the query
    string, destroy the old charts and maps, call `/filters` and `/view` again. Keep the old
@@ -106,12 +132,14 @@ Design background (why each rule exists): `docs/superpowers/specs/2026-12-02-dyn
 | `GET /dashboards/{survey_id}/config` | Configure: the survey's settings + `version` |
 | `PATCH /dashboards/{survey_id}/config` | Configure: save changes (409 when stale) |
 | `POST /dashboards/{survey_id}/prepare` | Configure: "Re-check figure details" (202 + `job_id`) |
+| `POST /dashboards/{survey_id}/forecast` | Re-run the estimates (202 + `job_id`); they also run by themselves after every merge |
+| `GET /dashboards/{survey_id}/forecast` | The current estimates run: `status` (`none`, `succeeded`, `partial`), `up_to_date`, `counts`, `finished_at` |
 
 `/view` request body:
 
 ```json
 { "filters": { "period": "2019-2020|MonthUpToMarch", "state": "Bihar", "indicator": "KPI-10" },
-  "sections": ["findings", "cards", "act", "explore", "notes"] }
+  "sections": ["findings", "cards", "act", "explore", "ahead", "notes"] }
 ```
 
 Both keys are optional. `filters: {}` gives the default page. `sections` limits what is
@@ -120,7 +148,7 @@ built (leave it out for the full page). No AI model runs during `/view`, `/panel
 
 `sections` may also name **`insights`** (§6.7). It is **opt-in**: leaving `sections` out
 does *not* include it. For the full page plus insights in one call, send
-`["findings", "cards", "act", "explore", "notes", "insights"]`. An unknown section name is a 422.
+`["findings", "cards", "act", "explore", "ahead", "notes", "insights"]`. An unknown section name is a 422.
 
 ---
 
@@ -131,7 +159,7 @@ does *not* include it. For the full page plus insights in one call, send
 ```json
 {
   "periods":   [{ "key": "2019-2020|MonthUpToMarch", "label": "2019-2020 · Full year (Apr–Mar)", "count": 307 },
-                { "key": "2026-2027|MonthUpToMarch", "label": "2026-2027 (Website data only)", "count": 113 }],
+                { "key": "2026-2027|MonthUpToMarch", "label": "2026-2027 (no HMIS data)", "count": 113 }],
   "states":    [{ "name": "Andhra Pradesh", "count": 13 }, …],
   "districts": [],
   "levels":    ["state", "district"],
@@ -146,7 +174,7 @@ does *not* include it. For the full page plus insights in one call, send
 
 | Control | Options from | Value sent | Notes |
 |---|---|---|---|
-| Period | `periods` | `key` | Show `label`. `count` = figures with a value. |
+| Period | `periods` | `key` | Show `label`. `count` = figures with a value. A year may be a **calendar year** (`2019`), an **April–March year** (`2019-2020`) or a **part year** (`2024 (till April)`): list them as they come. "Previous" and trends compare a year only with years of the **same kind**, and a part year is never compared with any other year (no "change" finding, no projection point). A year with no HMIS data reads `… (no HMIS data)`. |
 | State | `states` | `name` | First option **All India** = send `state=All India` (or leave it out). `count` = districts with values; a state with only state-level figures (live feeds) shows `0`. Only states with values **in the chosen period** are listed. |
 | District | `districts` | `name` | Empty until a state is chosen. Disable the control when empty. |
 | Level | `levels` | `state` / `district` | Only at All India: "show states" or "show all districts". Hide the control when only one level is offered. |
@@ -308,6 +336,71 @@ Panel `type`s you may see (for icons/analytics only; draw them all the same way)
 `cross_section`, `breakdown`, `funnel`, `table`, `people_affected`. New types may appear
 without any Laravel change.
 
+### 6.4a Looking ahead (`sections.ahead` and `ahead`)
+
+After every merge the backend estimates the next two years of each figure at each place with a
+forecasting model (Chronos), stores them, and `/view` only reads them back (the model never
+runs while a page loads). `sections.ahead` holds up to **6** panels for the place in the
+filters, the selected indicator first, then the cards' figures, then the figures with the
+longest history. `ahead` says whether and how to show them:
+
+```json
+"ahead": { "status": "ready",
+           "footnote": "Estimates from past values by a forecasting model (Chronos). Not a certainty: real values depend on what changes.",
+           "notes": [] }
+"sections": { "ahead": [ { "key": "ahead.KPI-10", "type": "estimate", "renderer": "apexcharts",
+   "title": "Institutional Delivery Rate", "figure": "KPI-10", "status": "ok",
+   "sentence": "Estimate for 2020-2021: about 86.9% (likely 84.1%–89.7%, about 8 in 10), up from 83.2% in 2019-2020. That would be an improvement.",
+   "numbers": […], "option": { …ApexCharts: Actual, Estimate, Likely low, Likely high… } } ] }
+```
+
+| `ahead.status` | Meaning | Show |
+|---|---|---|
+| `ready` | Estimates for this place | The panels, then `footnote` once under them, word for word |
+| `updating` | A run is queued or going (after a merge, a re-run, or a restart that cut a run off) and the stored estimates are older than the latest merge, or there are none yet | "Estimates are being updated." Never old numbers (`sections.ahead` is `[]`) |
+| `older_period` | The chosen year is not the latest | The `notes` line ("Estimates are shown for the latest year only."); no panels. A part year of the latest year still shows panels |
+| `outdated` | The data stops long before today (e.g. latest data 2019-2020, now 2026): estimating the years in between would be a guess, so none is made | The `notes` line as it is ("No estimates: the latest data is for 2019-2020, too far back to estimate the coming years."); no panels |
+| `none` | Nothing for this place and none on its way: too little history, estimates turned off or not set up, never run, or the last run ended without estimates | Leave the section out |
+
+Rules: show `sentence` as it is and the `footnote`; draw `option` with the generic box (§7.1);
+never compute, round or reword an estimate. A panel with `status: "irregular"` has a
+`sentence` saying the figure is too irregular to estimate and draws its past values only (a
+figure with the same value every year, often 0, gets no panel). "Up from" / "down from" follow
+the numbers as printed: two values that print the same say "unchanged from".
+Leave `ahead` out of `sections` to skip it.
+
+**A panel in detail.** `status` is `ok` or `irregular`. For `ok`, `numbers` holds the values the
+sentence quotes; `option` draws four series: **Actual** (solid), **Estimate** (dashed),
+**Likely low** and **Likely high** (the "about 8 in 10" band). HMIS counts are estimated by
+quarter inside the backend and shown as whole years; nothing special to draw.
+
+**Which figures get an estimate.** Only a figure with enough history (5 yearly points, or 8
+quarters for HMIS counts), no recording break in the series, and data recent enough that the
+first year to estimate is still ahead. Others simply have no panel. A place's panel is absent
+(not an error) when the model found its past values too irregular.
+
+**Re-run and status (optional admin control)**
+
+```
+POST /dashboards/5487/forecast  → 202 {"job_id": "…"}      poll GET /jobs/{job_id}
+GET  /dashboards/5487/forecast  → 200
+{ "status": "succeeded",           // none | succeeded | partial | unavailable | failed
+  "merged_dataset_id": "…", "up_to_date": true,
+  "counts": { "series": 412, "estimated": 380, "irregular": 9, "too_few": 20, "break": 3, "outdated": 0 },
+  "finished_at": "2026-12-15T09:12:44", "error": null }
+```
+
+| `status` | Meaning | Show |
+|---|---|---|
+| `none` | Never run | Nothing |
+| `succeeded` / `partial` | Estimates exist (`partial` = time ran out or the worker stopped with an error part-way; what came back is kept and `error` says which) | Nothing special |
+| `unavailable` | The forecasting environment is not set up on the server | An admin note, never to end users |
+| `failed` | The run failed (`error` says why, e.g. the worker's error, or "Interrupted" after a restart, which queues a new run by itself); the previous estimates stay | An admin note |
+
+`up_to_date: false` means a newer merge exists; the Dashboard shows `updating` while a run is
+queued or going, else `none`. A re-run needs a merged survey (404/422 otherwise, like `/prepare`);
+posting again while a run is still queued gives that run's `job_id` instead of queueing another.
+
 ### 6.5 Notes (`notes`)
 
 ```json
@@ -325,13 +418,16 @@ not empty. Types: `over_100`, `negative`, `low_coverage`, `reported_only`, `unma
 ```json
 { "prepared": false, "meaning_pending": [], "merged_at": "26 Nov 2026", "config_version": 0,
   "generated_at": "03 Dec 2026, 12:22 PM IST", "charts": { "apexcharts": "3.54.1", "leaflet": "1.9.4" },
-  "maps": ["in-states"], "sources": ["Census", "HMIS"] }
+  "maps": ["in-states"], "sources": ["Census", "HMIS"], "files": [] }
 ```
 
 - `maps`: every outline name the page's maps use; you may prefetch them (§8).
 - `prepared = false`: small note "Preparing figure details… some figures are shown as neutral
   for now." (`meaning_pending` lists them.)
 - `sources`, `merged_at`, `generated_at`: footer text ("Census, HMIS · merged 26 Nov 2026").
+  `sources` can also hold `"Website"` and `"Uploaded file"`.
+- `files`: the uploaded files the shown figures came from (`["district_data.xlsx"]`; empty when
+  none). Show them with the sources ("Uploaded files: district_data.xlsx").
 - `charts`: the library versions the options and payloads are written for.
 
 ### 6.7 Insights (`insights`, opt-in)
@@ -374,13 +470,13 @@ and every number in it is listed in its `numbers`.
   ],
   "projections": [
     { "figure": "KPI-10", "label": "Institutional Delivery Rate", "unit": "%",
-      "sentence": "At the current pace (+2.0 pts a year), Institutional Delivery Rate would reach 86.9% in 2020-2021 (likely 84.1%–89.7%).",
-      "numbers": […], "slope": 2.0, "r2": 0.97, "n": 4,
+      "sentence": "Estimate for 2020-2021: about 86.9% (likely 84.1%–89.7%, about 8 in 10), up from 83.2% in 2019-2020. That would be an improvement.",
+      "numbers": […], "n": 4,
       "points":    [{ "label": "2016-2017", "value": 78.9 }, …],
       "projected": [{ "label": "2020-2021", "value": 86.9, "low": 84.1, "high": 89.7 },
                     { "label": "2021-2022", "value": 88.9, "low": 85.6, "high": 92.2 }] }
   ],
-  "notes": ["Projections are shown for the latest full period only."]
+  "notes": ["Estimates are shown for the latest year only."]
 }
 ```
 
@@ -391,8 +487,8 @@ and every number in it is listed in its `numbers`.
 | `focus.district` | Only when the scope is one district: `{sentence, numbers}` describing it among its state's districts (then `places` is empty); else `null` | One highlighted line |
 | `focus.indicators` (0–3) | Indicators needing attention: furthest behind the parent and/or got worse | Bullets. Clicking = `mergeFilter(current, {indicator: figure})` |
 | `indicators` (0–12) | One block per indicator, the cards' figures first, then the selected indicator and other figures: big `value_text` + 2–3 `insights[].sentence` (the first is its level; when the place's own value is flagged, e.g. a percentage above 100%, the first is a `data_warning` line instead and nothing compares or projects that value). A card's figure and the source column it is built on count as one indicator | A grid of small blocks. `trend` (values in period order) may be drawn as a tiny line like a card's `spark`, only with 3+ points; no calculation |
-| `projections` (0–4) | Straight-line projection 1 and 2 periods ahead with a likely range (90%), only when the past fits a line well (`r2` ≥ 0.5, `n` ≥ 3 periods) and only for the latest full period | "Looking ahead": each `sentence`, labelled **Projection**, with this footnote, word for word: *"Straight-line trend of the last N periods; not a forecast model; real values depend on what changes."* (N = `n`) |
-| `notes` | Why something is missing (an older period has no projections; figures without a readable name were left out) | Small grey lines under the section |
+| `projections` (0–4) | The stored estimates (§6.4a) for 1 and 2 years ahead with a likely range, only for the latest year and only when the model judged the figure regular enough | "Looking ahead": each `sentence`, labelled **Estimate**, with this footnote, word for word: *"Estimates from past values by a forecasting model (Chronos). Not a certainty: real values depend on what changes."* |
+| `notes` | Why something is missing (an older year has no estimates; data too old to estimate has the same "No estimates: the latest data is for …" line as `ahead.notes`; figures without a readable name were left out) | Small grey lines under the section |
 
 Rules:
 
@@ -634,6 +730,9 @@ Moved to **Part B** (§14–§21) below.
 | Empty section | Leave the section out |
 | One box fails to draw | That box says "This chart could not be drawn"; the rest of the page stays |
 | Network error | "Couldn't load the dashboard" + Retry; keep the last good content |
+| `ahead.status = "updating"` | "Estimates are being updated." in the Looking ahead area; no old numbers |
+| `ahead.status = "older_period"` / `"outdated"` | The `ahead.notes` line, no panels (§6.4a) |
+| `ahead.status = "none"` | Leave Looking ahead out |
 
 ---
 
@@ -649,6 +748,11 @@ One configuration per survey, shared by everyone who opens it.
   "how": { "label": "default", "direction": "dictionary", "theme": "dictionary", "kind": "dictionary" },
   "base": null, "reported_only": false, "added": false }
 ```
+
+`group` is where the figure came from: `"Census"`, `"HMIS"`, `"Website"`, or `"Uploaded file"`
+for a figure from a file the user uploaded (columns named `upload_…` in the merged table, and rates
+worked out from two figures of one file). Show the group as given;
+a figure name that exists in two groups gets " (uploaded file)" added to the uploaded one's `label`.
 
 A table: Name (`label`) · Higher is (`direction`: better / worse / neither) · Theme · Kind ·
 Hidden. Figures added from a KPI suggestion (§22) carry `"added": true`, so the portal can
@@ -748,6 +852,7 @@ it never changes numbers and never overrides a person's or the dictionary's valu
 - [ ] Leaflet map component: outlines per `map.name`, colours, legend, borders, no tiles, attribution
 - [ ] Data notes; footer with sources and merge date; "Preparing…" note
 - [ ] (Optional) Insights view from `sections: [..., "insights"]`: overall list, Where to focus (clickable), indicator blocks, Looking ahead with the fixed footnote
+- [ ] Looking ahead: `sections.ahead` panels with their `sentence`, the `footnote` once beneath, all four `ahead.status` cases (§6.4a); estimates never edited
 - [ ] Export CSV link with current filters
 - [ ] Configure: figures with badges, settings, PATCH with version, 409 handling, Re-check
 - [ ] Loading, 404, 422, box-error and network-error states
@@ -763,6 +868,10 @@ it never changes numbers and never overrides a person's or the dictionary's valu
 | 101 | Hide a finding, reload | It's gone for everyone; `config_version` went up |
 | 102 (Website-only, live feeds) | Open | State figures; no change arrows or trends (one snapshot) |
 | 102 | Choose Meghalaya | Meghalaya's district map, not India |
+| Survey with ≥5 recent yearly periods, after a merge | Open, then wait for the run | First `updating`, then `ready` with panels; sentences say "up from"/"down from" |
+| Same survey | Choose an older year | `older_period` note, no panels |
+| Survey whose data ends years ago (e.g. 2019-2020) | Open | `outdated` note "No estimates: the latest data is for 2019-2020, too far back…", no panels |
+| Survey with fewer than 5 periods | Open | `none`: no Looking ahead section |
 | Any | Pick a period + state with no values | 422 message, previous filters kept |
 | Any unmerged survey | Open | "No merged data yet" + link to Merge Data |
 
@@ -811,8 +920,8 @@ Dashboard shows for the same filters, including Configure's settings.
 | `GET /dashboard-report/reports/{job_id}/files/{slug}.pdf` | Opens one PDF: **302** to S3 (§20) |
 | `GET /dashboard-report/reports/{job_id}/all.zip` | Every PDF of the job as one zip |
 
-All under the same `/etl` base as Part A. Same error format (§2). No login: anyone who can
-reach the API can call these.
+All under the same `/etl` base as Part A. Same error format (§2). Every call carries the
+portal's signed note, like Part A.
 
 `GET /dashboard-report/options` and `POST /dashboard-report/summary` belong to the older
 overview page; the new Report page doesn't need them.
@@ -1013,10 +1122,12 @@ Route::get('/reports/{job}/{slug}.pdf', function (string $job, string $slug) {
 A server without S3 configured (local/dev) answers `url` with the PDF itself (200,
 `application/pdf`) instead of a 302, and `presigned_url` is `null`. Linking `url` works in both cases.
 
-**Share** (WhatsApp etc.) is the portal's: share a link that doesn't expire, i.e. the stable
-`url` with the base in front, or your own route like the one above. **Never share
-`presigned_url`**: it stops working after 5 minutes. Whoever has the link can open the PDF
-(there is no login on these links). PDFs are kept until removed; nothing deletes them automatically yet.
+**Share** (WhatsApp etc.) is the portal's: share **your own route** (a link that doesn't
+expire, checked by the portal). When it is opened, the portal calls
+`GET /dashboard-report/reports/{job_id}/files/{name}.pdf` from its server with a note
+(`role: "system"`, the report's survey) and sends the person to the fresh `presigned_url`.
+**Never share our stable `url`** (it needs a note, and the public `/etl` address is being
+closed) **nor `presigned_url`** (it stops working after 5 minutes). PDFs are kept until removed; nothing deletes them automatically yet.
 Reports made with the old body before this change stay in the View list and still download.
 
 **Download all** = `zip_url` with the base (`reports_<job>.zip`, built on request; large jobs take a moment).
@@ -1035,7 +1146,7 @@ Laravel doesn't build or change anything in the PDF; this is for describing it t
 3. **Overall insights** and **Where to focus**: places that need attention (place · behind on ·
    worse on · why) and the indicators that need attention.
 4. **Indicator by indicator**: each indicator's value with 2–3 insight sentences and a small trend.
-5. **Looking ahead** (when there is a projection): the projections with the main indicator's
+5. **Looking ahead** (when there is an estimate): the estimates with the main indicator's
    chart and the footnote of §6.7.
 6. **Evidence in brief**: the main indicator's map, ranking and full table.
 7. **Notes & sources**, then the back cover. Page numbers "page X of N" in the footer.
@@ -1120,6 +1231,45 @@ an `added` array:
   (the KPI is hidden from the Dashboard and PDFs until a merge brings the column back).
 - When a percentage is over 100%, `data_quality_flag` is set: show a small quality badge.
 
+### 22.1 `key_figures`: the Dashboard KPIs tab for any survey (2026-12-17)
+
+The 28 fixed cards are Census + HMIS only, so a survey built from Website tables, uploaded
+files or live feeds showed mostly "unavailable". `GET /kpi/dashboard` now also returns
+`key_figures`: **this survey's own key figures**, from any source. Build the Dashboard KPIs
+tab from `key_figures`; `kpis` (the 28) and `added` stay unchanged so you can switch when
+ready (the 28 appear inside `key_figures` anyway when the survey has Census and HMIS).
+
+Order: the Dashboard's cards (Configure's, else its default six), then the other named
+figures, rates worked out from two figures, and added KPIs. Hidden figures (Configure) are
+left out. The number is the Dashboard's own for `scope_text`.
+
+```json
+"key_figures": [
+  {
+    "figure_id": "web_abdm_abha_cards_created",
+    "key": "web:e939d7b3-0e15-4d2d-91ec-1d059b2304e7:abha_cards_created",
+    "name": "ABHA cards created",
+    "theme": "Health Services",
+    "unit": "",
+    "kind": "count",
+    "direction": "up",
+    "source": "Website: health.example.gov.in",
+    "formula": "As reported by Website: health.example.gov.in",
+    "meaning": null,
+    "value": 1100.0,
+    "value_text": "1,100",
+    "scope_text": "Bihar · 2019-2020",
+    "available": true
+  }
+]
+```
+
+- Columns to show: `name`, `theme`, `source`, `formula`, `unit`, `value_text` (`"—"` when
+  `available` is false, with `reason` as a tooltip), `scope_text`.
+- `meaning` is set for the named cards and added KPIs; `null` otherwise.
+- `data_quality_flag` (a % over 100): small quality badge, as for `added`.
+- `source` is one of `Census 2011`, `HMIS`, `Website: <site>`, `Uploaded file: <name>`.
+
 ---
 
 ## 23. Suggesting indicators: `POST /kpi/suggestions` & `GET /kpi/suggestions`
@@ -1161,6 +1311,9 @@ KPIs › Dashboard KPIs                                    [ + Suggest indicator
 
 ## 25. States & errors to handle
 
+> **Years (2026-12-15):** periods can be calendar (`2019`), April–March (`2019-2020`) or part years (`2024 (till April)`); see §5.1 and `docs/frontend-guide.md` §10.5. Show labels as given; never parse a year as a number.
+
+
 | Answer / state | When | Show |
 |---|---|---|
 | `POST /kpi/suggestions` → `409` | A suggestion run for this survey is already running; `detail.job_id` has its id | Poll `detail.job_id` instead of starting another |
@@ -1178,3 +1331,198 @@ KPIs › Dashboard KPIs                                    [ + Suggest indicator
 background jobs (`kpi_generate` and `kpi_prompt`), returning `202 { "job_id": "...", "status": "queued" }`
 instead of blocking the request. Poll `GET /jobs/{job_id}` until `succeeded` or `failed`;
 `job.result` has the same shape the endpoints previously returned directly.
+
+---
+
+## 27. Template Indicators tab: this survey's indicators and the Sambodhi template (2026-12-17)
+
+The tab gets two views. Spec: `docs/superpowers/specs/2026-12-17-dynamic-kpis-design.md`.
+
+```
+[ This survey's indicators ]   [ Sambodhi template (227) ]
+```
+
+### 27.1 This survey's indicators (opens first): `GET /kpi/indicators?survey_id=`
+
+Every figure the survey has, from any source, grouped by theme. Same row fields as
+`key_figures` (§22.1). Optional filters `theme` and `source` (a prefix: `Website`,
+`Uploaded file`, `HMIS`, `Census`). `themes` counts every figure, for the theme drop-down.
+
+```json
+{
+  "survey_id": 5000,
+  "themes": { "Health Services": 1, "Website": 2 },
+  "indicators": [ { "figure_id": "web_abdm_abha_cards_created", "name": "ABHA cards created", "...": "as in §22.1" } ]
+}
+```
+
+Nothing here is "unavailable": it lists only what the survey has. `404` when nothing is merged.
+
+### 27.2 Sambodhi template: `GET /kpi/template?survey_id=`
+
+The 227 indicators in template order, each saying how **this survey** covers it. Optional
+filters `theme` and `coverage`.
+
+`summary` (the theme table) counts **only the themes this survey's data supports**: at least one
+indicator `recipe` / `matched` / `proxy` with a value (§28). Use its keys for the theme drop-down.
+`indicators` still lists all 227, so "Pick another column" works for any indicator. A filled
+indicator with no value in any period is `not_in_survey` ("No value in any period of this
+survey's data."). A state-only rate in a survey of several states has no India-wide value:
+`value` is null, `reason` says so, and it still counts (Compute shows it per state).
+
+| `coverage` | Meaning | Show |
+|---|---|---|
+| `recipe` | the fixed Census/HMIS recipe, and this survey has its data | `value_text` |
+| `proxy` | the recipe's HMIS stand-in for a survey we don't hold (e.g. NFHS-5) | `value_text` + a "stand-in" tag |
+| `matched` | a figure of this survey from any source fills it; `match` says which and how | `value_text` + a tag from `match.how`: `rule` = "Matched automatically", `assistant` = "Matched by the assistant, check it", `person` = "Chosen by <someone>" |
+| `not_in_survey` | a recipe or match exists, but this survey lacks the data | `reason` |
+| `unavailable` | nothing can answer it yet | `reason` |
+
+```json
+{
+  "survey_id": 5000,
+  "summary": { "Demographic": { "recipe": 1, "unavailable": 12, "not_in_survey": 11 } },
+  "indicators": [
+    {
+      "id": "communicable_diseases__tb_deaths_hmis_2019_20",
+      "theme": "Communicable diseases",
+      "name": "TB deaths\n HMIS (2019-20)",
+      "definition": "Number of deaths due to TB (HMIS, 2019-20).",
+      "template_source": "",
+      "status": "unavailable",
+      "coverage": "matched",
+      "unit": "",
+      "value": 29.0,
+      "value_text": "29",
+      "scope_text": "Bihar · 2023-2024",
+      "match": {
+        "figure_id": "web_tb_report_tb_deaths",
+        "figure_label": "Tb deaths",
+        "source": "Website: health.example.gov.in",
+        "how": "rule",
+        "evidence": "same name and unit"
+      },
+      "year_note": "Template asks for 2019-20; this value is for 2023-2024",
+      "reason": null
+    },
+    {
+      "id": "demographic__infant_mortality_rate",
+      "coverage": "not_in_survey",
+      "value": null,
+      "match": null,
+      "reason": "HMIS isn't merged in this survey.",
+      "...": "other fields as above"
+    }
+  ]
+}
+```
+
+- `status` is the old platform-wide label (same as `GET /kpi/catalog`); use `coverage` now.
+- `year_note`: show it under the value when set (the value is for another year than the
+  indicator names).
+- `summary` gives per-theme counts by `coverage` for the theme chips.
+- `warning` (only when the `dash_template_matches` migration isn't applied): show it; the view
+  then has recipes only.
+- Matches are made by the background job `kpi_template_match` after each merge. A freshly
+  merged survey may show fewer matches for a minute; reload the view after the job ends, or
+  run it again with `POST /kpi/template/match` `{ "survey_id": 5000 }` → `202 {job_id, status}`
+  (poll `GET /jobs/{job_id}`; `429` when today's shared AI limit is reached).
+
+### 27.3 Correcting a match: `PATCH /kpi/template/matches`
+
+Next to a `matched` row show **Wrong match** and **Pick another column**; next to a row a
+person chose, **Back to automatic**. Anyone with edit access to the survey can do this.
+
+```json
+{ "survey_id": 5000, "indicator_id": "<id>", "figure_id": "<figure_id> | null | \"auto\"" }
+```
+
+- `figure_id` = one of `GET /kpi/indicators`' `figure_id`s: use this figure (also works on a
+  `recipe` row, to override it).
+- `null`: the current match is wrong; no later run gives that figure back (`409` when there
+  is no match to mark wrong).
+- `"auto"`: forget the person's choice and rejections; the next run decides again.
+- Answers `200` with the indicator's row as in §27.2; replace that row. `404` unknown
+  indicator or figure; `503` migration not applied.
+- Corrections survive re-merges and table renames.
+
+
+## 28. Theme table and Compute Indicators follow the survey (2026-12-17)
+
+Spec: `docs/superpowers/specs/2026-12-17-dynamic-compute-indicators-design.md`. Both tabs show the
+**same themes with the same counts**: only themes this survey's data supports (at least one
+template indicator filled by a recipe, a matched figure or an HMIS stand-in, with a value).
+Place-name rows (State, District) are never counted.
+
+### 28.1 Theme table: `GET /kpi/catalog?survey_id=`
+
+**Laravel change: add `survey_id`** to the call the Template Indicators theme table and the
+Compute theme checkboxes already make. Without it the reply is the old platform-wide list.
+
+- `by_theme`: supported themes only, template order, with the same three keys as before, now for
+  this survey: `computed` = recipe + matched, `proxy`, `unavailable` = not_in_survey +
+  unavailable; `detail` splits them by coverage.
+- Compute checkbox label: `"<theme> (<computed + proxy> computable)"`.
+- `indicators`: those themes' indicators with `coverage` and `reason` (as §27.2). Filters
+  `theme`, `status` (`computed` | `proxy` | `unavailable`, the meanings above).
+- `by_theme: {}` + `note` when nothing can be filled yet; show the note.
+
+```json
+{
+  "survey_id": 950000, "total": 93, "returned": 93,
+  "by_theme": {
+    "Demographic": {"computed": 2, "proxy": 0, "unavailable": 21,
+                    "detail": {"recipe": 2, "matched": 0, "proxy": 0, "not_in_survey": 9, "unavailable": 12}}
+  },
+  "indicators": [{"id": "demographic__no_of_blocks_census_2011", "theme": "Demographic",
+                  "name": "No of Blocks  (Census 2011)", "status": "unavailable",
+                  "coverage": "unavailable", "reason": "This Census table is not in the ingested population tables.", "...": "..."}]
+}
+```
+
+### 28.2 Compute: `POST /kpi/compute`
+
+Same request (`survey_id`, `themes`, `shape`), same `rows` (wide) / `values` (long). What changed:
+
+- Columns = the indicators this survey covers in the chosen themes; each value is the
+  Dashboard's number for that place. One row per district (`level: "district"`), or per state
+  when the survey has only state rows (`level: "state"`, `state_name` only).
+- `themes`: omit for every supported theme. A theme this survey doesn't support is **skipped**
+  and named in `notes` (no error), so old checkbox lists keep working.
+- `columns[]` (new): one per column, `{indicator_id, indicator, column (the wide key), theme,
+  unit, coverage, source, scope_text, year_note}`. Show `scope_text` (the period) and
+  `year_note` (a matched figure from another year than the template asks) under the column
+  heading. A name the template holds twice gets its theme in brackets in `column`.
+- `notes` (new): show each line above the table (skipped themes; columns holding a state's own
+  value on each of its districts).
+- Long records may carry `state_value: true` (the state's own figure, the source has no district
+  figures) and `data_quality_flag` (over 100% or a negative count, kept as on the Dashboard's
+  cards).
+- `summary`: counts like §28.1 (`computed`, `proxy`, `unavailable`, `detail`,
+  `total_indicators`, `failed`); `unavailable[]` lists not-filled indicators with `coverage` +
+  `reason`.
+
+```json
+{
+  "survey_id": 950000, "level": "district", "places": 19,
+  "summary": {"total_indicators": 23, "computed": 2, "proxy": 0, "unavailable": 21, "failed": 0,
+              "detail": {"recipe": 2, "matched": 0, "proxy": 0, "not_in_survey": 9, "unavailable": 12}},
+  "columns": [{"indicator_id": "demographic__population_census_2011", "indicator": "Population (Census 2011)",
+               "column": "Population (Census 2011)", "theme": "Demographic", "unit": "persons",
+               "coverage": "recipe", "source": "Census 2011",
+               "scope_text": "All India · 2019-2020 · Full year (Apr–Mar)", "year_note": null}],
+  "values": [{"unique_id": 1022, "state_name": "Bihar", "district_name": "Bhagalpur",
+              "indicator_id": "demographic__population_census_2011", "indicator": "Population (Census 2011)",
+              "theme": "Demographic", "value": 70.0, "unit": "persons", "status": "computed",
+              "coverage": "recipe", "basis": "Census 2011",
+              "scope_text": "All India · 2019-2020 · Full year (Apr–Mar)"}],
+  "unavailable": [{"id": "demographic__no_of_blocks_census_2011", "name": "No of Blocks  (Census 2011)",
+                   "theme": "Demographic", "coverage": "unavailable",
+                   "reason": "This Census table is not in the ingested population tables."}],
+  "failed": [], "notes": []
+}
+```
+
+Numbers change from before for HMIS surveys: the old Compute worked row by row (one record per
+district per HMIS period, the wide table keeping the first); now each district has one value
+at the period `scope_text` names.

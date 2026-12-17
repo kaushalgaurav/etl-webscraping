@@ -13,9 +13,10 @@ the page can poll /jobs/{id} for progress and then read the manifest.
 """
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
+from app.core.access import caller_of
 from app.core.api_docs import errors
 from app.db.session import get_db
 from app.modules.jobs.schemas import JobOut
@@ -44,21 +45,23 @@ def _http(exc: Exception) -> HTTPException:
 
 @router.post("/scan", response_model=JobOut, status_code=202, summary="Start a search of a page",
              responses=errors(e422="An address that can't be searched (not http/https, private address)."))
-def start_scan(body: ScanRequest, db: Session = Depends(get_db)):
+def start_scan(body: ScanRequest, request: Request, db: Session = Depends(get_db)):
     """Step 1 of Fetch Data → Website. Returns **202** + a job (`job_type: "scrape_scan"`).
 
     The scan id is in the job **right away**: `job.result.request.scan_id`; keep it, it's what
     the review screen reads. Poll `GET /jobs/{job_id}` and show `progress`: a search takes
     5 s – 10 min (hard limit 10 minutes). While it runs, `GET /scrape/scans/{scan_id}` shows
-    `status: "running"`.
+    `status: "running"`. The search belongs to the survey named in the portal's signed note.
     """
+    caller = caller_of(request)
+    survey_id = caller.survey if caller else None
     try:
-        scan = service.create_scan(db, body.url, body.include_files, body.render)
+        scan = service.create_scan(db, body.url, body.include_files, body.render, survey_id=survey_id)
     except _ERRORS as exc:
         raise _http(exc) from exc
     job = enqueue(db, "scrape_scan", payload={
         "scan_id": scan.key, "url": scan.url, "include_files": body.include_files,
-        "render": body.render})
+        "render": body.render}, survey_id=survey_id)
     scan.job_id = job.id
     db.commit()
     db.refresh(job)
@@ -66,9 +69,12 @@ def start_scan(body: ScanRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/scans", response_model=list[ScanListItem], summary="Recent searches")
-def list_scans(limit: int = Query(default=20, ge=1, le=100), db: Session = Depends(get_db)):
+def list_scans(limit: int = Query(default=20, ge=1, le=100),
+               survey_id: int | None = Query(default=None, description="Only this survey's searches "
+                                             "(required unless the caller is an admin)."),
+               db: Session = Depends(get_db)):
     """Newest first. For an optional "recent searches" list."""
-    return service.list_scans(db, limit)
+    return service.list_scans(db, limit, survey_id)
 
 
 @router.get("/scans/{scan_id}", response_model=Manifest, summary="What a search found (review screen)",
@@ -131,8 +137,11 @@ def import_tables(scan_id: str, body: ImportRequest, db: Session = Depends(get_d
     just `name` and optionally `indicators` (name / kind / keep per figure).
 
     On `succeeded`, `job.result.items` has one entry per table:
-    `{finding_id, web_table_id, dataset_id, rows, values, replaced}`. `replaced: true` = an
-    earlier save of the same page + table + year was replaced (another year is added beside it).
+    `{finding_id, web_table_id, dataset_id, rows, values, replaced, kept_years}`. `replaced:
+    true` = an earlier save of the same page + table + year was replaced (another year is added
+    beside it). A table whose years come from the data (a year column, or years as headings)
+    replaces only the years this save holds; earlier years it doesn't show stay, listed in
+    `kept_years`.
     For a live feed, `states_failed` lists states that couldn't be read this time.
 
     Next: Fetched Data → Website tables → Clean (`/warehouse/web/...`), then Merge.

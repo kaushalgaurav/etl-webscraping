@@ -27,9 +27,9 @@ def test_view_shape_and_json_safe(db, ctx):
     out = service.view(db, 1, Filters())
     json.dumps(out, allow_nan=False)
     assert set(out) >= {"survey_id", "filters", "scope", "period", "previous_period", "findings",
-                        "cards", "sections", "notes", "meta"}
+                        "cards", "sections", "ahead", "notes", "meta"}
     assert out["scope"]["type"] == "india" and out["filters"]["indicator"] == "KPI-10"
-    assert set(out["sections"]) == {"act", "explore"}
+    assert set(out["sections"]) == {"act", "explore", "ahead"}
     assert out["sections"]["explore"][-1]["type"] == "table"
     for p in out["sections"]["explore"]:
         body = {"apexcharts": "option", "leaflet": "map", "table": "rows"}[p["renderer"]]

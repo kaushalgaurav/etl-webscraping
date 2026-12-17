@@ -15,7 +15,6 @@ out of time stops the scan with what it has. Only an unexpected error fails
 the scan (and the job).
 """
 import dataclasses
-import json
 import logging
 import uuid
 from collections.abc import Callable
@@ -31,8 +30,8 @@ from app.models.common import utcnow
 from app.modules.live_feeds import discover as live_discover
 from app.modules.live_feeds import labels as page_labels
 from app.modules.live_feeds import naming as live_naming
-from app.modules.scraping import (blocked, discover_browser, discover_http, feeds, files, scoring, store,
-                                  powerbi, tableau)
+from app.modules.scraping import (blocked, discover_browser, discover_http, feeds, files, staging,
+                                  store, powerbi, tableau, understand_model)
 from app.modules.scraping.fetcher import Fetched, Fetcher
 from app.modules.scraping.items import TableItem, TextItem
 from app.modules.scraping.safety import ScrapeBlocked
@@ -59,11 +58,6 @@ def _got_through(rendered: "discover_browser.Rendered") -> bool:
 def _fingerprint(df: pd.DataFrame) -> str:
     """Same headings and cells = same table, wherever on the page it was seen."""
     return df.to_csv(index=False)
-
-
-def _preview(df: pd.DataFrame) -> list[list]:
-    part = df.iloc[: settings.scrape_preview_rows, : settings.scrape_preview_cols]
-    return json.loads(part.to_json(orient="values", date_format="iso", force_ascii=False))
 
 
 def _looks_like_html(fetched: Fetched) -> bool:
@@ -134,22 +128,13 @@ class _Run:
     def stage_table(self, item: TableItem, parent_key: str | None) -> None:
         fid = self._new_key(parent_key)
         position = self.next_position()
-        df = item.df
-        truncated = len(df) > settings.scrape_max_rows
-        if truncated:
-            df = df.head(settings.scrape_max_rows)
-        df = store.prepare_for_parquet(df)
-        item.df = None  # let the original go as soon as the staged copy exists
-        signals = scoring.score(df)
-        signals["truncated"] = truncated
-        signals.update(item.extra_signals or {})
+        table = staging.staged_table(item)
         self.tables.append(ScrapeFinding(
             external_id=fid, scan_id=self.scan.id, position=position, kind=item.kind,
-            title=item.title, locator=item.locator,
-            rows=int(df.shape[0]), columns=int(df.shape[1]),
-            column_names=[str(c) for c in df.columns], preview=_preview(df), signals=signals,
-            content_hash=scoring.table_hash(df),
-            storage_path=store.write_table(self.scan.key, str(fid), df)))
+            title=item.title, locator=item.locator, rows=table.rows, columns=table.columns,
+            column_names=table.column_names, preview=table.preview, signals=table.signals,
+            content_hash=table.content_hash,
+            storage_path=store.write_table(self.scan.key, str(fid), table.df)))
 
     def add_file(self, fetched: Fetched) -> None:
         fid = self._new_key(None)
@@ -448,10 +433,10 @@ class _Run:
 
     def finish_tables(self) -> None:
         self.say("Judging tables")
-        duplicates = scoring.mark_duplicates([(f.key, f.kind, f.content_hash) for f in self.tables])
-        for finding in self.tables:
-            finding.signals = {**finding.signals, "duplicate_of": duplicates.get(finding.key)}
-            finding.suggested = scoring.suggest(finding.signals, finding.rows, finding.columns)
+        staging.judge(self.tables)
+        understand_model.complete(
+            self.tables, lambda f: store.read_table(self.scan.key, f.storage_path),
+            self.fetcher.deadline)
         self.findings.extend(self.tables)
 
     def finish(self) -> None:

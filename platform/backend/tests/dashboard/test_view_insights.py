@@ -36,22 +36,35 @@ def test_single_period_survey_has_no_time_sentences(db, ctx):
     assert not types & {"change", "momentum", "projection", "turning_point"} and ins["projections"] == []
 
 
-FOUR = ("2016-2017", "2017-2018", "2018-2019", "2019-2020")   # inst grows 5 pts a year in the frame
+def _fake_estimates(monkeypatch, status="ready", with_estimate=True):
+    from tests.dashboard.test_insights import _estimate
+    found = {"KPI-10": _estimate()} if with_estimate else {}
+    monkeypatch.setattr(service, "_estimates", lambda st, figures: (status, found))
+    return found
 
 
-def test_projection_for_latest_period(db, ctx):
-    ctx["ctx"] = h.context(h.merged_frame(years=FOUR))
+def test_projection_comes_from_the_stored_estimate(db, ctx, monkeypatch):
+    found = _fake_estimates(monkeypatch)
     ins = service.view(db, 1, Filters(state="Kerala"), list(service.SECTIONS) + ["insights"])["insights"]
     p = next(p for p in ins["projections"] if p["figure"] == "KPI-10")
-    assert p["projected"][0]["label"] == "2020-2021" and "At the current pace" in p["sentence"]
+    assert p["projected"][0]["label"] == "2020-2021" and p["sentence"] == found["KPI-10"].sentence
+    assert ins["notes"] == []
 
 
-def test_no_projection_for_an_older_period(db, ctx):
-    ctx["ctx"] = h.context(h.merged_frame(years=FOUR))
+def test_older_period_note_replaces_projections(db, ctx, monkeypatch):
+    from app.modules.forecast import estimate
+    _fake_estimates(monkeypatch, status="older_period", with_estimate=False)
     ins = service.view(db, 1, Filters(state="Kerala", period="2018-2019|MonthUpToMarch"),
                        list(service.SECTIONS) + ["insights"])["insights"]
-    assert ins["projections"] == []
-    assert "Projections are shown for the latest full period only." in ins["notes"]
+    assert ins["projections"] == [] and estimate.OLDER_YEAR_NOTE in ins["notes"]
+
+
+def test_outdated_data_note_is_also_in_the_insights(db, ctx, monkeypatch):
+    from app.modules.forecast import display
+    _fake_estimates(monkeypatch, status="outdated", with_estimate=False)
+    monkeypatch.setattr(display, "outdated_note", lambda db, sid, scope: "No estimates: the latest data is for 2019-2020.")
+    ins = service.view(db, 1, Filters(state="Kerala"), list(service.SECTIONS) + ["insights"])["insights"]
+    assert ins["projections"] == [] and "No estimates: the latest data is for 2019-2020." in ins["notes"]
 
 
 def test_unknown_section_still_refused(db, ctx):

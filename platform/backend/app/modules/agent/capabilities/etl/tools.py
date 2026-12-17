@@ -22,9 +22,10 @@ from app.modules.agent.rag.store import Doc, get_store
 from app.modules.agent.scope import AgentScope
 from app.modules.kpi import explorer
 from app.modules.kpi.service import KpiAggregateRequest, aggregate_for_survey
-from app.modules.merging import survey
+from app.modules.merging import figure_kinds, survey
 from app.modules.workflows import snapshots
 from app.modules.workflows.etl.adopt import NothingToAdopt, _fetch_source, draft_from_history
+from app.modules.workflows.etl.validate import validate_against_db
 from app.modules.workflows.etl.config import EtlConfig, WebSource, WebTableMapping
 from app.modules.workflows.etl.metrics import (YEAR_COLUMNS, PERIOD_COLUMNS, period_slices,
                                               year_start)
@@ -167,7 +168,7 @@ def list_columns(db: Session, scope: AgentScope, args: dict) -> dict:
     for c in columns:
         f = figures.get(c["column"])
         if f is not None:
-            c.update(name=f.label if f.group == "Website" or c.get("ready_made") else c["name"],
+            c.update(name=f.label if figure_kinds.is_table_group(f.group) or c.get("ready_made") else c["name"],
                      kind=f.kind, direction=f.direction, period=f.period_text)
     by_source: dict[str, int] = {}
     for c in columns:
@@ -201,7 +202,10 @@ def list_columns(db: Session, scope: AgentScope, args: dict) -> dict:
 
 
 def _source_of(figure) -> str:
-    return {"Census": "census", "HMIS": "hmis", "Website": "web"}.get(figure.group, "other")
+    kind = figure_kinds.kind_of_group(figure.group)
+    if kind is not None:
+        return kind.key
+    return {"Census": "census", "HMIS": "hmis"}.get(figure.group, "other")
 
 
 def find_indicator(db: Session, scope: AgentScope, args: dict) -> dict:
@@ -456,7 +460,7 @@ def _aggregate(db: Session, scope: AgentScope, args: dict, recipe: dict | None) 
             raise ToolError(f"Column '{name}' is not in this survey's data; use find_indicator.")
     year_col = next((c for c in YEAR_COLUMNS if c in df.columns), None)
     period_col = next((c for c in PERIOD_COLUMNS if c in df.columns), None)
-    if data_column.startswith("web_") and "year" in df.columns:
+    if figure_kinds.is_table_figure(data_column) and "year" in df.columns:
         # Website figures are kept per district per year: one year at a time.
         years = sorted(df.loc[df[data_column].notna(), "year"].dropna().astype(str).unique(),
                        key=lambda y: (year_start(y), y))
@@ -477,9 +481,9 @@ def _aggregate(db: Session, scope: AgentScope, args: dict, recipe: dict | None) 
             time = {year_col: year, period_col: name}
     if all(_census_column(c) for c in (data_column, denominator) if c):
         period = CENSUS_PERIOD  # Census figures are from 2011, whatever HMIS year is chosen
-    state_names = [c for c in ("state_name_census", "state_name_hmis", "web_state_name")
+    state_names = [c for c in ("state_name_census", "state_name_hmis", *figure_kinds.STATE_NAME_COLUMNS)
                    if c in df.columns]
-    district_names = [c for c in ("district_name_census", "district_name_hmis", "web_district_name")
+    district_names = [c for c in ("district_name_census", "district_name_hmis", *figure_kinds.DISTRICT_NAME_COLUMNS)
                       if c in df.columns]
     dims = {"state": {"columns": state_names or ["unique_id"]},
             "district": {"columns": ["unique_id"]}}
@@ -655,6 +659,10 @@ def propose_setup_refresh(db: Session, scope: AgentScope, args: dict) -> dict:
                                            "sources": [s.model_dump(mode="json") for s in picked]})
     except ValidationError as exc:
         raise ToolError(_error_text(exc))
+    try:
+        validate_against_db(db, config)  # e.g. fewer than two sources, uploaded tables counted
+    except ValueError as exc:
+        raise ToolError(str(exc))
     schedule = _schedule(args.get("schedule") or {"kind": "daily"})
     preview = {"sources": [{"key": s.key, "label": s.label, "refresh": s.refresh}
                            for s in config.sources], "schedule": schedule}

@@ -30,10 +30,13 @@ from app.constants import hmis_pct_formulas
 from app.modules.agent.query import breaks, hygiene, naming, shares as shares_mod
 from app.modules.dashboard_report import frame as fr
 from app.modules.dashboard_report.summary import Context, definition
+from app.modules.merging import figure_kinds
+from app.modules.merging.figure_kinds import UPLOAD_KIND, WEB_KIND
 
 PLACE_COLUMNS = ["state", "district", "district_id"]
+TABLE_FIGURE_TABLES = tuple(k.view_table for k in figure_kinds.KINDS)
 BASE = {"places": PLACE_COLUMNS, "hmis": PLACE_COLUMNS + ["year", "period", "from_previous_columns"],
-        "web": PLACE_COLUMNS + ["year"]}
+        "web": PLACE_COLUMNS + ["year"], "uploads": PLACE_COLUMNS + ["year"]}
 PREPARED_LABELS = {"__rpt_pop7_both_census": "Population aged 7 and above",
                    "__rpt_pop7_females_census": "Females aged 7 and above",
                    "__rpt_pop7_males_census": "Males aged 7 and above"}
@@ -80,8 +83,10 @@ class SurveyView:
 
 
 def _table_of(columns: list[str]) -> str:
-    if any(c.startswith("web_") for c in columns):
-        return "web"
+    for c in columns:
+        kind = figure_kinds.kind_of(c)
+        if kind is not None:
+            return kind.view_table
     if any(c.endswith("_hmis") for c in columns):
         return "hmis"
     return "places"
@@ -102,7 +107,7 @@ class _Builder:
         self.df = ctx.df
         self.figures = [f for f in ctx.figures if not f.difference]
         self.by_id = {f.id: f for f in ctx.figures}
-        self.raw: dict[str, dict[str, str]] = {"places": {}, "hmis": {}, "web": {}}   # table -> id -> label
+        self.raw: dict[str, dict[str, str]] = {"places": {}, "hmis": {}, "web": {}, "uploads": {}}   # table -> id -> label
         self.computed: dict[str, tuple[str, str, str, float]] = {}  # figure id -> (table, num, den, scale)
         self.alias: dict[str, str] = {}   # figure id -> column id it reads
         # rate column id -> (table, numerator, denominator, scale): its parts are kept as
@@ -143,7 +148,7 @@ class _Builder:
                             self._add_raw(p)
                     else:
                         self._add_raw(part)
-                if f.id.endswith(("_hmis", "_census")) or f.id.startswith("web_"):
+                if f.id.endswith(("_hmis", "_census")) or figure_kinds.is_table_figure(f.id):
                     self._add_raw(f.id, f.label)   # the source's own per-district value
                     ratio_targets[(spec["numerator"], spec["denominator"], spec.get("scale"))] = f.id
                     self.pairs[f.id] = (_table_of([f.id]), spec["numerator"], spec["denominator"],
@@ -167,7 +172,7 @@ class _Builder:
 
     def names(self) -> dict[str, str]:
         labels: dict[str, str] = {}
-        for table in ("places", "hmis", "web"):
+        for table in ("places", "hmis", *TABLE_FIGURE_TABLES):
             labels.update(dict(sorted(self.raw[table].items())))
         labels.update({fid: self.by_id[fid].label for fid in sorted(self.computed)})
         labels.update({fid: self.by_id[fid].label for fid in sorted(self.state_ids)})
@@ -262,21 +267,25 @@ class _Builder:
         frame["district_id"] = _numeric(frame["district_id"]).astype("Int64")
         return frame[BASE["hmis"] + raw + list(computed) + [f"{fid}__{p}" for fid in pairs for p in ("num", "den")]]
 
-    def web(self, places: pd.DataFrame | None) -> pd.DataFrame | None:
-        raw = list(self.raw["web"])
+    def _table_frame(self, kind: figure_kinds.TableKind, places: pd.DataFrame | None) -> pd.DataFrame | None:
+        table_name = kind.view_table
+        raw = list(self.raw[table_name])
         if not raw or "year" not in self.df.columns:
             return None
-        computed = self._computed_columns("web")
-        pairs = self._pair_columns("web")
+        computed = self._computed_columns(table_name)
+        pairs = self._pair_columns(table_name)
         present = [c for c in raw if c in self.df.columns]
         rows = self.df[self.df["year"].notna() & self.df[present].notna().any(axis=1)] if present \
             else self.df.iloc[0:0]
         wanted = list(dict.fromkeys(raw + [c for _, (n, d, _) in list(computed.items()) + list(pairs.items())
-                                           for c in (n, d) if c.startswith("web_")]))
+                                           for c in (n, d) if figure_kinds.kind_of(c) is kind]))
         frame = pd.concat([rows[["unique_id", fr.STATE, fr.DISTRICT, "year"]],
                            pd.DataFrame({c: _numeric(rows[c]) if c in rows.columns
                                          else pd.Series(float("nan"), index=rows.index)
                                          for c in wanted}, index=rows.index)], axis=1)
+        # The merge repeats a table's value on every HMIS period row of its district and year:
+        # one row per district per year, or a sum counts it once per period.
+        frame = frame.groupby(["unique_id", "year"], as_index=False, dropna=False, sort=False).first()
         frame = self._join_census(frame, places, [c for _, (n, d, _) in list(computed.items())
                                                   + list(pairs.items()) for c in (n, d)])
         for fid, (num, den, scale) in computed.items():
@@ -284,7 +293,14 @@ class _Builder:
         frame = self.add_pairs(frame, pairs)
         frame = frame.rename(columns={"unique_id": "district_id", fr.STATE: "state", fr.DISTRICT: "district"})
         frame["district_id"] = _numeric(frame["district_id"]).astype("Int64")
-        return frame[BASE["web"] + raw + list(computed) + [f"{fid}__{p}" for fid in pairs for p in ("num", "den")]]
+        return frame[BASE[table_name] + raw + list(computed)
+                     + [f"{fid}__{p}" for fid in pairs for p in ("num", "den")]]
+
+    def web(self, places: pd.DataFrame | None) -> pd.DataFrame | None:
+        return self._table_frame(WEB_KIND, places)
+
+    def uploads(self, places: pd.DataFrame | None) -> pd.DataFrame | None:
+        return self._table_frame(UPLOAD_KIND, places)
 
     def state_figures(self, names: dict[str, str]) -> tuple[pd.DataFrame, set[str]]:
         sdf = self.ctx.state_df
@@ -402,10 +418,10 @@ def build_view(ctx: Context, web_groups: dict[str, tuple[str, str]] | None = Non
         b.plan()
     names = b.names() if ctx.df is not None else naming.column_names(
         {f.id: f.label for f in ctx.figures if f.state_only})
-    places = hmis = web = None
+    places = hmis = web = uploads = None
     if ctx.df is not None:
         places = b.places()
-        hmis, web = b.hmis(places), b.web(places)
+        hmis, web, uploads = b.hmis(places), b.web(places), b.uploads(places)
         for fid, (table, num, den, scale) in b.computed.items():
             if table == "places":
                 places[fid] = _numeric(places[num]) / _numeric(places[den]).where(_numeric(places[den]) != 0) \
@@ -418,7 +434,7 @@ def build_view(ctx: Context, web_groups: dict[str, tuple[str, str]] | None = Non
 
     # the catalogue (built before renaming: it needs the original ids)
     figures: list[ViewFigure] = []
-    frames = {"places": places, "hmis": hmis, "web": web}
+    frames = {"places": places, "hmis": hmis, "web": web, "uploads": uploads}
     flag_columns: dict[str, str] = {}
     for f in ctx.figures:
         if f.difference:
@@ -434,7 +450,7 @@ def build_view(ctx: Context, web_groups: dict[str, tuple[str, str]] | None = Non
                 continue
             year_col = "year" if "year" in frame.columns else None
             years = sorted(set(frame.loc[frame[column].notna(), year_col].dropna())) if year_col else ["2011"]
-            if table in ("hmis", "web") and column not in flag_columns:
+            if table in ("hmis", *TABLE_FIGURE_TABLES) and column not in flag_columns:
                 flags = _flag(frame[column], f.unit, f.kind)
                 if flags.notna().any():
                     flag_name = f"{names[column]}_flag"
@@ -470,7 +486,7 @@ def build_view(ctx: Context, web_groups: dict[str, tuple[str, str]] | None = Non
     _totals_through_bases(figures, tables)
     for f in figures:
         notes = [hygiene.name_caution(f, tables), hygiene.coverage_caution(f, tables)]
-        if f.table in ("hmis", "web"):
+        if f.table in ("hmis", *TABLE_FIGURE_TABLES):
             notes.append(breaks.year_jump(tables[f.table], f.name, kind=f.kind, unit=f.unit,
                                           average_only=f.combine == AVERAGE_ONLY))
         f.caution = " ".join(n for n in notes if n) or None

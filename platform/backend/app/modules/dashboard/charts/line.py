@@ -24,7 +24,7 @@ def trend(categories: list[str], series: list[dict], unit: str, note: str | None
 
 def projection(actual_labels: list[str], actual: list[float], future_labels: list[str],
                projected: list[float], low: list[float], high: list[float], unit: str) -> dict:
-    """Actual solid line followed by dashed projection and thin dotted low/high bounds."""
+    """Actual solid line followed by the dashed estimate and thin dotted low/high bounds."""
     def _series(name: str, future_vals: list[float]) -> dict:
         data = [point(c, None) for c in actual_labels[:-1]]
         if actual_labels and actual:
@@ -36,7 +36,7 @@ def projection(actual_labels: list[str], actual: list[float], future_labels: lis
     actual_data.extend(point(c, None) for c in future_labels)
     series = [
         {"name": "Actual", "data": actual_data},
-        _series("Projection", projected),
+        _series("Estimate", projected),
         _series("Likely low", low),
         _series("Likely high", high),
     ]

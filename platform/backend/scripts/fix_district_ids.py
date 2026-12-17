@@ -12,23 +12,19 @@ What this does, in order (nothing without --apply):
   2. Rebuilds the master layers of the surveys touched, from the corrected clean
      data, with the same code as the Master button (no custom Clean steps involved).
      Website tables one by one, only those already cleaned.
-  3. Asks the running server to merge each survey whose data held a shared id
-     again, with the settings of its last successful merge (POST /datasets/merge),
-     exactly like pressing Merge. Surveys merged only by Auto refresh are listed:
+  3. Merges each survey whose data held a shared id again, with the settings of its
+     last successful merge, as a merge job run inside this script (the same job the Merge
+     button queues; no HTTP, so the server's login check doesn't apply). Surveys merged only by Auto refresh are listed:
      run their refresh, or merge them from the Merge page.
 
     venv/bin/python scripts/fix_district_ids.py                  # report only
     venv/bin/python scripts/fix_district_ids.py --apply          # fix + rebuild + merge
-    venv/bin/python scripts/fix_district_ids.py --apply --server http://127.0.0.1:8000
 
 Auto refresh history (metric_snapshots) is not changed: its district rows hold no
 state, so those 11 districts' history starts again from the next refresh.
 """
 import argparse
-import json
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from sqlalchemy import inspect, text
@@ -153,19 +149,32 @@ def rebuild_masters(db: Session, todo: dict) -> list[str]:
     return done
 
 
-def remerge(server: str, requests: dict[int, dict]) -> list[str]:
-    """Step 3: POST each saved request to the running server's merge endpoint."""
+def remerge(requests: dict[int, dict]) -> list[str]:
+    """Step 3: run each survey's saved merge request as a merge job, here in this process.
+
+    Not through the server's API: that needs the portal's signed note (spec 2026-12-16 §10),
+    and whoever can run this script on the server can already read every database."""
+    from app.db.session import SessionLocal
+    from app.models import Job
+    from app.modules.jobs import service as jobs_service
+
     out = []
     for sid, request in sorted(requests.items()):
-        body = json.dumps(request).encode("utf-8")
-        call = urllib.request.Request(f"{server.rstrip('/')}/datasets/merge", data=body,
-                                      headers={"Content-Type": "application/json"}, method="POST")
+        session = SessionLocal()
         try:
-            with urllib.request.urlopen(call, timeout=30) as response:
-                job = json.loads(response.read() or b"{}")
-            out.append(f"survey {sid}: merge queued, job {job.get('id')}")
-        except (urllib.error.URLError, TimeoutError) as exc:
-            out.append(f"survey {sid}: could not queue the merge ({exc}); merge it from the Merge page")
+            job = Job(job_type="merge", status="queued", survey_id=sid, result={"request": request})
+            session.add(job)
+            session.commit()
+            job_id = job.id
+        finally:
+            session.close()
+        jobs_service._run(job_id, request)  # owns its own session, never raises
+        session = SessionLocal()
+        try:
+            status = session.get(Job, job_id).status
+        finally:
+            session.close()
+        out.append(f"survey {sid}: {status}")
     return out
 
 
@@ -188,8 +197,6 @@ def report(todo: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--apply", action="store_true", help="make the changes (default: report only)")
-    parser.add_argument("--server", default="http://127.0.0.1:8000",
-                        help="the running backend, for the merges (default: %(default)s)")
     args = parser.parse_args()
     district_crosswalk.check_unique_ids()
 
@@ -205,10 +212,10 @@ def main() -> int:
         print("2. Rebuilding masters:")
         for line in rebuild_masters(db, todo):
             print("  ", line)
-        print("3. Merging again (through the server):")
-        for line in remerge(args.server, todo["merge_requests"]):
+        print("3. Merging again (in this process):")
+        for line in remerge(todo["merge_requests"]):
             print("  ", line)
-        print("\nDone. Each merge runs as a job: watch it on the Jobs screen.")
+        print("\nDone. The merges ran above; each is also listed on the Jobs screen.")
         return 0
     finally:
         db.close()

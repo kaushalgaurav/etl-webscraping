@@ -6,6 +6,7 @@ dash_figure_meta   what a figure means for one survey (label, direction, theme,
 dash_config        one dashboard config per survey (pins, hidden panels...).
 dash_prepare_runs  each `dashboard_prepare` job after a merge.
 dash_kpis          KPIs suggested for a survey, and the ones an admin added.
+dash_forecast_runs / dash_forecasts  predictive estimates (modules/forecast/).
 dash_column_keys   per survey, the merged Website columns of its latest merge ->
                    "<table external id>:<field>", recorded right after the merge so a
                    table renamed before the next merge keeps its settings.
@@ -14,12 +15,12 @@ dash_column_keys   per survey, the merged Website columns of its latest merge ->
 """
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Float, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.partner import default_partner_id
 from app.db.base import Base
-from app.models.web_base import WebTableBase
+from app.models.web_base import BIGINT_ID, WebTableBase
 
 
 class DashFigureMeta(WebTableBase, Base):
@@ -111,3 +112,67 @@ class DashKpi(WebTableBase, Base):
     scope_text: Mapped[str | None] = mapped_column(String(255), nullable=True)
     added_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     added_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class DashTemplateMatch(WebTableBase, Base):
+    """Which survey figure fills a Sambodhi template indicator (kpi_catalog.tsv id), and how.
+
+    how: rule | assistant (written by job kpi_template_match, replaced on each run) or person
+    (a correction, never overwritten). status: active, or rejected = "not this figure"
+    (person only; no run matches the pair again). `figure_key` is the Dashboard's stable
+    figure key, so a renamed Website / uploaded table keeps its matches. Spec:
+    docs/superpowers/specs/2026-12-17-dynamic-kpis-design.md §5.4-5.6.
+    """
+    __tablename__ = "dash_template_matches"
+    __table_args__ = (UniqueConstraint("survey_id", "indicator_id", "figure_key",
+                                       name="uq_dash_template_matches_survey_indicator_figure"),)
+
+    partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
+                                            default=default_partner_id)
+    survey_id: Mapped[int] = mapped_column(Integer, index=True)
+    indicator_id: Mapped[str] = mapped_column(String(120))
+    figure_key: Mapped[str] = mapped_column(Text)
+    how: Mapped[str] = mapped_column(String(16))                 # rule | assistant | person
+    status: Mapped[str] = mapped_column(String(16), default="active")   # active | rejected
+    evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class DashForecastRun(WebTableBase, Base):
+    """One `dashboard_forecast` job: status queued|running|succeeded|partial|failed|unavailable."""
+    __tablename__ = "dash_forecast_runs"
+
+    partner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True,
+                                            default=default_partner_id)
+    survey_id: Mapped[int] = mapped_column(Integer, index=True)
+    job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    merged_dataset_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    counts: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DashForecast(Base):
+    """One estimate (or one refusal) for a figure at a place. Rows never leave the DB: plain id."""
+    __tablename__ = "dash_forecasts"
+    __table_args__ = (Index("ix_dash_forecasts_run_place", "run_id", "place_key"),)
+
+    id: Mapped[int] = mapped_column(BIGINT_ID, primary_key=True, autoincrement=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("dash_forecast_runs.id", ondelete="CASCADE"), index=True)
+    survey_id: Mapped[int] = mapped_column(Integer)
+    figure_key: Mapped[str] = mapped_column(String(255))
+    place_key: Mapped[str] = mapped_column(String(255))
+    freq: Mapped[str] = mapped_column(String(8))
+    history: Mapped[list] = mapped_column(JSON, default=list)
+    target: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    low: Mapped[float | None] = mapped_column(Float, nullable=True)
+    high: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)

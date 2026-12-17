@@ -32,13 +32,20 @@ STATES = [state for state, _ in PLACES]
 N_DISTRICTS = sum(len(d) for _, d in PLACES)
 
 
-def merged_frame(years: tuple[str, ...] = YEARS) -> pd.DataFrame:
-    """Census once per district (repeated on each HMIS row), HMIS for N years x 2 periods."""
+SCALES = {"MonthUpToJune": 0.25, "MonthUpToSeptember": 0.5, "MonthUpToDecember": 0.75, "MonthUpToMarch": 1.0}
+
+
+def merged_frame(years: tuple[str, ...] = YEARS, periods: dict | None = None) -> pd.DataFrame:
+    """Census once per district (repeated on each HMIS row), HMIS for N years x 2 periods.
+
+    `periods` ({year: (period, ...) or {period: scale}}) replaces the two default periods for those years;
+    a period's count is its cumulative share (June .25 ... March 1) of the year's."""
     rows = []
     for s, (state, districts) in enumerate(PLACES):
         for d, (uid, name, pop, lit, young) in enumerate(districts):
             for y, year in enumerate(years):
-                for period, scale in ((FY, 1.0), (Q1, 0.25)):
+                per = (periods or {}).get(year)
+                for period, scale in ((list(per.items()) if isinstance(per, dict) else [(p, SCALES[p]) for p in per]) if per else ((FY, 1.0), (Q1, 0.25))):
                     inst = 60.0 + 3 * s + 4 * d + 5 * y
                     if uid == 1028 and year == years[-1] and period == FY:
                         inst = OVER_100

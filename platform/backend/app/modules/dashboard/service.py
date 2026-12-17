@@ -13,6 +13,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.constants import district_crosswalk
+from app.core.log import get_logger
 from app.models import DashPrepareRun
 from app.modules.dashboard import config as cfg
 from app.modules.dashboard import filters as filter_options
@@ -30,7 +31,8 @@ from app.modules.dashboard_report import geo
 from app.modules.dashboard_report import languages as report_languages
 from app.modules.dashboard_report.summary import IST, Context, ScopeValues, scope_values
 
-SECTIONS = ("findings", "cards", "act", "explore", "notes")
+log = get_logger(__name__)
+SECTIONS = ("findings", "cards", "act", "explore", "ahead", "notes")
 OPT_IN = ("insights",)
 MAX_CANDIDATES = 40
 TOP_FINDINGS = 5
@@ -260,15 +262,20 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
         others = [rules.Other(c.figure, c.meaning, c.places, rules.scope_value(sv, scope, c.fid), c.place_flags)
                   for c in cands if c.fid != st.indicator]
         out["sections"]["explore"] = arrange([p.public() for p in st.explore(overrides, others)], st.config)
+    est_status, estimates = _estimates(st, cand_figs) if wanted & {"ahead", "insights"} else ("none", {})
+    if "ahead" in wanted:
+        out["sections"]["ahead"], out["ahead"] = _ahead(st, est_status, estimates)
     if "notes" in wanted:
         out["notes"] = _notes(st, cands)
     if "insights" in wanted:
-        distinct = rules.distinct_slices(ctx, ctx.slices[-1]) if ctx.slices else []
-        latest = bool(distinct) and scope.period.key == distinct[-1].key
-        out["insights"] = ins.build(cands, scope, trends, latest=latest,
+        out["insights"] = ins.build(cands, scope, trends, estimates=estimates, estimates_status=est_status,
                                     previous_label=prev.label if prev else None,
-                                    dismissed=dismissed, main_indicator=st.indicator,
-                                    has_full_periods=bool(distinct))
+                                    dismissed=dismissed, main_indicator=st.indicator)
+        if est_status == "outdated":
+            from app.modules.forecast import display
+            note = display.outdated_note(st.db, st.survey_id, st.scope)
+            if note:
+                out["insights"]["notes"].append(note)
     maps = sorted({m for sec in out["sections"].values() for p in sec for m in p.get("maps", [])})
     shown = [c.fid for c in cands]
     out["meta"] = {"prepared": _prepared(db, survey_id),
@@ -276,10 +283,32 @@ def view(db: Session, survey_id: int, flt: Filters, sections: list[str] | None =
                    "merged_at": ctx.merged_at, "config_version": st.config.get("version", 0),
                    "generated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
                    "charts": {"apexcharts": APEXCHARTS_VERSION, "leaflet": LEAFLET_VERSION}, "maps": maps,
-                   "sources": sorted({f.group for f in cand_figs if f.group != "Other"})}
+                   "sources": sorted({f.group for f in cand_figs if f.group != "Other"}),
+                   "files": figs.uploaded_files(cand_figs)}
     out = finite(out)                  # missing = null: never NaN or infinity
     json.dumps(out, allow_nan=False)
     return out
+
+
+def _estimates(st: _State, cand_figs: list[figs.Figure]):
+    """(status, {figure id: FigureEstimate}) for the scope's place: stored, never computed here."""
+    from app.modules.forecast import display
+    try:
+        return display.for_scope(st.db, st.ctx, st.survey_id, st.scope, cand_figs, st.meanings)
+    except Exception:  # noqa: BLE001 - a view never fails because of estimates
+        log.exception("estimates not shown for survey %s", st.survey_id)
+        st.db.rollback()
+        return "none", {}
+
+
+def _ahead(st: _State, status: str, found: dict) -> tuple[list[dict], dict]:
+    """"Looking ahead": up to six panels, selected indicator first."""
+    from app.modules.forecast import display, estimate
+    panels = [display.panel(found[f]) for f in display.order(found, st.indicator, st.cards)]
+    notes = {"older_period": lambda: [estimate.OLDER_YEAR_NOTE],
+             "outdated": lambda: [n for n in [display.outdated_note(st.db, st.survey_id, st.scope)] if n]}
+    info = {"status": status, "footnote": estimate.FOOTNOTE, "notes": notes.get(status, list)()}
+    return arrange(panels, st.config), info
 
 
 def finite(obj):

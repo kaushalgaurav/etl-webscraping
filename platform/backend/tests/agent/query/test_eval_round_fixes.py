@@ -110,3 +110,14 @@ def test_rules_say_answer_only_without_the_procedure():
 def test_rules_say_how_to_handle_a_long_list():
     text = query_prompt.rules(build_view(context()))
     assert "long list" in text and "count" in text
+
+
+def test_no_note_when_the_answer_shows_no_list(db, monkeypatch):
+    # BCG: "There are 849 in all; ask for one state…" after an answer that listed nothing
+    reply, _ = _ask_with_cut_list(db, monkeypatch, "Most districts report every period.")
+    assert "in all; ask for one state" not in reply.text
+
+
+def test_follow_ups_are_occasional():
+    from app.modules.agent.graph import BASE_RULES
+    assert "most answers end without one" in BASE_RULES.lower()

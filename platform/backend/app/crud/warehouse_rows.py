@@ -54,6 +54,19 @@ def read_rows(
         )
 
     conn = db.connection()
+    # Imported here: the store's own errors are turned into this module's.
+    from app.modules.merging import store
+    if store.is_store_table(layer):
+        # dashboard_master / dashboard_state keep their figures in one bundle column; the store
+        # pages them with one column per figure, in this function's answer shape.
+        if not store.check_shape(conn, layer):
+            raise LayerReadError(f"{layer} does not exist yet — build it first.")
+        try:
+            return store.page(conn, layer, limit=limit, offset=offset, dataset_ids=dataset_ids,
+                              filters=filters, count=count, order_by=order_by)
+        except store.StoreReadError as exc:
+            raise LayerReadError(str(exc)) from exc
+
     if not inspect(conn).has_table(layer):
         raise LayerReadError(f"{layer} does not exist yet — build it first.")
 

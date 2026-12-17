@@ -84,7 +84,7 @@ def test_save_writes_web_tables_and_raw(db, httpserver, loopback_ok, survey):
     assert card.survey_id == survey and card.row_count == 38 and scan.key in card.notes
     got = result["items"][0]
     assert got == {"finding_id": csv.key, "web_table_id": t.key, "dataset_id": card.id,
-                   "rows": 38, "values": 38, "replaced": False}
+                   "rows": 38, "values": 38, "replaced": False, "kept_years": []}
     assert not db.query(Dataset).filter(Dataset.table_name.like("ds_%")).count()
 
 
@@ -198,7 +198,7 @@ def test_indicator_column_validation(db, httpserver, loopback_ok, extra, message
 @pytest.mark.parametrize("extra,message", [
     ({"year": None}, "Choose a year, or the column that holds the year."),
     ({"year_column": "Year"}, "Choose a year, or the column that holds the year."),
-    ({"year": "2019-20"}, "Year must be a financial year like 2019-2020."),
+    ({"year": "2019-20"}, "Year must look like 2019 or 2019-2020."),
     ({"place_column": "Nope"}, "Column 'Nope' is not in this table."),
     ({"columns": ["Beds", "Nope"]}, "Column 'Nope' is not in this table."),
     ({"state_name": None}, "Choose the state, or the column that holds it."),
@@ -365,3 +365,23 @@ def test_resave_removes_the_old_record_card(db, httpserver, loopback_ok, survey)
     second = done_scan(db, httpserver, loopback_ok)
     new = save(db, second, [item(csv_table(db, second))], survey)["items"][0]["dataset_id"]
     assert db.get(Dataset, old) is None and db.get(Dataset, new) is not None
+
+
+def test_a_failed_resave_keeps_the_earlier_rows(db, httpserver, loopback_ok, monkeypatch, survey):
+    # review 2026-12-16: the record card's commit also committed the deletion of the old rows,
+    # so a re-Save that failed while inserting left the table empty
+    first = done_scan(db, httpserver, loopback_ok)
+    save(db, first, [item(csv_table(db, first))], survey)
+    second = done_scan(db, httpserver, loopback_ok)
+
+    def no_room(*_a, **_k):
+        raise MemoryError("no room")
+
+    monkeypatch.setattr(importer, "bulk_insert", no_room)
+    with pytest.raises(MemoryError):
+        save(db, second, [item(csv_table(db, second))], survey)
+    monkeypatch.undo()
+    db.expire_all()
+    t = db.query(WebTable).filter_by(survey_id=survey).one()
+    assert db.query(WebRaw).filter_by(web_table_id=t.id).count() == 38
+    assert db.get(Dataset, t.dataset_id) is not None

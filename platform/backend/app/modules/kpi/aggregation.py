@@ -16,12 +16,14 @@ so the rule is stated once and cannot drift between them.
 """
 import pandas as pd
 
+from app.modules.merging import figure_kinds
+
 # The merge suffixes each warehouse's columns; the suffix is what says which
 # frame a column belongs in.
 CENSUS_SUFFIX = "_census"
-# Website columns are named web_<table>_<indicator> by the merge, and vary by
-# year: one value per district per year, repeated on that year's HMIS rows.
-WEB_PREFIX = "web_"
+# Website / uploaded columns are named <prefix><table>_<indicator> by the merge,
+# and vary by year: one value per district per year, repeated on that year's HMIS rows.
+WEB_PREFIX = figure_kinds.WEB_KIND.prefix
 YEAR_COL = "year"
 
 # Preference order for the key identifying one place. unique_id is the
@@ -35,7 +37,7 @@ def is_census(column: str) -> bool:
 
 
 def is_web(column: str) -> bool:
-    return column.startswith(WEB_PREFIX)
+    return figure_kinds.is_table_figure(column)
 
 
 def one_row_per_place(df: pd.DataFrame) -> pd.DataFrame:

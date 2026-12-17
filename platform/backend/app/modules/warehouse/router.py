@@ -21,9 +21,12 @@ from app.modules.census_warehouse import service as census_service
 from app.modules.hmis_warehouse import schema as hmis_schema
 from app.modules.hmis_warehouse import service as hmis_service
 from app.modules.jobs import lineage as job_lineage
+from app.modules.upload_warehouse import schema as upload_schema
+from app.modules.upload_warehouse import service as upload_service
 from app.modules.web_warehouse import schema as web_schema
 from app.modules.web_warehouse import service as web_service
-from app.modules.web_warehouse.years import financial_years
+from app.modules.web_warehouse.family import UPLOAD, WEB
+from app.modules.web_warehouse.years import known_years
 
 router = APIRouter(prefix="/warehouse", tags=["warehouse"])
 
@@ -32,6 +35,7 @@ class Connector(str, Enum):
     census = "census"
     hmis = "hmis"
     web = "web"
+    upload = "upload"
 
 
 # connector -> (service module, schema module)
@@ -39,7 +43,12 @@ _CONNECTORS: dict[Connector, tuple[ModuleType, ModuleType]] = {
     Connector.census: (census_service, census_schema),
     Connector.hmis: (hmis_service, hmis_schema),
     Connector.web: (web_service, web_schema),
+    Connector.upload: (upload_service, upload_schema),
 }
+# Connectors made of saved tables (one value per row): `table` picks one, rows are scoped by
+# the table, and Clean scores are kept per table.
+_FAMILIES = {Connector.web: WEB, Connector.upload: UPLOAD}
+_TABLE_CONNECTORS = tuple(_FAMILIES)
 
 ConnectorParam = Path(..., description="Which source's warehouse to act on.")
 SurveyParam = Query(
@@ -48,16 +57,17 @@ SurveyParam = Query(
 )
 TableParam = Query(
     default=None,
-    description="web only: act on this one Website table (its web_table_id).",
+    description="web / upload only: act on this one table (its web_table_id / upload_table_id).",
 )
 
 
 def _table_kwargs(connector: Connector, table: str | None) -> dict:
-    """`table` is passed through for web and refused for every other connector."""
+    """`table` is passed through for web and upload and refused for every other connector."""
     if table is None:
         return {}
-    if connector is not Connector.web:
-        raise HTTPException(status_code=400, detail="'table' applies only to the web connector.")
+    if connector not in _TABLE_CONNECTORS:
+        raise HTTPException(status_code=400,
+                            detail="'table' applies only to the web and upload connectors.")
     return {"table": table}
 
 
@@ -155,8 +165,52 @@ def web_table_rename(web_table_id: str, body: TableRename, db: Session = Depends
 @router.get("/web/years", summary="Years a Website table can be saved under",
             responses={200: example(["2005-2006", "…", "2025-2026"])})
 def web_years() -> list[str]:
-    """The financial years a Website table can be saved under, in HMIS's form."""
-    return financial_years()
+    """The years a Website table can be saved under: calendar (2019) and April–March (2019-2020)."""
+    return known_years()
+
+
+# Static upload routes, also before "/{connector}/...".
+_UPLOAD_TABLE_EXAMPLE = [{
+    "upload_table_id": "d4e5…", "name": "district_data.xlsx - Beds", "file_name": "district_data.xlsx",
+    "file_id": "f6a7…", "file_link": "/uploads/a1b2…/files/f6a7…", "state_name": "Bihar",
+    "state_column": None, "year": "2023-2024", "year_column": None, "indicator_column": None,
+    "status": "saved", "rows": 38, "values": 37, "match_summary": None, "mergeable": False,
+    "reason": "not cleaned", "quality": None,
+    "created_at": "2026-12-14T10:20:00+05:30", "updated_at": "2026-12-14T10:20:00+05:30"}]
+
+
+@router.get("/upload/tables", summary="List a survey's uploaded tables",
+            responses={200: example(_UPLOAD_TABLE_EXAMPLE)})
+def upload_tables(survey_id: int = Query(..., description="The survey whose uploaded tables to list."),
+                  db: Session = Depends(get_db)) -> list[dict]:
+    """A survey's uploaded tables (saved from `POST /uploads/{id}/import`): status, match
+    summary, quality, and whether Merge can use them. Same fields as `/warehouse/web/tables`
+    for ordinary tables, plus `file_name` and `file_link` (our API's link to the original file,
+    a 302 to a short-lived S3 link). To make a table ready: `POST /warehouse/upload/clean?
+    survey_id=…&table=<upload_table_id>`, then `POST /warehouse/upload/master?…`.
+    """
+    return upload_service.list_tables(db, survey_id)
+
+
+class UploadTableRename(BaseModel):
+    name: str = Field(description="New table name (unique within the survey).")
+
+
+@router.patch("/upload/tables/{upload_table_id}", summary="Rename an uploaded table",
+              responses={200: example({"upload_table_id": "d4e5…", "name": "New table name"}),
+                         **errors(e404="No such uploaded table.",
+                                  e409="Name already used in this survey.", e422="")})
+def upload_table_rename(upload_table_id: str, body: UploadTableRename,
+                        db: Session = Depends(get_db)) -> dict:
+    """Rename an uploaded table; its record card is renamed with it."""
+    try:
+        return upload_service.rename_table(db, upload_table_id, body.name)
+    except upload_service.TableNotFound:
+        raise HTTPException(status_code=404, detail="No such uploaded table.")
+    except upload_service.NameTaken as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 def _service(connector: Connector) -> ModuleType:
@@ -250,14 +304,14 @@ def warehouse_quality(connector: Connector = ConnectorParam,
     table (each entry has `web_table_id`); `GET /warehouse/web/tables` also gives each table's
     latest score as `quality`.
     """
-    web_table_id = None
+    one_table = {}
     if table is not None:
         _table_kwargs(connector, table)
-        found = web_service.select_tables_or_none(db, survey_id, table)
+        found = _service(connector).select_tables_or_none(db, survey_id, table)
         if found is None:
-            raise HTTPException(status_code=404, detail="No such Website table.")
-        web_table_id = found.id
-    rows = quality.history(db, connector.value, survey_id, web_table_id=web_table_id, limit=limit)
+            raise HTTPException(status_code=404, detail=f"No such {_FAMILIES[connector].noun}.")
+        one_table = {_schema(connector).DATASET_COL: found.id}
+    rows = quality.history(db, connector.value, survey_id, limit=limit, **one_table)
     return {"connector": connector.value, "survey_id": survey_id,
             "latest": rows[0] if rows else None, "history": rows}
 
@@ -353,7 +407,8 @@ def read_warehouse_rows(
 
     Website data preview: `connector = web`, `layer` = `web_raw`, `web_clean` or `web_master`,
     e.g. `?survey_id=7&layer=web_clean&limit=50&offset=0&state_name=Bihar` →
-    `{total, columns, rows: [{…}]}`.
+    `{total, columns, rows: [{…}]}`. Uploaded tables the same with `connector = upload` and
+    `upload_raw`, `upload_clean` or `upload_master`.
     """
     schema = _schema(connector)
     reserved = {"layer", "limit", "offset", "job_id", "count", "order_by", "survey_id"}
@@ -363,10 +418,10 @@ def read_warehouse_rows(
         # the BIGINT column rather than as text.
         filters[survey.SURVEY_COL] = survey_id
     ids = _job_dataset_ids(db, job_id) if job_id else None
-    if connector is Connector.web:
-        # Web layer rows are scoped by their table, not by a dataset id.
+    if connector in _TABLE_CONNECTORS:
+        # Website / upload layer rows are scoped by their table, not by a dataset id.
         if ids is not None:
-            ids = web_service.layer_ids_for_datasets(db, ids) or [-1]
+            ids = _service(connector).layer_ids_for_datasets(db, ids) or [-1]
         order_by = order_by or ["id"]
     try:
         return warehouse_rows.read_rows(

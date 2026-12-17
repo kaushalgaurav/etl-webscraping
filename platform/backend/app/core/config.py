@@ -23,6 +23,9 @@ for _dir in (RAW_DIR, EXPORTS_DIR, WAREHOUSE_DIR):
 class Settings(BaseSettings):
     """Runtime settings, overridable via environment variables."""
 
+    # Terminal logging (app/core/log.py): DEBUG, INFO, WARNING or ERROR.
+    log_level: str = "INFO"
+
     # These two intentionally use the plain (unprefixed) env var names since
     # ANTHROPIC_API_KEY is the conventional name used across the ecosystem.
     anthropic_api_key: str | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
@@ -97,6 +100,21 @@ class Settings(BaseSettings):
     scrape_feed_pages: int = 50
     # Ask the assistant (PLATFORM_LLM_*) to match live feed figures to the page's chart titles.
     scrape_suggest_names: bool = True
+    # Ask the assistant for the Save choices the rules left open (one call per table, capped).
+    scrape_suggest_choices: bool = True
+    scrape_suggest_choices_max: int = 20
+
+    # File uploads (app/modules/uploads). Files go to S3 under `uploads_s3_prefix`
+    # (same bucket and keys as the reports), or to `uploads_local_dir` with no bucket.
+    # Staging lives outside RAW_DIR for the same reason as the scrape staging.
+    upload_max_files: int = 20  # files in one upload
+    upload_max_pending: int = 50  # unsaved batches held at once
+    upload_max_seconds: int = 1800  # time for reading one batch
+    upload_max_cells: int = 2_000_000  # rows x kept columns of one saved table
+    uploads_s3_prefix: str = "nimbli-uploads/"
+    upload_link_seconds: int = 900
+    upload_staging_dir: Path = DATA_DIR / "upload_staging"
+    uploads_local_dir: Path = DATA_DIR / "uploads"
 
     # Workflow engine (scheduled refreshes). The scheduler thread checks for
     # due workflows every `workflow_tick_seconds`; schedule times are read in
@@ -104,10 +122,28 @@ class Settings(BaseSettings):
     # Nimbli's row in the partners table (that table lives outside this
     # backend). A request or job that names no partner belongs to Nimbli.
     default_partner_id: int = 1
+    # Login check (app/core/access.py; spec docs/superpowers/specs/2026-12-16-service-authentication-design.md).
+    # Every call must carry Laravel's signed note. off = no checks (local development, tests);
+    # report = check and log what would be refused, let it through (the switch-over); enforce =
+    # refuse. Default enforce: a server without keys refuses instead of quietly staying open.
+    auth_mode: Literal["off", "report", "enforce"] = "enforce"
+    # Public halves of Laravel's signing keys, "kid:base64[,kid:base64]" (scripts/make_service_keys.py).
+    auth_public_keys: str = ""
+    # The `aud` a note must carry to be accepted here.
+    auth_audience: str = "etl"
+    # /docs, /redoc and /openapi.json; false on the server so the endpoint list isn't public.
+    api_docs: bool = True
     workflow_scheduler_enabled: bool = True
     workflow_tick_seconds: int = 60
     workflow_timezone: str = "Asia/Kolkata"
     reports_dir: Path = EXPORTS_DIR / "reports"
+    # Predictive estimates (modules/forecast/): Chronos runs in a separate Python
+    # environment; empty `forecast_python` = unavailable.
+    forecast_enabled: bool = True
+    forecast_python: str = ""
+    forecast_model: str = "amazon/chronos-3-mini"
+    forecast_model_dir: Path = DATA_DIR / "models"
+    forecast_timeout_seconds: int = 1800
     # Report PDFs on S3 (dashboard_report/storage.py). Same names as the Laravel
     # portal; an empty bucket keeps PDFs in reports_dir. Keys only in .env / the
     # server environment (boto3 doesn't read .env, so they are passed through).

@@ -23,7 +23,7 @@ import re
 import pandas as pd
 
 from app.modules.agent.query.engine import QueryRefused, nodes, parse
-from app.modules.agent.query.view import SurveyView
+from app.modules.agent.query.view import SurveyView, TABLE_FIGURE_TABLES
 
 TOTALLING = {"avg", "mean", "sum", "fsum", "sumkahan"}        # make one value for a group
 TYPICAL = {"median", "quantile_cont", "quantile_disc"}         # describe the spread of its places
@@ -66,7 +66,7 @@ def _own(select: dict):
 def _divides_columns(node) -> bool:
     """The expression divides one column expression by another (a per-row ratio)."""
     for n in nodes(node):
-        if n.get("class") == "FUNCTION" and n.get("function_name") == "/":
+        if n.get("class") == "FUNCTION" and n.get("function_name") in ("/", "divide"):
             sides = n.get("children") or []
             if len(sides) == 2 and all(any(_column(x) for x in nodes(side)) for side in sides):
                 return True
@@ -107,22 +107,47 @@ class _Query:
 
     @staticmethod
     def functions(select: dict, names: set[str]):
+        """Calls of `names` in `select`, window aggregates (`SUM(x) OVER (...)`) included."""
         for node in _own(select):
-            if node.get("class") in ("FUNCTION", "AGGREGATE") and \
+            if node.get("class") in ("FUNCTION", "AGGREGATE", "WINDOW") and \
                     str(node.get("function_name", "")).lower() in names:
                 yield node
 
     def grouped_by(self, select: dict) -> set[str]:
-        return self.refs(select.get("group_expressions") or [])
+        """Columns every group of `select` is split by. ROLLUP / CUBE / GROUPING SETS also make
+        groups split by less (state totals, a grand total), so only what all of them share counts."""
+        exprs = select.get("group_expressions") or []
+        sets = select.get("group_sets") or []
+        if not sets:
+            return self.refs(exprs)
+        shared = None
+        for members in sets:
+            refs = self.refs([exprs[i] for i in members if isinstance(i, int) and i < len(exprs)])
+            shared = refs if shared is None else shared & refs
+        return shared or set()
+
+    def groups(self, select: dict, fn: dict) -> set[str]:
+        """What one aggregate is worked out per: a window's PARTITION BY, else the GROUP BY."""
+        if fn.get("class") == "WINDOW":
+            return self.refs(fn.get("partitions") or [])
+        return self.grouped_by(select)
+
+    def aggregate_groups(self, select: dict) -> set[str] | None:
+        """Columns every aggregate of `select` is split by; None when it has no aggregate."""
+        shared = None
+        for fn in self.functions(select, AGGREGATES):
+            g = self.groups(select, fn)
+            shared = g if shared is None else shared & g
+        return shared
 
 
 def _check_ratio_averages(q: _Query) -> None:
     """AVG over places of a ratio worked out per place (a / b, or a column holding one) is an
     average of rates, whatever the ratio is called: not the group's rate."""
     for select in q.selects:
-        if q.grouped_by(select) & PLACE_GROUPS:
-            continue
         for fn in q.functions(select, {"avg", "mean"}):
+            if q.groups(select, fn) & PLACE_GROUPS:
+                continue
             children = fn.get("children") or []
             if any(_divides_columns(c) for c in children) or q.refs(children) & q.ratio_aliases:
                 raise QueryRefused(
@@ -139,9 +164,9 @@ def _rates_by_total(view: SurveyView) -> dict[str, str]:
 def _check_rates(view: SurveyView, q: _Query) -> None:
     rates = _rates_by_total(view)
     for select in q.selects:
-        if q.grouped_by(select) & PLACE_GROUPS:
-            continue
         for fn in q.functions(select, TOTALLING):  # MEDIAN = the typical district, allowed (named so)
+            if q.groups(select, fn) & PLACE_GROUPS:
+                continue
             for ref in q.refs(fn.get("children") or []) & set(rates):
                 raise QueryRefused(
                     f"{ref} is a rate: {fn['function_name'].upper()} over places gives the wrong answer. "
@@ -191,9 +216,11 @@ def _case_pins(fn: dict) -> list[dict[str, set]] | None:
     return pins if pins and all("year" in p for p in pins) else None
 
 
-def _cases_fix_years(view: SurveyView, q: _Query, select: dict, pinned: dict, grouped: set) -> bool:
-    """Every aggregate of `select` reads one year (and one period where that year has several)
-    through its own CASE: a change between years worked out in one query."""
+def _cases_fix_years(view: SurveyView, q: _Query, select: dict, pinned: dict, grouped: set,
+                     periods: bool = True) -> bool:
+    """Every aggregate of `select` reads one year (and, with `periods` (hmis), one period where
+    that year has several) through its own CASE: a change between years worked out in one
+    query. Tables without periods (web, uploads) need the year only."""
     aggregates = list(q.functions(select, AGGREGATES))
     if not aggregates:
         return False
@@ -201,22 +228,63 @@ def _cases_fix_years(view: SurveyView, q: _Query, select: dict, pinned: dict, gr
         pins = _case_pins(fn)
         if pins is None:
             return False
+        if not periods:
+            continue
         for p in pins:
-            periods = view.hmis_periods.get(next(iter(p["year"])), [])
-            if len(periods) > 1 and "period" not in p and "period" not in pinned and "period" not in grouped:
+            in_year = view.hmis_periods.get(next(iter(p["year"])), [])
+            if len(in_year) > 1 and "period" not in p and "period" not in pinned and "period" not in grouped:
                 return False
     return True
 
 
+def _filter_pins(q: _Query, select: dict) -> dict[str, set]:
+    """What every aggregate of `select` fixes with its own FILTER (WHERE ...)."""
+    shared = None
+    for fn in q.functions(select, AGGREGATES):
+        pins = _pinned(fn.get("filter") or fn.get("filter_expr"))
+        shared = pins if shared is None else {k: v for k, v in shared.items() if pins.get(k) == v}
+    return shared or {}
+
+
 def _check_periods(view: SurveyView, q: _Query) -> None:
-    if "hmis" not in q.tables or not any(True for s_ in q.selects for _ in q.functions(s_, AGGREGATES)):
+    if not any(True for s_ in q.selects for _ in q.functions(s_, AGGREGATES)):
+        return
+    # A block that adds up is judged on its own grouping; a block that only picks rows is judged on
+    # how the blocks above it add them up (rows flow upwards).
+    own = {id(s_): q.aggregate_groups(s_) for s_ in q.selects}
+    flowing = set().union(*(g for g in own.values() if g is not None))
+
+    def grouped_for(select):
+        g = own[id(select)]
+        return flowing if g is None else g
+
+    def pinned_for(select):
+        return {**_filter_pins(q, select), **_pinned(select.get("where_clause"))}
+    for table in TABLE_FIGURE_TABLES:
+        if table not in q.tables or table not in view.tables:
+            continue
+        frame = view.tables[table]
+        years = sorted(frame["year"].dropna().astype(str).unique()) if "year" in frame.columns else []
+        if len(years) <= 1:
+            continue
+        for select in q.selects:
+            if table not in _own_tables(select) or not any(True for _ in q.functions(select, AGGREGATES)):
+                continue
+            pinned, grouped = pinned_for(select), grouped_for(select)
+            year = next(iter(pinned["year"])) if "year" in pinned else None
+            if year is None and "year" not in grouped and \
+                    not _cases_fix_years(view, q, select, pinned, grouped, periods=False):
+                raise QueryRefused(
+                    f"{table} holds several years ({', '.join(years)}); adding or counting across them mixes "
+                    "years. Pick one: WHERE year = '…' (with AND), GROUP BY year, or for a change between "
+                    "years SUM(CASE WHEN year = '…' THEN <figure> END) for each year.")
+    if "hmis" not in q.tables:
         return
     years = sorted(view.hmis_periods)
-    grouped = set().union(*(q.grouped_by(s_) for s_ in q.selects))
     for select in q.selects:
         if "hmis" not in _own_tables(select):
             continue
-        pinned = _pinned(select.get("where_clause"))
+        pinned, grouped = pinned_for(select), grouped_for(select)
         year = next(iter(pinned["year"])) if "year" in pinned else None
         if year is None and "year" not in grouped and _cases_fix_years(view, q, select, pinned, grouped):
             continue
@@ -324,7 +392,7 @@ def _check_state_rates(view: SurveyView, q: _Query) -> None:
                                "states. List it per state instead.")
 
 
-DISTRICT_TABLES = {"places", "hmis", "web"}
+DISTRICT_TABLES = {"places", "hmis", *TABLE_FIGURE_TABLES}
 
 
 def _check_state_joins(q: _Query) -> None:
@@ -373,6 +441,10 @@ OVER_100_NOTE = ("{label}: a value over 100% means the count and its base don't 
                  "how many it is.")
 
 
+_ABOVE = ("COMPARE_GREATERTHAN", "COMPARE_GREATERTHANOREQUALTO",   # column on the left
+          "COMPARE_LESSTHAN", "COMPARE_LESSTHANOREQUALTO")         # column on the right
+
+
 def _over_100(view: SurveyView, q: _Query) -> list:
     """% figures the query looks at above 100: `<flag> IS NOT NULL` or `<figure> > 100`."""
     by_flag = {f.flag_column.lower(): f for f in view.figures if f.flag_column and f.kind == "rate"}
@@ -382,18 +454,22 @@ def _over_100(view: SurveyView, q: _Query) -> list:
         kind = _type(n)
         if kind == "OPERATOR_IS_NOT_NULL":
             found += [by_flag[c] for x in n.get("children") or [] if (c := _column(x)) in by_flag]
-        elif kind in ("COMPARE_GREATERTHAN", "COMPARE_GREATERTHANOREQUALTO"):
-            right = n.get("right") or {}
-            value = (right.get("value") or {}).get("value") if right.get("class") == "CONSTANT" else None
-            width = ((right.get("value") or {}).get("type") or {}).get("type_info") or {}
+        elif kind in _ABOVE:
+            # `x > 100` or, written backwards, `100 < x`
+            side, bound = (n.get("left") or {}, n.get("right") or {}) if kind in _ABOVE[:2] else \
+                (n.get("right") or {}, n.get("left") or {})
+            value = (bound.get("value") or {}).get("value") if bound.get("class") == "CONSTANT" else None
+            width = ((bound.get("value") or {}).get("type") or {}).get("type_info") or {}
             if isinstance(value, (int, float)) and width.get("scale"):
                 value = value / 10 ** width["scale"]
-            raw = {c for x in nodes(n.get("left") or {}) if (c := _column(x))}
-            if raw and all(c.endswith("_den") for c in raw):
-                continue  # a base of at least N cases, not a value over 100%
-            left = {re.sub(r"_(?:num|den)$", "", c) for c in raw}
-            if isinstance(value, (int, float)) and value >= 100:
-                found += [by_name[c] for c in left if c in by_name]
+            if not (isinstance(value, (int, float)) and value >= 100):
+                continue
+            raw = {c for x in nodes(side) if (c := _column(x))}
+            # The figure itself, or its total worked out from both parts (SUM(x_num) / SUM(x_den)).
+            # One part alone (`x_num > 1000`, `x_den >= 100`) is a size filter, not a % over 100.
+            seen = {c for c in raw if not c.endswith(("_num", "_den"))}
+            seen |= {c[:-4] for c in raw if c.endswith("_num") and f"{c[:-4]}_den" in raw}
+            found += [by_name[c] for c in seen if c in by_name]
     return list({f.name: f for f in found}.values())
 
 
@@ -433,6 +509,32 @@ def notes(view: SurveyView, sql: str) -> list[str]:
     out += [AVERAGE_NOTE.format(label=average_only[name]) for name in sorted(averaged)]
     out += [TYPICAL_NOTE.format(label=rates[name]) for name in sorted(typical)]
     out += [OVER_100_NOTE.format(label=f.label) for f in _over_100(view, q)]
+    out += _year_notes(view, q)
+    return out
+
+
+PART_YEAR_NOTE = "{base} is a part year ({note}); don't compare it with full years."
+MIXED_YEARS_NOTE = "Calendar years (2019) and April–March years (2019-2020) are different periods."
+
+
+def _year_notes(view: SurveyView, q: _Query) -> list[str]:
+    """Cautions about the years a query can read: a part year, or calendar and April–March
+    years side by side. A `year = '…'` filter in every SELECT narrows what is read."""
+    from app.modules.web_warehouse import years as yr
+
+    available: set[str] = set()
+    for name in q.tables:
+        frame = view.tables.get(name)
+        if frame is not None and "year" in frame.columns:
+            available |= {str(v) for v in frame["year"].dropna().unique()}
+    if not available:
+        return []
+    pins = [_pinned(select.get("where_clause")).get("year") for select in q.selects]
+    read = set.union(*pins) & available if pins and all(pins) else available
+    out = [PART_YEAR_NOTE.format(base=yr.base_year(y), note=y[y.index("(") + 1:-1])
+           for y in sorted(read) if yr.is_part_year(y)]
+    if len({yr.year_kind(y) for y in read} - {None}) > 1:
+        out.append(MIXED_YEARS_NOTE)
     return out
 
 
@@ -548,9 +650,9 @@ def flagged_inside(view: SurveyView, sql: str, rows: list[dict]) -> list[str]:
             names = ", ".join(f"{d} ({v:,.1f})" for d, v in zip(bad["district"], bad[f.name]))
             without = (f" Without it, {row['state']} is {rest[num].sum() / rest[den].sum() * scale:,.1f}."
                        if rest[den].sum() else "")
-            out.append(f"{f.label}: {row['state']}'s value includes {names}, a district value the dashboard "
-                       f"flags (over 100% is not possible as a share of its base).{without} Say so beside "
-                       f"{row['state']}.")
+            out.append(f"{f.label}: {row['state']}'s value includes {names}, a district whose own value is "
+                       f"over 100%, which is not possible as a share of its base.{without} Say so beside "
+                       f"{row['state']}, in those words.")
     return out
 
 
@@ -575,12 +677,21 @@ def listed_districts(view: SurveyView, sql: str, rows: list[dict]) -> list[str]:
     for f in view.figures:
         if f.name.lower() not in summed or f.name not in web.columns:
             continue
+        own = view.tables.get("state_figures")
         for state in sorted(states)[:5]:
-            listed = web.loc[(web["state"] == state) & web[f.name].notna(), "district"].nunique()
+            rows_ = web[(web["state"] == state) & web[f.name].notna()]
+            listed, total = rows_["district"].nunique(), float(rows_[f.name].sum())
             census = places.loc[places["state"] == state, "district"].nunique() if places is not None else 0
+            value = None
+            if own is not None and not own.empty:
+                mine = own[(own["figure"] == f.name) & (own["state"] == state)]
+                if not mine.empty:
+                    value = float(mine.sort_values("year")["value"].iloc[-1])
+            gap = (f" The state's own value is {value - total:,.0f} more than its districts' sum: that is "
+                   "what the source doesn't put under a listed district, mostly districts created since "
+                   "2011 (they have no row of their own) or entries not linked to a district."
+                   if value is not None and value > total else "")
             out.append(f"{f.label}, {state}: the source lists {listed} districts with a value (Census 2011 "
-                       f"has {census}; districts made since 2011 have no row of their own). A gap between "
-                       "the districts' sum and the state's own value is what the source doesn't put under "
-                       "a listed district. Give that as the reason; don't add others the data doesn't show "
-                       "(timing, rounding, corrections).")
+                       f"has {census}).{gap} Give that as the reason; don't add others the data doesn't "
+                       "show (timing, rounding, corrections), and don't blame it on one missing district.")
     return out

@@ -17,6 +17,7 @@ from app.modules.cleaning.service import WAREHOUSE_OPERATIONS, clean_dataframe
 from app.modules.live_feeds import state_dashboard
 from app.modules.merging import survey, web_join
 from app.modules.merging.service import MergeError, merge_dataframes
+from app.modules.web_warehouse.family import UPLOAD, WEB
 
 
 class DistrictMergeSkipped(Exception):
@@ -56,7 +57,8 @@ def run_clean(
     # write. Left in, `standardize_columns` strips their leading underscore
     # (`_dataset_id` -> `dataset_id`), so the write adds a fresh `_dataset_id`
     # beside the renamed copy and the table gains two dead columns per clean.
-    df = df.drop(columns=list(survey.META_COLUMNS), errors="ignore")
+    # survey_id stays: a clean of every survey must give each row back its own survey.
+    df = df.drop(columns=[survey.DATASET_COL, survey.INGESTED_COL], errors="ignore")
 
     report_progress(f"cleaning {before[0]:,} row(s)")
     try:
@@ -107,8 +109,9 @@ def run_clean(
 
 
 def _join_with_web(db: Session, survey_id: int, request: dict, web_tables: list[str],
-                   report: list[str], report_progress: Callable[[str], None]):
-    """The survey merge when Website tables are ticked: district + year joins."""
+                   upload_tables: list[str], report: list[str],
+                   report_progress: Callable[[str], None]):
+    """The survey merge when Website or uploaded tables are ticked: district + year joins."""
     requested = request.get("connectors")
     chosen = list(requested) if requested is not None else survey.available_connectors(db, survey_id)
     unknown = [c for c in chosen if c not in survey.WAREHOUSES]
@@ -122,33 +125,48 @@ def _join_with_web(db: Session, survey_id: int, request: dict, web_tables: list[
             masters[connector] = survey.load_master(db, connector, survey_id)
         except survey.SurveyMergeError as exc:
             raise MergeRequestError(str(exc)) from exc
-    report_progress(f"loading {len(web_tables)} Website table(s)")
+    web_frames, web_places = [], None
+    upload_frames, upload_places = [], None
     try:
-        web_frames, places = web_join.load_web_frames(db, survey_id, web_tables)
+        if web_tables:
+            report_progress(f"loading {len(web_tables)} Website table(s)")
+            web_frames, web_places = web_join.load_table_frames(db, survey_id, web_tables, WEB)
+        if upload_tables:
+            report_progress(f"loading {len(upload_tables)} uploaded table(s)")
+            upload_frames, upload_places = web_join.load_table_frames(
+                db, survey_id, upload_tables, UPLOAD)
     except web_join.WebMergeError as exc:
         raise MergeRequestError(str(exc)) from exc
     state_rows = request.get("_state_rows", 0)
+    total_sources = len(chosen) + len(web_frames) + len(upload_frames)
     # A live dashboard's district figures are enough on their own (it needs no
     # Census or HMIS); otherwise merging still needs two sources.
     if web_frames and web_join.has_live_feed(db, survey_id, web_tables):
         pass
-    elif len(chosen) + len(web_frames) >= 2:
+    elif total_sources >= 2:
         pass
     elif state_rows:
         raise DistrictMergeSkipped(
-            f"Survey {survey_id}: district merge skipped ({', '.join(chosen) or 'no warehouse'} "
-            f"and {len(web_frames)} district-level Website table name(s)); "
+            f"Survey {survey_id}: district merge skipped ({', '.join(chosen) or 'no warehouse'}, "
+            f"{len(web_frames)} district-level Website table name(s) and "
+            f"{len(upload_frames)} uploaded table name(s)); "
             f"{state_rows} state row(s) written to dashboard_state.")
     else:
         raise MergeRequestError(
             f"Merging needs at least two sources; survey {survey_id} has "
-            f"{', '.join(chosen) or 'no warehouse'} and {len(web_frames)} Website table name(s) ticked.")
-    report_progress(f"joining {len(chosen) + len(web_frames)} source(s)")
+            f"{', '.join(chosen) or 'no warehouse'}, {len(web_frames)} Website table name(s) "
+            f"and {len(upload_frames)} uploaded table name(s) ticked.")
+    report_progress(f"joining {total_sources} source(s)")
+    places = [p for p in (web_places, upload_places) if p is not None and not p.empty]
     master_df, merge_report = web_join.join_with_web(
-        masters.get("census"), masters.get("hmis"), web_frames, places)
-    report.append(f"Survey {survey_id}: merged {', '.join(chosen + ['Website'])} on district and year.")
+        masters.get("census"), masters.get("hmis"), web_frames, places, uploads=upload_frames)
+    source_labels = (chosen
+                     + (["Website"] if web_frames else [])
+                     + (["uploads"] if upload_frames else []))
+    source_names = chosen + (["web"] if web_frames else []) + (["upload"] if upload_frames else [])
+    report.append(f"Survey {survey_id}: merged {', '.join(source_labels)} on district and year.")
     report += merge_report
-    return master_df, [], chosen + ["web"]
+    return master_df, [], source_names
 
 
 def run_merge(
@@ -163,17 +181,19 @@ def run_merge(
     survey_id = request.get("survey_id")
     join_key = request.get("join_key")
     web_tables = request.get("web_tables") or []
+    upload_tables = request.get("upload_tables") or []
 
     state_rows = 0
-    if survey_id and web_tables:
-        report_progress("writing dashboard_state")
-        state_rows = state_dashboard.build(db, survey_id, web_tables)
-        if state_rows:
-            report.append(f"Wrote {state_rows} state row(s) to dashboard_state.")
+    if survey_id and (web_tables or upload_tables):
+        if web_tables:
+            report_progress("writing dashboard_state")
+            state_rows = state_dashboard.build(db, survey_id, web_tables)
+            if state_rows:
+                report.append(f"Wrote {state_rows} state row(s) to dashboard_state.")
         try:
             master_df, parents, names = _join_with_web(
                 db, survey_id, {**request, "_state_rows": state_rows}, web_tables,
-                report, report_progress)
+                upload_tables, report, report_progress)
         except DistrictMergeSkipped as skipped:
             report.append(str(skipped))
             return None, {"dataset_id": None, "table": None, "rows": 0, "columns": 0,
@@ -210,7 +230,7 @@ def run_merge(
         names = [d.name for d in datasets]
         parents = list(dataset_ids)
 
-    if not (survey_id and web_tables):
+    if not (survey_id and (web_tables or upload_tables)):
         report_progress(f"joining {len(frames)} source(s)")
         try:
             master_df, merge_report = merge_dataframes(frames, names, join_key=join_key)
@@ -227,12 +247,6 @@ def run_merge(
     table = survey.DASHBOARD_TABLE if survey_id else None
     if survey_id:
         master_df[census_schema.SURVEY_COL] = survey_id
-        # Checked before the survey's old rows are deleted: a refused merge
-        # must leave the dashboard as it was.
-        try:
-            web_join.check_column_budget(db.connection(), master_df)
-        except web_join.WebMergeError as exc:
-            raise MergeRequestError(str(exc)) from exc
         # Progress first: on SQLite a progress update from another session
         # would wait on the write lock the delete below takes.
         report_progress("writing")

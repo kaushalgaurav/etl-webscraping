@@ -9,6 +9,10 @@ Clean rebuilds a table in its original shape, runs the same cleaning
 operations the Clean pop-up offers, then matches every place to the district
 master (scoped to the state) and turns each cell back into one row.
 Spec: docs/superpowers/specs/2026-11-05-website-warehouse-design.md §5.2-5.3.
+
+The table logic takes a `family` (web_warehouse/family.py, default Website), so uploaded
+tables (upload_*) are rebuilt, cleaned, mastered and listed by this same code. Live-feed
+branches run only for the Website family.
 """
 import uuid
 from collections import Counter
@@ -21,14 +25,14 @@ from sqlalchemy.orm import Session
 from app.constants import district_crosswalk
 from app.core.config import EXPORTS_DIR
 from app.helpers.dataframe import snake_case
-from app.models import WebClean, WebMaster, WebRaw, WebTable
+from app.models import Dataset, WebClean, WebMaster, WebRaw, WebTable
 from app.models.web_base import bulk_insert, parse_key
 from app.modules.cleaning import quality
 from app.modules.cleaning import service as cleaning
 from app.modules.scraping.scoring import parse_number
-from app.modules.web_warehouse import schema as S
 from app.modules.web_warehouse import unmatched
-from app.modules.web_warehouse.years import normalise_year
+from app.modules.web_warehouse.family import WEB, TableFamily
+from app.modules.web_warehouse.years import read_year
 
 LIST_LIMIT = 20
 # Applied here rather than by clean_dataframe: the rebuilt table carries
@@ -38,28 +42,35 @@ ROW_OPERATIONS = ("drop_duplicates", "drop_empty_rows")
 # header can collide with these, standardize_columns leaves them alone, and
 # standardize_states sees `state`.
 ROW, DISTRICT, STATE, YEAR = "row_number", "district", "state", "year"
+ROW_SPLIT = 10**9
+REBUILD_BATCH = 10_000   # raw rows read at a time
+CLEAN_BATCH = 10_000     # clean rows written at a time
 
 
-def select_tables(db: Session, survey_id: int | None, table: str | None) -> list[WebTable]:
-    query = db.query(WebTable)
+def select_tables(db: Session, survey_id: int | None, table: str | None,
+                  family: TableFamily = WEB) -> list:
+    model = family.table
+    query = db.query(model)
     if survey_id is not None:
-        query = query.filter(WebTable.survey_id == survey_id)
+        query = query.filter(model.survey_id == survey_id)
     if table is not None:
-        query = query.filter(WebTable.external_id == parse_key(table)) if parse_key(table) \
+        query = query.filter(model.external_id == parse_key(table)) if parse_key(table) \
             else query.filter(False)
-    found = query.order_by(WebTable.id).all()
+    found = query.order_by(model.id).all()
     if not found:
+        noun = family.noun
         if table is not None:
-            raise ValueError(f"Website table '{table}' not found.")
-        raise ValueError("No Website tables found." if survey_id is None
-                         else f"No Website tables found for survey {survey_id}.")
+            raise ValueError(f"{noun[0].upper()}{noun[1:]} '{table}' not found.")
+        raise ValueError(f"No {noun}s found." if survey_id is None
+                         else f"No {noun}s found for survey {survey_id}.")
     return found
 
 
-def select_tables_or_none(db: Session, survey_id: int | None, table: str) -> WebTable | None:
-    """The one Website table `table` (of `survey_id` when given), or None."""
+def select_tables_or_none(db: Session, survey_id: int | None, table: str,
+                          family: TableFamily = WEB):
+    """The one table `table` of the family (of `survey_id` when given), or None."""
     try:
-        return select_tables(db, survey_id, table)[0]
+        return select_tables(db, survey_id, table, family)[0]
     except ValueError:
         return None
 
@@ -81,7 +92,7 @@ def _blank(value) -> bool:
     return value is None or (isinstance(value, float) and pd.isna(value)) or str(value).strip() == ""
 
 
-def _indicators(headers: list[str]) -> dict[str, str]:
+def indicator_names(headers: list[str]) -> dict[str, str]:
     """Header -> snake_case indicator, unique within the table (total, total_2).
 
     The suffix keeps counting until the name is free, so "Total %", "Total"
@@ -100,7 +111,8 @@ def _indicators(headers: list[str]) -> dict[str, str]:
     return out
 
 
-def _rebuild(db: Session, table: WebTable) -> tuple[pd.DataFrame, dict[str, str], dict, list[str]]:
+def _rebuild(db: Session, table, family: TableFamily = WEB
+             ) -> tuple[pd.DataFrame, dict[str, str], dict, list[str]]:
     """The table in its original shape: (frame, {vK: header}, {(row, header): raw id},
     places with a repeated indicator).
 
@@ -110,16 +122,31 @@ def _rebuild(db: Session, table: WebTable) -> tuple[pd.DataFrame, dict[str, str]
     indicator. Two values for one place, year and indicator (Total and Rural
     rows, say) can't both be kept: the last wins and the place is reported.
     """
-    raws = (db.query(WebRaw).filter(WebRaw.web_table_id == table.id)
-            .order_by(WebRaw.row_number, WebRaw.id).all())
-    headers = list(dict.fromkeys(r.column_name for r in raws))
-    slot = {h: f"v{i}" for i, h in enumerate(headers)}
+    raw = family.raw
+    # Plain rows read in batches, never one ORM object per cell: an uploaded table may hold up to
+    # PLATFORM_UPLOAD_MAX_CELLS cells, and ORM objects took ~2 KB each (review 2026-12-16).
+    raws = db.execute(
+        select(raw.id, raw.row_number, raw.column_name, raw.place_text, raw.state_text,
+               raw.year_text, raw.value_text)
+        .where(family.table_id(raw) == table.id).order_by(raw.row_number, raw.id)
+        .execution_options(yield_per=REBUILD_BATCH))
+    slot: dict[str, str] = {}  # header -> vK, in the order headers first appear
     rows: dict = {}
+    used_rows: set[int] = set()
     raw_ids = {}
     repeated: list[str] = []
     for r in raws:
-        key = (r.place_text, r.state_text, r.year_text) if table.indicator_column else r.row_number
-        row = rows.setdefault(key, {ROW: r.row_number})
+        if r.column_name not in slot:
+            slot[r.column_name] = f"v{len(slot)}"
+        key = ((r.place_text, r.state_text, r.year_text) if table.indicator_column
+               else (r.row_number, r.year_text))
+        row = rows.get(key)
+        if row is None:
+            number = r.row_number
+            while number in used_rows:  # one source row with a value per year: a number each
+                number += ROW_SPLIT
+            used_rows.add(number)
+            row = rows[key] = {ROW: number}
         if table.place_column:
             row[DISTRICT] = r.place_text
         if table.state_column:
@@ -136,10 +163,24 @@ def _rebuild(db: Session, table: WebTable) -> tuple[pd.DataFrame, dict[str, str]
     return frame, {v: h for h, v in slot.items()}, raw_ids, repeated
 
 
+YEAR_MARK = "year|"
+
+
 def _clean_frame(frame: pd.DataFrame, operations: list[str]) -> pd.DataFrame:
     rest = [op for op in operations if op not in ROW_OPERATIONS]
+    # A year is a label, not a number: marked so number parsing can't turn 2000 into 2000.0
+    # (unreadable as a year) or blank a part year like "2024 (till April)". Placeholders ("-",
+    # "NA") stay unmarked, so normalize_nulls still empties them.
+    marked = YEAR in frame.columns
+    if marked:
+        frame = frame.assign(**{YEAR: frame[YEAR].map(
+            lambda v: v if _blank(v) or str(v).strip().lower() in cleaning.NULL_LIKE
+            else f"{YEAR_MARK}{str(v).strip()}")})
     if rest:  # an empty list would make clean_dataframe apply its defaults
         frame, _notes = cleaning.clean_dataframe(frame, rest)
+    if marked:
+        frame = frame.assign(**{YEAR: frame[YEAR].map(
+            lambda v: v[len(YEAR_MARK):] if isinstance(v, str) and v.startswith(YEAR_MARK) else v)})
     content = [c for c in frame.columns if c != ROW]
     if "drop_empty_rows" in operations and content:
         frame = frame.dropna(how="all", subset=content)
@@ -231,25 +272,38 @@ def _as_number(value):
     return value if number is None else number
 
 
-def _table_places(table: WebTable) -> quality.PlaceFinder:
-    """A Website table's places for the Clean score: its district column, in the
+def _table_places(table) -> quality.PlaceFinder:
+    """A saved table's places for the Clean score: its district column, in the
     state column's state or the table's state; total rows aren't places."""
     return lambda df: quality.district_places(
         df, STATE if table.state_column else None, DISTRICT, default_state=table.state_name,
         state_rows=False, skip=is_total_row)
 
 
-def _clean_table(db: Session, table: WebTable, operations: list[str]) -> tuple[int, dict | None]:
-    """Returns (rows written to web_clean, Clean score)."""
-    if table.kind == "feed":
+def _clean_table(db: Session, table, operations: list[str],
+                 family: TableFamily = WEB) -> tuple[int, dict | None]:
+    """Returns (rows written to the clean layer, Clean score)."""
+    if family.is_feed(table):
         return _clean_feed_table(db, table)
-    frame, slots, raw_ids, repeated = _rebuild(db, table)
-    indicators = _indicators(list(slots.values()))
+    frame, slots, raw_ids, repeated = _rebuild(db, table, family)
+    indicators = indicator_names(list(slots.values()))
     find_places = _table_places(table)
     before = quality.measure(frame.drop(columns=[ROW]), find_places)
     frame = _clean_frame(frame, operations)
 
+    # Written in batches as they're made (the old clean rows go first, in the same transaction).
+    db.query(family.clean).filter(family.table_id(family.clean) == table.id).delete(
+        synchronize_session=False)
     out: list[dict] = []
+    written = 0
+
+    def flush():
+        nonlocal out, written
+        if out:
+            bulk_insert(db.connection(), family.clean, out)
+            written += len(out)
+            out = []
+
     places: dict[str, bool] = {}  # distinct place name -> matched
     unrecognised: list[str] = []
     seen_rows: Counter = Counter()
@@ -262,7 +316,7 @@ def _clean_table(db: Session, table: WebTable, operations: list[str]) -> tuple[i
         if table.year:
             year = table.year
         else:
-            year = normalise_year(record.get(YEAR))
+            year = read_year(record.get(YEAR))
             text = record.get(YEAR)
             if year is None and not _blank(text) and str(text) not in unrecognised:
                 unrecognised.append(str(text))
@@ -286,9 +340,12 @@ def _clean_table(db: Session, table: WebTable, operations: list[str]) -> tuple[i
             raw_id = raw_ids.get((row_number, header))
             if raw_id is None:  # a long table's place without this indicator
                 continue
-            out.append({"survey_id": table.survey_id, "web_table_id": table.id,
+            out.append({"survey_id": table.survey_id, family.id_column: table.id,
                         "raw_id": raw_id, **geo, "year": year,
                         "indicator": indicators[header], "value": parse_number(record.get(slot))})
+        if len(out) >= CLEAN_BATCH:
+            flush()
+    flush()
 
     duplicates = list(dict.fromkeys(
         [name for (_u, _y, name), n in seen_rows.items() if n > 1] + [p for p in repeated if p]))
@@ -299,8 +356,6 @@ def _clean_table(db: Session, table: WebTable, operations: list[str]) -> tuple[i
         stored = stored[~stored[DISTRICT].map(lambda d: not _blank(d) and is_total_row(str(d).strip()))]
     stored = stored.assign(**{c: stored[c].map(_as_number) for c in stored.columns if c in slots})
     after = quality.measure(stored, find_places)
-    db.query(WebClean).filter(WebClean.web_table_id == table.id).delete(synchronize_session=False)
-    bulk_insert(db.connection(), WebClean, out)
     table.status = "cleaned"
     table.match_summary = {
         "matched": sum(places.values()),
@@ -312,21 +367,21 @@ def _clean_table(db: Session, table: WebTable, operations: list[str]) -> tuple[i
     }
     db.commit()
     score = quality.score(before, after)
-    quality.record(db, "web", table.survey_id, score, web_table_id=table.id)
-    return len(out), score
+    quality.record(db, family.connector, table.survey_id, score, **{family.id_column: table.id})
+    return written, score
 
 
 def build_clean(db: Session, operations: list[str] | None = None, survey_id: int | None = None,
-                table: str | None = None) -> dict:
-    """web_raw -> web_clean for the survey's Website tables, or just `table`."""
+                table: str | None = None, family: TableFamily = WEB) -> dict:
+    """raw -> clean for the survey's tables of the family, or just `table`."""
     ops = list(operations or cleaning.WAREHOUSE_OPERATIONS)
     _check_operations(ops)
     results = []
-    for web_table in select_tables(db, survey_id, table):
-        rows, score = _clean_table(db, web_table, ops)
-        results.append({"web_table_id": web_table.key, "name": web_table.name, "rows": rows,
-                        "match_summary": web_table.match_summary, "quality": score})
-    return {"table": S.CLEAN, "survey_id": survey_id, "rows": sum(r["rows"] for r in results),
+    for saved in select_tables(db, survey_id, table, family):
+        rows, score = _clean_table(db, saved, ops, family)
+        results.append({family.id_column: saved.key, "name": saved.name, "rows": rows,
+                        "match_summary": saved.match_summary, "quality": score})
+    return {"table": family.schema.CLEAN, "survey_id": survey_id, "rows": sum(r["rows"] for r in results),
             "tables": results}
 
 
@@ -381,26 +436,29 @@ def _parts_value(found: list, kind: str | None) -> float | None:
     separately since 2011 (2026-12-09: "Jaipur" 1,408,679 + "Jaipur (Gramin)" 131 cards; the
     master kept whichever came last). A count is their sum; a rate can't be added, so it is
     the place named as the district itself, else none (never guessed)."""
+    # A place the snapshot lists twice is one place (the last row wins), not two parts.
+    found = list({" ".join(str(place or "").lower().split()): (c, place) for c, place in found}.values())
     if kind == "count":
         return float(sum(c.value for c, _ in found))
     own = [c.value for c, place in found if _same_name(place, c.district_name)]
     return own[0] if len(own) == 1 else None
 
 
-def _master_rows(db: Session, table: WebTable) -> list[dict]:
+def _master_rows(db: Session, table, family: TableFamily = WEB) -> list[dict]:
     """Matched rows with a year and a value; per district + year + indicator the
     one from the latest source row wins."""
-    if table.kind == "feed":
+    if family.is_feed(table):
         return _feed_master_rows(db, table)
-    rows = (db.query(WebClean, WebRaw.row_number)
-            .outerjoin(WebRaw, WebRaw.id == WebClean.raw_id)
-            .filter(WebClean.web_table_id == table.id, WebClean.matched.is_(True),
-                    WebClean.year.is_not(None), WebClean.value.is_not(None))
-            .order_by(WebRaw.row_number, WebClean.id).all())
+    clean_m, raw_m = family.clean, family.raw
+    rows = (db.query(clean_m, raw_m.row_number)
+            .outerjoin(raw_m, raw_m.id == clean_m.raw_id)
+            .filter(family.table_id(clean_m) == table.id, clean_m.matched.is_(True),
+                    clean_m.year.is_not(None), clean_m.value.is_not(None))
+            .order_by(raw_m.row_number, clean_m.id).all())
     latest: dict[tuple, dict] = {}
     for clean, _row in rows:
         latest[(clean.unique_id, clean.year, clean.indicator)] = {
-            "survey_id": table.survey_id, "web_table_id": table.id,
+            "survey_id": table.survey_id, family.id_column: table.id,
             "state_name": clean.state_name, "state_id": clean.state_id,
             "district_name": clean.district_name, "district_id": clean.district_id,
             "unique_id": clean.unique_id, "year": clean.year,
@@ -409,48 +467,52 @@ def _master_rows(db: Session, table: WebTable) -> list[dict]:
     return list(latest.values())
 
 
-def build_master(db: Session, survey_id: int | None = None, table: str | None = None) -> dict:
-    """web_clean -> web_master for the cleaned tables; tables not cleaned are skipped.
+def build_master(db: Session, survey_id: int | None = None, table: str | None = None,
+                 family: TableFamily = WEB) -> dict:
+    """clean -> master for the family's cleaned tables; tables not cleaned are skipped.
     A live feed saved again since its last clean is cleaned first: its clean step
     has no choices and only reads the new snapshot."""
     results, skipped = [], []
-    for web_table in select_tables(db, survey_id, table):
-        if web_table.kind == "feed" and web_table.status != "cleaned":
-            _clean_feed_table(db, web_table)  # its score is saved there
-        db.query(WebMaster).filter(WebMaster.web_table_id == web_table.id).delete(
+    for saved in select_tables(db, survey_id, table, family):
+        if family.is_feed(saved) and saved.status != "cleaned":
+            _clean_feed_table(db, saved)  # its score is saved there
+        db.query(family.master).filter(family.table_id(family.master) == saved.id).delete(
             synchronize_session=False)
-        if web_table.status != "cleaned":
-            skipped.append(web_table.name)
+        if saved.status != "cleaned":
+            skipped.append(saved.name)
             db.commit()
             continue
-        rows = _master_rows(db, web_table)
-        bulk_insert(db.connection(), WebMaster, rows)
+        rows = _master_rows(db, saved, family)
+        bulk_insert(db.connection(), family.master, rows)
         db.commit()
-        results.append({"web_table_id": web_table.key, "name": web_table.name, "rows": len(rows)})
-    return {"table": S.MASTER, "survey_id": survey_id, "rows": sum(r["rows"] for r in results),
+        results.append({family.id_column: saved.key, "name": saved.name, "rows": len(rows)})
+    return {"table": family.schema.MASTER, "survey_id": survey_id, "rows": sum(r["rows"] for r in results),
             "tables": results, "skipped": skipped}
 
 
 # Reads -----------------------------------------------------------------------
-def _counts(db: Session, model, column, ids: list[int]) -> dict[int, int]:
+def _counts(db: Session, model, column, ids: list[int], family: TableFamily = WEB) -> dict[int, int]:
     if not ids:
         return {}
-    query = db.query(model.web_table_id, func.count(column)).filter(model.web_table_id.in_(ids))
-    return dict(query.group_by(model.web_table_id).all())
+    table_id = family.table_id(model)
+    query = db.query(table_id, func.count(column)).filter(table_id.in_(ids))
+    return dict(query.group_by(table_id).all())
 
 
-def _matched_counts(db: Session, ids: list[int], with_year: bool) -> dict[int, int]:
+def _matched_counts(db: Session, ids: list[int], with_year: bool,
+                    family: TableFamily = WEB) -> dict[int, int]:
     """Clean rows per table that matched a district (and, if asked, have a year)."""
     if not ids:
         return {}
-    query = db.query(WebClean.web_table_id, func.count(WebClean.id)).filter(
-        WebClean.web_table_id.in_(ids), WebClean.matched.is_(True))
+    clean, table_id = family.clean, family.table_id(family.clean)
+    query = db.query(table_id, func.count(clean.id)).filter(
+        table_id.in_(ids), clean.matched.is_(True))
     if with_year:
-        query = query.filter(WebClean.year.is_not(None))
-    return dict(query.group_by(WebClean.web_table_id).all())
+        query = query.filter(clean.year.is_not(None))
+    return dict(query.group_by(table_id).all())
 
 
-def _reason(table: WebTable, matched: int, with_year: int) -> str | None:
+def _reason(table, matched: int, with_year: int) -> str | None:
     if not table.place_column:
         return "no district column"
     if table.status != "cleaned":
@@ -472,34 +534,50 @@ def _feed_levels(db: Session, ids: list[int]) -> dict[int, list[str]]:
     return {k: sorted(v, key=["state", "district"].index) for k, v in out.items()}
 
 
-def list_tables(db: Session, survey_id: int) -> list[dict]:
-    """A survey's Website tables, for the Fetched Data rows and the Merge tick boxes."""
-    tables = db.query(WebTable).filter(WebTable.survey_id == survey_id).order_by(WebTable.id).all()
+def list_table_rows(db: Session, survey_id: int, family: TableFamily = WEB) -> list[tuple]:
+    """A survey's tables of the family, each with what every tables list shows:
+    (table, {rows, values, mergeable, reason, quality})."""
+    tables = (db.query(family.table).filter(family.table.survey_id == survey_id)
+              .order_by(family.table.id).all())
     ids = [t.id for t in tables]
-    values = _counts(db, WebRaw, WebRaw.id, ids)
-    rows = _counts(db, WebRaw, func.distinct(WebRaw.row_number), ids)
-    matched = _matched_counts(db, ids, with_year=False)
-    with_year = _matched_counts(db, ids, with_year=True)
-    levels = _feed_levels(db, ids)
-    scores = quality.latest_per_table(db, ids)
-    latest = dict(db.query(WebRaw.web_table_id, func.max(WebRaw.as_of))
-                  .filter(WebRaw.web_table_id.in_(ids)).group_by(WebRaw.web_table_id).all()) if ids else {}
+    raw = family.raw
+    values = _counts(db, raw, raw.id, ids, family)
+    rows = _counts(db, raw, func.distinct(raw.row_number), ids, family)
+    matched = _matched_counts(db, ids, False, family)
+    with_year = _matched_counts(db, ids, True, family)
+    scores = quality.latest_per_table(db, ids, column=family.id_column)
     out = []
     for t in tables:
         reason = _reason(t, matched.get(t.id, 0), with_year.get(t.id, 0))
-        if t.kind == "feed":  # state rows go to dashboard_state, district rows to the merge
+        if family.is_feed(t):  # state rows go to dashboard_state, district rows to the merge
             reason = ("not cleaned" if t.status != "cleaned"
                       else None if matched.get(t.id) else "no place matched")
+        out.append((t, {"rows": rows.get(t.id, 0), "values": values.get(t.id, 0),
+                        "mergeable": reason is None, "reason": reason,
+                        "quality": scores.get(t.id)}))
+    return out
+
+
+def list_tables(db: Session, survey_id: int) -> list[dict]:
+    """A survey's Website tables, for the Fetched Data rows and the Merge tick boxes."""
+    listed = list_table_rows(db, survey_id)
+    ids = [t.id for t, _ in listed]
+    levels = _feed_levels(db, ids)
+    latest = dict(db.query(WebRaw.web_table_id, func.max(WebRaw.as_of))
+                  .filter(WebRaw.web_table_id.in_(ids)).group_by(WebRaw.web_table_id).all()) if ids else {}
+    out = []
+    for t, shown in listed:
         out.append({
             "web_table_id": t.key, "name": t.name, "page_url": t.page_url,
             "state_name": t.state_name, "state_column": t.state_column,
             "year": t.year, "year_column": t.year_column,
             "indicator_column": t.indicator_column, "status": t.status,
-            "rows": rows.get(t.id, 0), "values": values.get(t.id, 0),
-            "match_summary": t.match_summary, "mergeable": reason is None, "reason": reason,
+            "rows": shown["rows"], "values": shown["values"],
+            "match_summary": t.match_summary, "mergeable": shown["mergeable"],
+            "reason": shown["reason"],
             "kind": t.kind, "levels": levels.get(t.id, []), "indicators": t.indicator_meta,
             "latest_as_of": latest[t.id].isoformat() if latest.get(t.id) else None,
-            "quality": scores.get(t.id),
+            "quality": shown["quality"],
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         })
@@ -536,25 +614,46 @@ def rename_stored_figures(db: Session, table: WebTable, old_meta: dict, new_meta
                     .update({model.indicator: dst}, synchronize_session=False)
 
 
+def find_table(db: Session, key: str, family: TableFamily = WEB):
+    """The family's table whose key is `key` (TableNotFound if none)."""
+    model = family.table
+    table = db.query(model).filter(model.external_id == parse_key(key)).one_or_none() \
+        if parse_key(key) else None
+    if table is None:
+        raise TableNotFound(key)
+    return table
+
+
+def checked_name(db: Session, table, name: str, family: TableFamily = WEB) -> str:
+    """A new table name, trimmed; refused when empty or another table of the survey has it."""
+    name = name.strip()
+    if not name:
+        raise ValueError("The name can't be empty.")
+    model = family.table
+    taken = db.query(model).filter(model.survey_id == table.survey_id, model.id != table.id,
+                                   func.lower(model.name) == name.lower()).first()
+    if taken is not None:
+        raise NameTaken(f"Another table in this survey is already called '{taken.name}'.")
+    return name
+
+
+def set_name(db: Session, table, name: str) -> None:
+    """The table's new name, also on its record card. Does not commit."""
+    table.name = name
+    card = db.get(Dataset, table.dataset_id) if table.dataset_id else None
+    if card is not None:
+        card.name = name
+
+
 def rename_table(db: Session, key: str, *, name: str | None = None,
                  indicators: dict[str, dict] | None = None) -> dict:
     """Rename a Website table and, for a live feed, its figures. A figure's name
     is stored on every snapshot row, so raw, clean and master are renamed with
     it in one commit. The merged dashboard keeps the old column names until the
     next merge."""
-    table = db.query(WebTable).filter(WebTable.external_id == parse_key(key)).one_or_none() \
-        if parse_key(key) else None
-    if table is None:
-        raise TableNotFound(key)
+    table = find_table(db, key)
     if name is not None:
-        name = name.strip()
-        if not name:
-            raise ValueError("The name can't be empty.")
-        taken = db.query(WebTable).filter(WebTable.survey_id == table.survey_id,
-                                          WebTable.id != table.id,
-                                          func.lower(WebTable.name) == name.lower()).first()
-        if taken is not None:
-            raise NameTaken(f"Another table in this survey is already called '{taken.name}'.")
+        name = checked_name(db, table, name)
     meta = {f: dict(m) for f, m in (table.indicator_meta or {}).items()}
     if indicators:
         if table.kind != "feed":
@@ -581,12 +680,7 @@ def rename_table(db: Session, key: str, *, name: str | None = None,
         rename_stored_figures(db, table, table.indicator_meta or {}, meta)
         table.indicator_meta = meta
     if name is not None:
-        table.name = name
-        if table.dataset_id:
-            from app.models import Dataset
-            card = db.get(Dataset, table.dataset_id)
-            if card is not None:
-                card.name = name
+        set_name(db, table, name)
     db.commit()
     return {"web_table_id": table.key, "name": table.name, "indicators": table.indicator_meta,
             "note": "Renamed. Merge again so the dashboard columns use the new names "
@@ -618,44 +712,43 @@ def state_values(db: Session, survey_id: int, *, indicator: str | None = None,
     return out
 
 
-_MODELS = {S.RAW: WebRaw, S.CLEAN: WebClean, S.MASTER: WebMaster}
-
-
-def summary(db: Session, survey_id: int | None = None) -> dict:
-    """Row counts per layer, plus how many Website tables there are."""
+def summary(db: Session, survey_id: int | None = None, family: TableFamily = WEB) -> dict:
+    """Row counts per layer, plus how many tables of the family there are."""
     out: dict = {}
-    for layer, model in _MODELS.items():
+    for layer, model in family.layers.items():
         query = db.query(func.count(model.id))
         if survey_id is not None:
             query = query.filter(model.survey_id == survey_id)
         out[layer] = {"rows": int(query.scalar() or 0), "survey_id": survey_id}
-    tables = db.query(func.count(WebTable.id))
+    tables = db.query(func.count(family.table.id))
     if survey_id is not None:
-        tables = tables.filter(WebTable.survey_id == survey_id)
+        tables = tables.filter(family.table.survey_id == survey_id)
     out["tables"] = int(tables.scalar() or 0)
     return out
 
 
-def layer_ids_for_datasets(db: Session, dataset_ids: list[str]) -> list[int]:
-    """The web_tables ids behind these record cards (what a layer row is scoped by)."""
+def layer_ids_for_datasets(db: Session, dataset_ids: list[str],
+                           family: TableFamily = WEB) -> list[int]:
+    """The saved tables' ids behind these record cards (what a layer row is scoped by)."""
     if not dataset_ids:
         return []
-    return [i for (i,) in db.query(WebTable.id).filter(WebTable.dataset_id.in_(dataset_ids))]
+    return [i for (i,) in db.query(family.table.id).filter(family.table.dataset_id.in_(dataset_ids))]
 
 
 def export_layer(db: Session, layer: str, out_dir: Path | None = None,
-                 dataset_ids: list[str] | None = None, survey_id: int | None = None) -> dict:
+                 dataset_ids: list[str] | None = None, survey_id: int | None = None,
+                 family: TableFamily = WEB) -> dict:
     """One layer as CSV (UTF-8 with BOM, so Excel shows Indian place names)."""
-    if layer not in _MODELS:
-        raise ValueError(f"Unknown layer '{layer}'. Use one of: {', '.join(S.LAYERS)}")
-    model = _MODELS[layer]
+    if layer not in family.layers:
+        raise ValueError(f"Unknown layer '{layer}'. Use one of: {', '.join(family.schema.LAYERS)}")
+    model = family.layers[layer]
     query = select(model.__table__)
     if survey_id is not None:
         query = query.where(model.survey_id == survey_id)
     if dataset_ids:
-        query = query.where(model.web_table_id.in_(layer_ids_for_datasets(db, dataset_ids)))
+        query = query.where(family.table_id(model).in_(layer_ids_for_datasets(db, dataset_ids, family)))
     frame = pd.read_sql_query(query.order_by(model.id), db.connection())
-    out = Path(out_dir) if out_dir else EXPORTS_DIR / "web" / layer
+    out = Path(out_dir) if out_dir else EXPORTS_DIR / family.export_folder / layer
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{layer}__survey_{survey_id if survey_id is not None else 'all'}.csv"
     path.write_bytes(frame.to_csv(index=False).encode("utf-8-sig"))

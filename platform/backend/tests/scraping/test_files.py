@@ -285,3 +285,20 @@ def test_record_arrays_keeps_one_key_rows_that_are_not_wrappers():
     # rows under different keys aren't one wrapper: left as they are
     mixed = [{"a": {"p": 1, "q": 2}}, {"b": {"p": 3, "q": 4}}]
     assert list(files.record_arrays({"x": mixed})) == [("$.x", mixed)]
+
+
+# ---- 2026-12-16 (branch review): an uploaded workbook can't take the server's memory ----
+
+def test_a_workbook_too_big_unpacked_is_not_read(monkeypatch):
+    content = xlsx({"Beds": [["District", "Beds"]] + [[f"D{i}", i] for i in range(2000)]})
+    monkeypatch.setattr(settings, "scrape_zip_max_mb", 0)   # nothing may be unpacked
+    out = read(content, "big.xlsx")
+    assert out.tables == [] and "too_big" in out.flags
+    assert "too big" in out.description
+
+
+def test_a_sheet_is_read_no_further_than_the_row_cap(monkeypatch):
+    monkeypatch.setattr(settings, "scrape_max_rows", 3)
+    content = xlsx({"Beds": [["District", "Beds"]] + [[f"D{i}", i] for i in range(10)]})
+    out = read(content, "rows.xlsx")
+    assert len(out.tables[0].df) == 4  # one past the cap, so staging still says "truncated"

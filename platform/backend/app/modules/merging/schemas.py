@@ -37,6 +37,14 @@ class MergeRequest(BaseModel):
                     "Their columns are named `web_<table name>_<indicator>`.",
         examples=[["c3d4…", "e5f6…"]],
     )
+    upload_tables: list[str] | None = Field(
+        default=None,
+        description="Uploaded tables to merge (their upload_table_id from "
+                    "GET /warehouse/upload/tables). Needs survey_id. They join HMIS on district "
+                    "and year, Census on district. Their columns are named "
+                    "`upload_<table>_<indicator>`.",
+        examples=[["a1b2…"]],
+    )
     join_key: str | None = Field(
         default=None,
         description="Column or canonical field name (e.g. 'district'); resolved per dataset.",
@@ -46,10 +54,12 @@ class MergeRequest(BaseModel):
 
     @model_validator(mode="after")
     def _one_way_or_the_other(self):
-        if not self.survey_id and not self.dataset_ids:
-            raise ValueError("Pass survey_id (with optional connectors) or dataset_ids.")
         if self.web_tables and not self.survey_id:
             raise ValueError("web_tables needs survey_id.")
+        if self.upload_tables and not self.survey_id:
+            raise ValueError("upload_tables needs survey_id.")
+        if not self.survey_id and not self.dataset_ids:
+            raise ValueError("Pass survey_id (with optional connectors) or dataset_ids.")
         return self
 
     model_config = {

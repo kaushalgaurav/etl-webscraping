@@ -12,18 +12,21 @@ Dashboard figure. The model calls run as background jobs (202 + GET /jobs/{id}).
 """
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.constants.kpi_catalog import load_catalog
 from app.db.session import get_db
 from app.modules.kpi import dynamic, explorer, indicators
+from app.core import access
 from app.core.api_docs import errors
 from app.models import Dataset, Job, KpiRequest
 from app.modules.agent import limits
 from app.modules.jobs import service as jobs
-from app.modules.kpi import suggestions
+from app.modules.dashboard_report.summary import SummaryError
+from app.modules.kpi import (suggestions, survey_figures, template_corrections, template_store,
+                             template_view)
 from app.modules.kpi.service import (WEB_SOURCE, AggregateDimension, AggregateKpi,  # noqa: F401
                                       AggregateSource, KpiAggregateRequest,
                                       aggregate_for_survey, execute_proposal,
@@ -65,8 +68,9 @@ class KpiComputeRequest(BaseModel):
     )
     themes: list[str] | None = Field(
         default=None,
-        description="Limit to these template themes, e.g. ['Demographic','RMNCH']. "
-                    "Omit for all 227 indicators.",
+        description="Limit to these template themes, e.g. ['Demographic','RMNCH']; themes this "
+                    "survey's data doesn't support are skipped and named in `notes`. Omit for "
+                    "every supported theme.",
         examples=[["Demographic", "RMNCH"]],
     )
     shape: Literal["long", "wide"] = Field(
@@ -299,6 +303,13 @@ def remove_kpi(kpi_id: str, survey_id: int = Query(examples=[101]), db: Session 
     return Response(status_code=204)
 
 
+def _key_figures(db: Session, survey_id: int) -> list[dict]:
+    try:
+        return survey_figures.key_figures(db, survey_id)
+    except SummaryError:          # merged rows the Dashboard can't read yet: the 28 still answer
+        return []
+
+
 @router.get("/dashboard")
 def dashboard_kpis(
     survey_id: int = Query(description="Which survey's merged rows to compute over."),
@@ -326,6 +337,12 @@ def dashboard_kpis(
     `scope_text` (All India, or the survey's only state; the default period, else the
     latest one with a value), so it matches the Dashboard. One whose figures a later
     merge no longer has is `available: false` with the `reason`.
+
+    `key_figures`: this survey's own key figures, from any source (the Dashboard KPIs tab's
+    new list; `kpis` stays the fixed 28 until the portal switches). In order: the
+    Dashboard's cards (Configure's, else its default six), the other named figures, derived
+    rates, added KPIs; hidden figures left out. Same row fields as `GET /kpi/indicators`,
+    with the Dashboard's own numbers.
     """
     try:
         df = survey.load_dashboard(db, survey_id)
@@ -334,7 +351,8 @@ def dashboard_kpis(
 
     result = indicators.dashboard_snapshot(df)
     payload = {"survey_id": survey_id, "places": int(df.shape[0]), **result,
-               "added": suggestions.dashboard_rows(db, survey_id)}
+               "added": suggestions.dashboard_rows(db, survey_id),
+               "key_figures": _key_figures(db, survey_id)}
     if by_place:
         payload["by_place"] = indicators.dashboard_by_place(df)
     return payload
@@ -392,14 +410,19 @@ def kpi_dimensions(body: KpiDimensionsRequest, db: Session = Depends(get_db)) ->
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.get("/catalog")
+@router.get("/catalog", responses=errors(e404="The survey has nothing merged."))
 def kpi_catalog(
     theme: str | None = Query(default=None, description="Filter to one theme."),
     status: str | None = Query(
         default=None,
         description="computed | proxy | unavailable — filter by whether we can "
-                    "answer the indicator from ingested data.",
+                    "answer the indicator (with `survey_id`: from this survey's data).",
     ),
+    survey_id: int | None = Query(
+        default=None,
+        description="Count for this survey: only the themes its data supports, by its coverage.",
+    ),
+    db: Session = Depends(get_db),
 ) -> dict:
     """The 227 Key Performance Indicators of the report template.
 
@@ -413,7 +436,16 @@ def kpi_catalog(
       and labelled so a facility-reported rate is never mistaken for a
       household-survey one.
     * `unavailable` — nothing ingested answers it; `reason` says what is missing.
+
+    **With `survey_id`** (the theme table of one survey): `by_theme` holds only the themes this
+    survey's data can fill at least one indicator of, each `{computed: recipe + matched, proxy,
+    unavailable: not_in_survey + unavailable, detail: {recipe, matched, proxy, not_in_survey,
+    unavailable}}`; `indicators` only those themes' indicators, each with `coverage` and `reason`
+    (as `GET /kpi/template`); `status` filters on the same three labels; `note` when no theme is
+    supported. Place-name rows (State, District) are not counted.
     """
+    if survey_id is not None:
+        return _survey_catalog(db, survey_id, theme, status)
     entries = load_catalog()
     if theme:
         entries = [e for e in entries if e["theme"].lower() == theme.lower()]
@@ -442,30 +474,172 @@ def kpi_catalog(
     }
 
 
-@router.post("/compute")
-def compute_kpis(body: KpiComputeRequest, db: Session = Depends(get_db)) -> dict:
-    """Compute the template's indicators for a survey, district by district.
+def _survey_catalog(db: Session, survey_id: int, theme: str | None, status: str | None) -> dict:
+    try:
+        cv = template_view.covers(db, survey_id)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    by_theme = template_view.theme_counts(cv.items)
+    entries = {e["id"]: e for e in load_catalog()}
+    rows = [c.row for c in cv.items if not c.identity and c.row["theme"] in by_theme]
+    total = len(rows)
+    if theme:
+        rows = [r for r in rows if r["theme"].lower() == theme.lower()]
+    if status:
+        rows = [r for r in rows if template_view.survey_status(r["coverage"]) == status.lower()]
+    out = {
+        "survey_id": survey_id, "total": total, "returned": len(rows), "by_theme": by_theme,
+        "indicators": [
+            {"id": r["id"], "theme": r["theme"], "name": r["name"], "definition": r["definition"],
+             "unit": entries[r["id"]]["unit"], "status": r["status"], "basis": entries[r["id"]]["basis"],
+             "template_source": r["template_source"], "coverage": r["coverage"],
+             "reason": r["reason"] or entries[r["id"]].get("reason")}
+            for r in rows
+        ],
+    }
+    if not by_theme:
+        out["note"] = template_view.NO_THEMES
+    return out
 
-    Deterministic: every value comes from a declared formula over
-    `dashboard_master` — no model is involved, so the same survey always gives
-    the same numbers. `shape=wide` returns one row per district with an
-    indicator per column, which is the layout the template's sheets use.
+
+@router.get("/indicators", responses=errors(e404="The survey has nothing merged."))
+def survey_indicators(
+    survey_id: int = Query(description="Which survey's merged data to list.", examples=[101]),
+    theme: str | None = Query(default=None, description="Only this theme."),
+    source: str | None = Query(default=None, description="Only figures whose `source` starts with "
+                               "this, e.g. `Website`, `Uploaded file`, `HMIS`, `Census`."),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Every figure this survey has, from any source (Census, HMIS, Website tables, uploaded
+    files, live feeds, added KPIs), grouped by theme: the Template Indicators tab's
+    "This survey's indicators" view. Figures hidden in the Dashboard's Configure are left out.
+
+    The names, themes and numbers are the Dashboard's own: `value` is for `scope_text`
+    (All India, or the survey's only state; the Dashboard's default period, else the latest
+    period with a value). Nothing here is "unavailable": a figure with no value in any period
+    has `value: null` and a `reason`.
+
+    `{survey_id, themes: {theme: count}, indicators: [{figure_id, key, name, theme, unit, kind,
+    direction, source, formula, meaning, value, value_text, scope_text, available, reason?,
+    data_quality_flag?}]}`.
     """
     try:
-        df = survey.load_dashboard(db, body.survey_id)
-    except survey.SurveyMergeError as exc:
+        return survey_figures.indicators(db, survey_id, theme=theme, source=source)
+    except SummaryError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    try:
-        result = indicators.compute(df, themes=body.themes)
-    except indicators.IndicatorError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    payload = {"survey_id": body.survey_id, **result}
-    if body.shape == "wide":
-        payload["rows"] = indicators.wide(result["values"])
-        del payload["values"]
-    return payload
+@router.get("/template", responses=errors(e404="The survey has nothing merged."))
+def survey_template(
+    survey_id: int = Query(description="Which survey's coverage to show.", examples=[101]),
+    theme: str | None = Query(default=None, description="Only this template theme."),
+    coverage: Literal["recipe", "proxy", "matched", "not_in_survey", "unavailable"] | None = Query(
+        default=None, description="Only indicators covered this way."),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Sambodhi's 227 template indicators, each saying how *this survey* covers it: the
+    Template Indicators tab's "Sambodhi template" view.
+
+    `coverage`: `recipe` (the fixed Census/HMIS recipe, and this survey has its columns),
+    `proxy` (the recipe's HMIS stand-in for a survey we don't hold), `matched` (a figure of
+    this survey from any source, found by the rules, the assistant or a person: `match` says
+    which and how), `not_in_survey` (a recipe or match exists but this survey lacks the data:
+    `reason`), `unavailable` (nothing answers it: `reason`). A person's match beats the recipe;
+    a match from the survey round the indicator names (an NFHS-5 file for an NFHS-5 indicator)
+    beats the HMIS proxy. `value` is the Dashboard's own (All India or the survey's only state;
+    a matched figure at the indicator's own year when it has it), for `scope_text`;
+    `year_note` says when the value is for another year than the indicator names.
+
+    `{survey_id, summary: {theme: {coverage: n}}, indicators: [{id, theme, name, definition,
+    template_source, status, coverage, unit, value, value_text, scope_text, match: {figure_id,
+    figure_label, source, how, evidence} | null, year_note, reason}], warning?}`. `warning`
+    when the matches table is missing (migration not applied): recipes only.
+    """
+    try:
+        return template_view.template(db, survey_id, theme=theme, coverage=coverage)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+class TemplateCorrection(BaseModel):
+    survey_id: int = Field(examples=[101])
+    indicator_id: str = Field(description="A template indicator's `id` (from `GET /kpi/template`).")
+    figure_id: str | None = Field(
+        description="A figure of this survey (`figure_id` from `GET /kpi/indicators`) = use this one; "
+                    "`null` = the current match is wrong (no run gives that figure back); "
+                    '`"auto"` = forget the corrections, the next run decides.')
+
+
+@router.patch("/template/matches",
+              responses=errors(e404="No such indicator, or the figure isn't in this survey; or nothing merged.",
+                               e409="`null` sent but the indicator has no match to mark wrong.",
+                               e503="The dash_template_matches migration isn't applied."))
+def correct_template_match(body: TemplateCorrection, request: Request,
+                           db: Session = Depends(get_db)) -> dict:
+    """Correct how a template indicator is covered in this survey (Wrong match / Pick another
+    column / back to automatic). A person's choice beats the fixed recipe and is never
+    overwritten by a run; it survives re-merges and table renames. Answers the indicator's
+    row as `GET /kpi/template` gives it."""
+    caller = access.caller_of(request)
+    try:
+        return template_corrections.correct(db, body.survey_id, body.indicator_id, body.figure_id,
+                                            user=caller.sub if caller else None)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except template_corrections.NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except template_corrections.NothingToReject as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except template_store.TableMissing as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+class TemplateMatchRequest(BaseModel):
+    survey_id: int = Field(description="Which survey to match template indicators for.", examples=[101])
+
+
+@router.post("/template/match", status_code=202,
+             responses=errors(e404="The survey has nothing merged."))
+def rerun_template_match(body: TemplateMatchRequest, db: Session = Depends(get_db)) -> dict:
+    """Match Sambodhi's template indicators to this survey's figures again (it also runs by
+    itself after every merge). Rules first (same name and kind of number), then the assistant
+    for what's left: it sees names only, never values, and every answer is checked (no clash
+    of kind or survey round). A person's choices are kept.
+
+    Job `kpi_template_match`; `result` = `{request, rule, assistant, stored, kept_person,
+    unmatched, ai_calls, fingerprint}`.
+    """ + _JOB_NOTE
+    _merge_dataset(db, body.survey_id)
+    from app.modules.kpi import template_job
+    try:
+        limits.check_tokens(db)
+    except limits.LimitReached as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    template_job.enqueue(db, body.survey_id)
+    job = (db.query(Job).filter(Job.job_type == template_job.JOB_TYPE, Job.survey_id == body.survey_id)
+           .order_by(Job.created_at.desc()).first())
+    return {"job_id": job.id, "status": job.status}
+
+
+@router.post("/compute", responses=errors(e404="The survey has nothing merged."))
+def compute_kpis(body: KpiComputeRequest, db: Session = Depends(get_db)) -> dict:
+    """Sambodhi's template indicators for this survey, place by place.
+
+    The columns are the indicators this survey covers (a fixed Census/HMIS method, an HMIS
+    stand-in, or a matched figure from any source: see `GET /kpi/template`), only in the themes
+    its data supports. Each value is the Dashboard's number for that district (or state, when the
+    survey has only state rows: `level`), at the period `columns[].scope_text` names; a matched
+    figure from another year than the template asks for carries `year_note`. No model is
+    involved. `shape=wide` returns one row per place with an indicator per column, the layout
+    the template's sheets use. Themes this survey's data doesn't support are skipped and named in
+    `notes`; `summary` counts like `GET /kpi/catalog?survey_id=` (computed = recipe + matched,
+    unavailable = not_in_survey + unavailable, `detail` by coverage).
+    """
+    from app.modules.kpi import compute_view
+    try:
+        return compute_view.compute(db, body.survey_id, body.themes, body.shape)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("")

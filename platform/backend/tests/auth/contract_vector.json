@@ -1,0 +1,29 @@
+{
+  "_comment": "TEST ONLY key and note for docs/service-auth-contract.md; never use in production.",
+  "kid": "test-contract",
+  "public_key": "zf3SvRLvKr8xuWuY74QI5vKRy7B2iolkwVaxg8shu9I=",
+  "laravel_private_key_test_only": "semOfI5hMz1rOqVAydakZfAup7hzlivFSa0SnhkBuvjN/dK9Eu8qvzG5a5jvhAjm8pHLsHaKiWTBVrGDyyG70g==",
+  "now": 1797000000,
+  "claims": {
+    "iss": "nimbli-portal",
+    "aud": "etl",
+    "sub": "113",
+    "role": "user",
+    "survey": 636,
+    "access": "view",
+    "partner": null,
+    "iat": 1797000000,
+    "exp": 1797000060,
+    "jti": "6f1c2a9e-3b7d-4e58-9a10-2c4d8e7f5b31"
+  },
+  "note": "eyJhbGciOiJFZERTQSIsImtpZCI6InRlc3QtY29udHJhY3QiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJuaW1ibGktcG9ydGFsIiwiYXVkIjoiZXRsIiwic3ViIjoiMTEzIiwicm9sZSI6InVzZXIiLCJzdXJ2ZXkiOjYzNiwiYWNjZXNzIjoidmlldyIsInBhcnRuZXIiOm51bGwsImlhdCI6MTc5NzAwMDAwMCwiZXhwIjoxNzk3MDAwMDYwLCJqdGkiOiI2ZjFjMmE5ZS0zYjdkLTRlNTgtOWExMC0yYzRkOGU3ZjViMzEifQ.Z-RS4KLHqP_uP9xmiho72eYAJ7XHAA4bQdqaxRbAoy98U1xyMdJU13EPfDyeWJVQjIBLDaum7H7fCjAxxnV0Bw",
+  "caller": {
+    "sub": "113",
+    "role": "user",
+    "survey": 636,
+    "access": "view",
+    "jti": "6f1c2a9e-3b7d-4e58-9a10-2c4d8e7f5b31",
+    "partner": null,
+    "legacy_user": null
+  }
+}

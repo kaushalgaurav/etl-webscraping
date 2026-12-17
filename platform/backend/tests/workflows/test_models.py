@@ -46,3 +46,11 @@ def test_other_partner_may_have_same_survey_workflow(db):
         db.add(Workflow(type="etl_refresh", partner_id=partner, survey_id=10,
                         name="p", config={}, schedule=MANUAL))
     db.commit()
+
+
+def test_a_snapshot_period_holds_the_longest_website_year():
+    # Website years are kept as written (up to 40 characters, part years); the KPI step stores
+    # them as the period, which was VARCHAR(32) and failed on Postgres (branch review 2026-12-16)
+    from app.models.workflow import MetricSnapshot
+    from app.models.web_warehouse import WebMaster
+    assert MetricSnapshot.__table__.c.period.type.length >= WebMaster.__table__.c.year.type.length

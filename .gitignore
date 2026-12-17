@@ -218,3 +218,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Predictive estimates: the separate Chronos environment and the downloaded model
+venv-forecast/
+platform/backend/data/models/

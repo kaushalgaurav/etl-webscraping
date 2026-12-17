@@ -10,6 +10,8 @@ GET  /dashboards/{survey_id}/export.csv  the Explore data table (UTF-8 with BOM)
 GET  /dashboards/{survey_id}/config    the survey's dashboard settings and version
 PATCH /dashboards/{survey_id}/config   change settings (409 when based on an old version)
 POST /dashboards/{survey_id}/prepare   re-run preparation (202 + job id; poll GET /jobs/{id})
+POST /dashboards/{survey_id}/forecast  re-run the predictive estimates (202 + job id)
+GET  /dashboards/{survey_id}/forecast  the current estimates run: status, up to date or not
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -129,3 +131,17 @@ def post_prepare(survey_id: int, db: Session = Depends(get_db)):
     dictionary doesn't know mean (direction, theme, label, kind); it never sees
     values. Poll `GET /jobs/{job_id}`."""
     return _call(service.start_prepare, db, survey_id)
+
+
+@router.post("/{survey_id}/forecast", status_code=202, summary="Re-run the predictive estimates")
+def post_forecast(survey_id: int, db: Session = Depends(get_db)):
+    """Runs by itself after every merge: estimates the next two years of each figure at each
+    place with a forecasting model (Chronos). Poll `GET /jobs/{job_id}`."""
+    from app.modules.forecast import job as forecast_job
+    return _call(forecast_job.start, db, survey_id)
+
+
+@router.get("/{survey_id}/forecast", summary="The current predictive estimates run")
+def get_forecast(survey_id: int, db: Session = Depends(get_db)):
+    from app.modules.forecast import job as forecast_job
+    return forecast_job.summary(db, survey_id)
