@@ -15,6 +15,7 @@ from app.modules.dashboard import context as dashboard_context
 from app.modules.dashboard import meaning
 from app.modules.dashboard import service as dashboard_service
 from app.modules.dashboard_report import added_kpis, fmt
+from app.modules.dashboard_report import figures as figs
 from app.modules.dashboard_report.figures import Figure, uploaded_file
 from app.modules.kpi import suggestions
 
@@ -105,6 +106,23 @@ def figure_rows(db: Session, survey_id: int, figures: list[Figure]) -> list[dict
                                         "count differently; treat as an indication, not a share.")
         rows.append(row)
     return rows
+
+
+def key_figures(db: Session, survey_id: int) -> list[dict]:
+    """The Dashboard KPIs tab's rows: the Dashboard's cards (Configure's, else its default
+    six), then the other named figures, derived rates and added KPIs, each once; hidden
+    figures left out. Raises SummaryError when the survey has nothing merged."""
+    ctx = dashboard_context.get_context(db, survey_id)
+    config = dashboard_service.load_config(db, survey_id, ctx.figures)
+    hidden = set(config.get("hidden_figures") or [])
+    visible = [f for f in ctx.figures if f.id not in hidden]
+    ids = {f.id for f in visible}
+    cards = [c for c in (config.get("cards") or figs.default_cards(visible)) if c in ids][:figs.MAX_CARDS]
+    order = list(dict.fromkeys(
+        cards + [f.id for f in visible if f.named] + [f.id for f in visible if f.derived]
+        + [f.id for f in visible if f.added]))
+    by_id = {f.id: f for f in visible}
+    return figure_rows(db, survey_id, [by_id[i] for i in order])
 
 
 def indicators(db: Session, survey_id: int, theme: str | None = None,

@@ -300,6 +300,13 @@ def remove_kpi(kpi_id: str, survey_id: int = Query(examples=[101]), db: Session 
     return Response(status_code=204)
 
 
+def _key_figures(db: Session, survey_id: int) -> list[dict]:
+    try:
+        return survey_figures.key_figures(db, survey_id)
+    except SummaryError:          # merged rows the Dashboard can't read yet: the 28 still answer
+        return []
+
+
 @router.get("/dashboard")
 def dashboard_kpis(
     survey_id: int = Query(description="Which survey's merged rows to compute over."),
@@ -327,6 +334,12 @@ def dashboard_kpis(
     `scope_text` (All India, or the survey's only state; the default period, else the
     latest one with a value), so it matches the Dashboard. One whose figures a later
     merge no longer has is `available: false` with the `reason`.
+
+    `key_figures`: this survey's own key figures, from any source (the Dashboard KPIs tab's
+    new list; `kpis` stays the fixed 28 until the portal switches). In order: the
+    Dashboard's cards (Configure's, else its default six), the other named figures, derived
+    rates, added KPIs; hidden figures left out. Same row fields as `GET /kpi/indicators`,
+    with the Dashboard's own numbers.
     """
     try:
         df = survey.load_dashboard(db, survey_id)
@@ -335,7 +348,8 @@ def dashboard_kpis(
 
     result = indicators.dashboard_snapshot(df)
     payload = {"survey_id": survey_id, "places": int(df.shape[0]), **result,
-               "added": suggestions.dashboard_rows(db, survey_id)}
+               "added": suggestions.dashboard_rows(db, survey_id),
+               "key_figures": _key_figures(db, survey_id)}
     if by_place:
         payload["by_place"] = indicators.dashboard_by_place(df)
     return payload
