@@ -1363,6 +1363,13 @@ Nothing here is "unavailable": it lists only what the survey has. `404` when not
 The 227 indicators in template order, each saying how **this survey** covers it. Optional
 filters `theme` and `coverage`.
 
+`summary` (the theme table) counts **only the themes this survey's data supports**: at least one
+indicator `recipe` / `matched` / `proxy` with a value (§28). Use its keys for the theme drop-down.
+`indicators` still lists all 227, so "Pick another column" works for any indicator. A filled
+indicator with no value in any period is `not_in_survey` ("No value in any period of this
+survey's data."). A state-only rate in a survey of several states has no India-wide value:
+`value` is null, `reason` says so, and it still counts (Compute shows it per state).
+
 | `coverage` | Meaning | Show |
 |---|---|---|
 | `recipe` | the fixed Census/HMIS recipe, and this survey has its data | `value_text` |
@@ -1439,3 +1446,83 @@ person chose, **Back to automatic**. Anyone with edit access to the survey can d
   indicator or figure; `503` migration not applied.
 - Corrections survive re-merges and table renames.
 
+
+## 28. Theme table and Compute Indicators follow the survey (2026-12-17)
+
+Spec: `docs/superpowers/specs/2026-12-17-dynamic-compute-indicators-design.md`. Both tabs show the
+**same themes with the same counts**: only themes this survey's data supports (at least one
+template indicator filled by a recipe, a matched figure or an HMIS stand-in, with a value).
+Place-name rows (State, District) are never counted.
+
+### 28.1 Theme table: `GET /kpi/catalog?survey_id=`
+
+**Laravel change: add `survey_id`** to the call the Template Indicators theme table and the
+Compute theme checkboxes already make. Without it the reply is the old platform-wide list.
+
+- `by_theme`: supported themes only, template order, with the same three keys as before, now for
+  this survey: `computed` = recipe + matched, `proxy`, `unavailable` = not_in_survey +
+  unavailable; `detail` splits them by coverage.
+- Compute checkbox label: `"<theme> (<computed + proxy> computable)"`.
+- `indicators`: those themes' indicators with `coverage` and `reason` (as §27.2). Filters
+  `theme`, `status` (`computed` | `proxy` | `unavailable`, the meanings above).
+- `by_theme: {}` + `note` when nothing can be filled yet; show the note.
+
+```json
+{
+  "survey_id": 950000, "total": 93, "returned": 93,
+  "by_theme": {
+    "Demographic": {"computed": 2, "proxy": 0, "unavailable": 21,
+                    "detail": {"recipe": 2, "matched": 0, "proxy": 0, "not_in_survey": 9, "unavailable": 12}}
+  },
+  "indicators": [{"id": "demographic__no_of_blocks_census_2011", "theme": "Demographic",
+                  "name": "No of Blocks  (Census 2011)", "status": "unavailable",
+                  "coverage": "unavailable", "reason": "This Census table is not in the ingested population tables.", "...": "..."}]
+}
+```
+
+### 28.2 Compute: `POST /kpi/compute`
+
+Same request (`survey_id`, `themes`, `shape`), same `rows` (wide) / `values` (long). What changed:
+
+- Columns = the indicators this survey covers in the chosen themes; each value is the
+  Dashboard's number for that place. One row per district (`level: "district"`), or per state
+  when the survey has only state rows (`level: "state"`, `state_name` only).
+- `themes`: omit for every supported theme. A theme this survey doesn't support is **skipped**
+  and named in `notes` (no error), so old checkbox lists keep working.
+- `columns[]` (new): one per column, `{indicator_id, indicator, column (the wide key), theme,
+  unit, coverage, source, scope_text, year_note}`. Show `scope_text` (the period) and
+  `year_note` (a matched figure from another year than the template asks) under the column
+  heading. A name the template holds twice gets its theme in brackets in `column`.
+- `notes` (new): show each line above the table (skipped themes; columns holding a state's own
+  value on each of its districts).
+- Long records may carry `state_value: true` (the state's own figure, the source has no district
+  figures) and `data_quality_flag` (over 100% or a negative count, kept as on the Dashboard's
+  cards).
+- `summary`: counts like §28.1 (`computed`, `proxy`, `unavailable`, `detail`,
+  `total_indicators`, `failed`); `unavailable[]` lists not-filled indicators with `coverage` +
+  `reason`.
+
+```json
+{
+  "survey_id": 950000, "level": "district", "places": 19,
+  "summary": {"total_indicators": 23, "computed": 2, "proxy": 0, "unavailable": 21, "failed": 0,
+              "detail": {"recipe": 2, "matched": 0, "proxy": 0, "not_in_survey": 9, "unavailable": 12}},
+  "columns": [{"indicator_id": "demographic__population_census_2011", "indicator": "Population (Census 2011)",
+               "column": "Population (Census 2011)", "theme": "Demographic", "unit": "persons",
+               "coverage": "recipe", "source": "Census 2011",
+               "scope_text": "All India · 2019-2020 · Full year (Apr–Mar)", "year_note": null}],
+  "values": [{"unique_id": 1022, "state_name": "Bihar", "district_name": "Bhagalpur",
+              "indicator_id": "demographic__population_census_2011", "indicator": "Population (Census 2011)",
+              "theme": "Demographic", "value": 70.0, "unit": "persons", "status": "computed",
+              "coverage": "recipe", "basis": "Census 2011",
+              "scope_text": "All India · 2019-2020 · Full year (Apr–Mar)"}],
+  "unavailable": [{"id": "demographic__no_of_blocks_census_2011", "name": "No of Blocks  (Census 2011)",
+                   "theme": "Demographic", "coverage": "unavailable",
+                   "reason": "This Census table is not in the ingested population tables."}],
+  "failed": [], "notes": []
+}
+```
+
+Numbers change from before for HMIS surveys: the old Compute worked row by row (one record per
+district per HMIS period, the wide table keeping the first); now each district has one value
+at the period `scope_text` names.
