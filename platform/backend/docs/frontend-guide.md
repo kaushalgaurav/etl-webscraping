@@ -1306,6 +1306,7 @@ A call not listed here doesn't exist; a new endpoint is added here in the same c
 | `POST /kpi/compute` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
 | `POST /kpi/dimensions` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
 | `GET /kpi/dashboard` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
+| `GET /kpi/indicators` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
 | `GET /kpi/suggestions` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
 | `POST /kpi` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
 | `POST /kpi/generate` | `survey` = the survey in the call (or the page's survey when the call names none), `edit` |
