@@ -445,12 +445,24 @@ const results = await Promise.allSettled(created.files.map((f, i) => sendToStora
   (`…/uploads/{upload_id}/files/{file_id}/local`) and `fields` is `{}`. The same code works
   there; production always gets S3.
 
-### 1a.4 The bucket's CORS rule (once, by whoever runs the bucket)
-The portal's page posts to the bucket from another site, so the bucket must allow it:
+### 1a.4 The bucket's settings (once, by whoever runs the bucket)
+**CORS.** The portal's page posts to the bucket from another site, so the bucket must allow `POST`
+from the portal. Saving CORS **replaces every rule already there**, so keep the existing
+`GET`/`HEAD` rule and add the second one (S3 → the bucket → Permissions → Cross-origin resource
+sharing):
 ```json
-[ { "AllowedOrigins": ["https://<portal host>"], "AllowedMethods": ["POST"],
+[ { "AllowedOrigins": ["*"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["*"] },
+  { "AllowedOrigins": ["https://<portal host>"], "AllowedMethods": ["POST"],
     "AllowedHeaders": ["*"], "MaxAgeSeconds": 3000 } ]
 ```
+Without it the file can still land in S3, but the browser hides S3's answer from the page: `fetch`
+throws and the user sees a failed upload. To try uploads from a local page against the real bucket,
+add its address (e.g. `http://127.0.0.1:8000`) to the `POST` rule.
+
+**Private files.** Uploads (`nimbli-uploads/`) and reports (`nimbli-reports/`) must not open
+without a signed link. The steps are in `docs/deploy-guide-service-auth.md` §4.4. Nothing changes
+for the portal: every S3 address our API gives is signed. Never build an S3 address yourself from a
+key; it will be refused.
 
 ### 1a.5 Start reading: `POST /uploads/{upload_id}/start`
 ```json
@@ -1148,7 +1160,7 @@ Both reviews (`GET /scrape/scans/{id}` and `GET /uploads/{id}`) now give each ta
 ```
 - **Screen:** one block per ticked table (not a form). One line per `choices` entry: label, `value`, `evidence`.
   `how: "assistant"` → badge **"assistant's guess — check"**. `needs` → red **"needs a choice: the year"**
-  (values: `place_column`, `state`, `year`, `columns`). `years` and `matched of total` as a small footer.
+  (values: `place_column`, `state`, `year`, `columns`, `indicator_column`). `years` and `matched of total` as a small footer.
 - **Change…** button opens the existing form (§1.5), filled from the proposal. Once opened, that table is saved from the form.
 - **Save is blocked** while a ticked table that wasn't changed still has `needs`: show
   "1 table needs a choice" (N tables need a choice). The user presses Change…, or unticks it.
@@ -1172,7 +1184,7 @@ then `needs` contains `year` and the user picks the year column/value in Change�
 
 ### 10.3 Years are kept as written (everywhere)
 - `2019` calendar · `2019-2020` April–March (`2019-20`, `2019/20`, `FY 2019-20` are normalised to it) · `2024 (till April)` part year.
-  Accepted from 1990 to next year. "Q2 2019", "Jan-Mar", future years are not years.
+  Accepted from 1990 up to the current year (`2026`, `2026-2027`). "Q2 2019", "Jan-Mar", future years are not years.
 - `GET /warehouse/web/years` now returns **both kinds**: `["1990","1990-1991",…,"2026","2026-2027"]` (use it for every year drop-down).
 - Treat `year` as a **free string up to 40 characters** (it was 9). Don't parse it as a number; show it as is.
 - `GET /warehouse/web/tables`, `/warehouse/upload/tables`: `year` can be any of the three forms; `year_column` can be

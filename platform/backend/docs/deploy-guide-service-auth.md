@@ -157,12 +157,52 @@ PLATFORM_FORECAST_PYTHON=<absolute path>/venv-forecast/bin/python
 ```
 Never set `PLATFORM_AUTH_MODE=off` on the server. Unset means `enforce`.
 
-**S3 bucket (uploads, new):** the browser posts files straight to the bucket, so the bucket needs
-this CORS rule once (`docs/frontend-guide.md` §1a.4):
+**S3 bucket, once, before uploads are switched on.** Checked on 2026-12-17 (`surveypoint-images`):
+CORS allowed only `GET`/`HEAD`, and anyone could list the bucket and open any file in it without
+logging in. Both need changing. Note down the current settings first, so they can be put back.
+
+*1. CORS: let the portal's page send files.* Saving CORS **replaces every rule already there**, so
+keep the first rule (it is the one in place today) and add the second:
 ```json
-[ { "AllowedOrigins": ["https://research.nimbli.ai"], "AllowedMethods": ["POST"],
+[ { "AllowedOrigins": ["*"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["*"] },
+  { "AllowedOrigins": ["https://research.nimbli.ai"], "AllowedMethods": ["POST"],
     "AllowedHeaders": ["*"], "MaxAgeSeconds": 3000 } ]
 ```
+
+*2. Make uploads and reports private.* The bucket policy today has only the first statement below
+(everything is public). Saving a policy also replaces the old one, so save both; put the AWS account's
+12-digit number in place of `<ACCOUNT_ID>` (the account `AWS_ACCESS_KEY_ID` belongs to):
+```json
+{ "Version": "2012-10-17",
+  "Statement": [
+    { "Sid": "PublicReadGetObject", "Effect": "Allow", "Principal": "*",
+      "Action": "s3:GetObject", "Resource": "arn:aws:s3:::surveypoint-images/*" },
+    { "Sid": "NimbliFilesNeedASignedLink", "Effect": "Deny", "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": [ "arn:aws:s3:::surveypoint-images/nimbli-uploads/*",
+                    "arn:aws:s3:::surveypoint-images/nimbli-reports/*" ],
+      "Condition": { "StringNotEquals": { "aws:PrincipalAccount": "<ACCOUNT_ID>" } } } ] }
+```
+Our own calls and signed links are made with that account's key, so they keep working. A wrong account
+number blocks them too: run the checks below straight away. If `PLATFORM_UPLOADS_S3_PREFIX` or
+`PLATFORM_REPORTS_S3_PREFIX` is changed, change the folders here as well. The rest of the bucket
+stays public because the portal may show pictures from it; ask the portal team before closing more.
+A separate private bucket for uploads and reports is the cleaner long-term answer.
+
+*3. Stop public listing of the whole bucket.* The policy above doesn't grant listing, so it most
+likely comes from the bucket's access control list: S3 → the bucket → Permissions → Access control
+list → Everyone (public access) → untick **List** (and anything else ticked for Everyone).
+
+*Check, from any computer, without keys:*
+```bash
+B=https://surveypoint-images.s3.ap-south-1.amazonaws.com
+curl -s -o /dev/null -w "%{http_code}\n" "$B/?list-type=2&max-keys=1"          # 403 (was 200)
+curl -s -o /dev/null -w "%{http_code}\n" "$B/<key of an uploaded file>"         # 403 (was 200)
+curl -s -o /dev/null -w "%{http_code}\n" -X OPTIONS "$B/" \
+  -H "Origin: https://research.nimbli.ai" -H "Access-Control-Request-Method: POST"   # 200 (was 403)
+```
+Then in the portal: download a report, open the report design pictures, upload one small file and use
+**open original**. All four must work.
 
 ### 4.5 The signing keys
 On the server:
@@ -263,7 +303,8 @@ Then the portal once more (Dashboard, Fetch, Merge, Reports, Nima, a shared repo
 - [ ] §4.1 database dumped, backend stopped
 - [ ] §4.2 code pulled, `pip install -r requirements.txt`, forecast environment (optional)
 - [ ] §4.3 `alembic upgrade head` → `b7e2d4a9c163`
-- [ ] §4.4 `.env`: `PLATFORM_AUTH_MODE=report`, keys, `PLATFORM_API_DOCS=false`, forecast path; bucket CORS
+- [ ] §4.4 `.env`: `PLATFORM_AUTH_MODE=report`, keys, `PLATFORM_API_DOCS=false`, forecast path
+- [ ] §4.4 S3 bucket: CORS has both rules, uploads and reports private, public listing off, checks pass
 - [ ] §4.5 key pair made, private key handed to Laravel safely
 - [ ] §4.6 started; `/etl/health` 200, `/etl/docs` 404; portal works
 - [ ] §5 Laravel sends notes; a clean week of logs
