@@ -6,7 +6,7 @@ admin-only at run time (fail closed). Rules: app/core/access.py.
 """
 from __future__ import annotations
 
-from app.core.access import ADMIN, LIST, OPEN, SIGNED_IN, Rule, edit, obj_edit, obj_view, own, view
+from app.core.access import ADMIN, LIST, OPEN, SIGNED_IN, SIGNED_IN_SURVEY, Rule, edit, obj_edit, obj_view, own, view
 
 RULES: dict[tuple[str, str], Rule] = {
     # --- no survey data: open, or the same for everyone ------------------------------------------
@@ -17,7 +17,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("GET", "/connectors"): SIGNED_IN,
     ("GET", "/census/districts"): SIGNED_IN,
     ("GET", "/census/geosearch"): SIGNED_IN,
-    ("GET", "/kpi/catalog"): SIGNED_IN,
+    ("GET", "/kpi/catalog"): SIGNED_IN_SURVEY,
     ("GET", "/ai-data/columns"): SIGNED_IN,
     ("GET", "/warehouse/web/years"): SIGNED_IN,
     ("GET", "/sources"): SIGNED_IN,

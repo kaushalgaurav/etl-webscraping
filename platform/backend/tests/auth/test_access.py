@@ -373,3 +373,11 @@ def test_any_lookup_error_report_passes_enforce_503(tiny, monkeypatch):
     assert r.status_code == 503 and r.json()["code"] == "access_unavailable"
     monkeypatch.setattr(settings, "auth_mode", "report")
     assert tiny.get("/jobs/j1", headers=notes.bearer()).status_code == 200
+
+
+def test_signed_in_survey_rule_checks_a_named_survey_only():
+    from app.core.access import SIGNED_IN_SURVEY
+    assert decide(SIGNED_IN_SURVEY, caller(), facts(), nothing) is None
+    assert decide(SIGNED_IN_SURVEY, caller(survey=None), facts(), nothing) is None
+    assert decide(SIGNED_IN_SURVEY, caller(survey=5), facts({5}), nothing) is None
+    assert decide(SIGNED_IN_SURVEY, caller(survey=5), facts({6}), nothing) == "survey_mismatch"

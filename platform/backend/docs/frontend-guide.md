@@ -1275,7 +1275,7 @@ A call not listed here doesn't exist; a new endpoint is added here in the same c
 | `GET /connectors` | any valid note (`survey` may be null) |
 | `GET /census/districts` | any valid note (`survey` may be null) |
 | `GET /census/geosearch` | any valid note (`survey` may be null) |
-| `GET /kpi/catalog` | any valid note (`survey` may be null) |
+| `GET /kpi/catalog` | any valid note (`survey` may be null); with `survey_id`, it must be the note's survey |
 | `GET /ai-data/columns` | any valid note (`survey` may be null) |
 | `GET /warehouse/web/years` | any valid note (`survey` may be null) |
 | `GET /sources` | any valid note (`survey` may be null) |

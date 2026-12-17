@@ -47,6 +47,7 @@ class Rule:
     body_objects / query_objects: (field, owners kind) pairs; each named object must be the
         note's survey's (a field may hold one key or a list)
     admin_without_survey: a survey rule that, with no survey named, only an admin may call
+    survey_if_named: a signed_in rule that still refuses a named survey other than the note's
     """
 
     kind: str
@@ -56,10 +57,12 @@ class Rule:
     body_objects: tuple[tuple[str, str], ...] = ()
     query_objects: tuple[tuple[str, str], ...] = ()
     admin_without_survey: bool = False
+    survey_if_named: bool = False
 
 
 OPEN = Rule("open")
 SIGNED_IN = Rule("signed_in")
+SIGNED_IN_SURVEY = Rule("signed_in", survey_if_named=True)
 ADMIN = Rule("admin")
 LIST = Rule("list", access="view")
 
@@ -102,6 +105,8 @@ def decide(rule: Rule, caller: Caller, facts: Facts,
     if rule.kind == "admin":
         return "admin_only"
     if rule.kind == "signed_in":
+        if rule.survey_if_named and any(survey != caller.survey for survey in facts.surveys):
+            return "survey_mismatch"
         return None
     if caller.role == "system" and rule.kind == "own":
         return "not_yours"
