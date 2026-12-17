@@ -68,8 +68,9 @@ class KpiComputeRequest(BaseModel):
     )
     themes: list[str] | None = Field(
         default=None,
-        description="Limit to these template themes, e.g. ['Demographic','RMNCH']. "
-                    "Omit for all 227 indicators.",
+        description="Limit to these template themes, e.g. ['Demographic','RMNCH']; themes this "
+                    "survey's data doesn't support are skipped and named in `notes`. Omit for "
+                    "every supported theme.",
         examples=[["Demographic", "RMNCH"]],
     )
     shape: Literal["long", "wide"] = Field(
@@ -620,30 +621,25 @@ def rerun_template_match(body: TemplateMatchRequest, db: Session = Depends(get_d
     return {"job_id": job.id, "status": job.status}
 
 
-@router.post("/compute")
+@router.post("/compute", responses=errors(e404="The survey has nothing merged."))
 def compute_kpis(body: KpiComputeRequest, db: Session = Depends(get_db)) -> dict:
-    """Compute the template's indicators for a survey, district by district.
+    """Sambodhi's template indicators for this survey, place by place.
 
-    Deterministic: every value comes from a declared formula over
-    `dashboard_master` — no model is involved, so the same survey always gives
-    the same numbers. `shape=wide` returns one row per district with an
-    indicator per column, which is the layout the template's sheets use.
+    The columns are the indicators this survey covers (a fixed Census/HMIS method, an HMIS
+    stand-in, or a matched figure from any source: see `GET /kpi/template`), only in the themes
+    its data supports. Each value is the Dashboard's number for that district (or state, when the
+    survey has only state rows: `level`), at the period `columns[].scope_text` names; a matched
+    figure from another year than the template asks for carries `year_note`. No model is
+    involved. `shape=wide` returns one row per place with an indicator per column, the layout
+    the template's sheets use. Themes this survey's data doesn't support are skipped and named in
+    `notes`; `summary` counts like `GET /kpi/catalog?survey_id=` (computed = recipe + matched,
+    unavailable = not_in_survey + unavailable, `detail` by coverage).
     """
+    from app.modules.kpi import compute_view
     try:
-        df = survey.load_dashboard(db, body.survey_id)
-    except survey.SurveyMergeError as exc:
+        return compute_view.compute(db, body.survey_id, body.themes, body.shape)
+    except SummaryError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    try:
-        result = indicators.compute(df, themes=body.themes)
-    except indicators.IndicatorError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    payload = {"survey_id": body.survey_id, **result}
-    if body.shape == "wide":
-        payload["rows"] = indicators.wide(result["values"])
-        del payload["values"]
-    return payload
 
 
 @router.get("")

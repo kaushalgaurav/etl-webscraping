@@ -36,6 +36,8 @@ GONE = "The matched figure is no longer in this survey's merged data; it comes b
 NO_VALUE = "No value in any period of this survey's data."
 NO_THEMES = "No template indicator can be filled from this survey's data yet."
 LIVE = ("recipe", "matched", "proxy")
+BY_STATE = ("No India-wide value: the source gives each state's own figure, and a rate is never "
+            "added across states. Compute shows it state by state.")
 _SOURCES = (("_hmis", "HMIS"), ("_census", "Census"))
 
 
@@ -110,14 +112,24 @@ def _scope(ctx: Context) -> tuple[str | None, str | None]:
     return place, (None if place else "district")
 
 
+PART = "__tpl_"
+
+
+def part_figures(formula: dict) -> list[Figure]:
+    """One figure per recipe column (`__tpl_<column>`), counted the Dashboard's way: a `%`
+    column is averaged, anything else summed."""
+    mean = formula["kind"] == "column" and formula.get("unit") == "%"
+    return [Figure(id=f"{PART}{c}", label=c, group=figs.group_of(c), unit="", kind="count",
+                   direction="neutral", spec={"id": f"{PART}{c}", "aggregation": "mean" if mean else "sum",
+                                              "numerator": c}, columns=[c])
+            for c in tm.recipe_columns(formula)]
+
+
 def _rolled_up(ctx: Context, formula: dict) -> tuple[float | None, object | None]:
     """A recipe no Dashboard figure matches: each column's total (counted the Dashboard's way:
     Census once per place, HMIS within one period) at the first period where all exist."""
     columns = tm.recipe_columns(formula)
-    mean = formula["kind"] == "column" and formula.get("unit") == "%"
-    parts = [Figure(id=f"__tpl_{c}", label=c, group=figs.group_of(c), unit="", kind="count",
-                    direction="neutral", spec={"id": f"__tpl_{c}", "aggregation": "mean" if mean else "sum",
-                                               "numerator": c}, columns=[c]) for c in columns]
+    parts = part_figures(formula)
     place, level = _scope(ctx)
     for current in suggestions._ordered_slices(ctx):
         overall = scope_values(ctx, current, place, parts, level=level).overall
@@ -167,6 +179,17 @@ def _figure_value(ctx: Context, f: Figure, asked: list[str]) -> tuple[float | No
     return (view[1], view[0]) if view else (None, None)
 
 
+def _state_slice(ctx: Context, f: Figure, asked: list[str]):
+    """The first period (the indicator's year first) where states have their own value of a
+    figure that has no headline value (a state-only rate in a survey of several states)."""
+    first = [c for c in ctx.slices if c.year and any(tm._same_year(a, c.year) for a in asked)]
+    for current in first + suggestions._ordered_slices(ctx):
+        states = scope_values(ctx, current, None, [f]).places.get(f.id) or {}
+        if any(not fmt.missing(v) for v in states.values()):
+            return current
+    return None
+
+
 def _row_value(ctx: Context, value, current, unit: str) -> dict:
     return {"value": value, "value_text": fmt.value(value, unit) if value is not None else None,
             "scope_text": suggestions.scope_text(ctx, current) if current is not None else None}
@@ -183,6 +206,7 @@ class Cover:
     formula: dict | None = None
     current: object | None = None
     identity: bool = False
+    by_state: bool = False      # no headline value, but states have their own (state-only rates)
 
 
 @dataclass
@@ -195,7 +219,7 @@ class Covers:
 def counts(c: Cover) -> bool:
     """Does this indicator make its theme one this survey supports? (filled, with a value;
     place-name rows never count)"""
-    return not c.identity and c.row["coverage"] in LIVE and c.row["value"] is not None
+    return not c.identity and c.row["coverage"] in LIVE and (c.row["value"] is not None or c.by_state)
 
 
 def supported_themes(items: list[Cover]) -> list[str]:
@@ -300,7 +324,13 @@ def covers(db: Session, survey_id: int) -> Covers:
                        reason=missing_reason([c for c in columns if c not in ctx.filled], ctx.filled))
         else:
             row.update(coverage="unavailable", reason=entry.get("reason"))
-        if not item.identity and row["coverage"] in LIVE and row["value"] is None:
+        if item.figure is not None and row["value"] is None and suggestions.place_of(ctx) is None:
+            asked = list(tm.years(entry["name"].replace("\n", " ")))
+            current = _state_slice(ctx, item.figure, asked)
+            if current is not None:
+                item.current, item.by_state = current, True
+                row.update(scope_text=suggestions.scope_text(ctx, current), reason=BY_STATE)
+        if not item.identity and row["coverage"] in LIVE and row["value"] is None and not item.by_state:
             row.update(coverage="not_in_survey", reason=NO_VALUE)
         items.append(item)
     return Covers(ctx=ctx, items=items, table_missing=stored is None)
