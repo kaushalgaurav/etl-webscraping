@@ -56,6 +56,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("POST", "/kpi/compute"): view(),
     ("POST", "/kpi/dimensions"): view(),
     ("GET", "/kpi/dashboard"): view(),
+    ("GET", "/kpi/indicators"): view(),
     ("GET", "/kpi/suggestions"): view(),
     ("POST", "/kpi"): edit(),
     ("POST", "/kpi/generate"): edit(),

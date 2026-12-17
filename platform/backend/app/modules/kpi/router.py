@@ -23,7 +23,8 @@ from app.core.api_docs import errors
 from app.models import Dataset, Job, KpiRequest
 from app.modules.agent import limits
 from app.modules.jobs import service as jobs
-from app.modules.kpi import suggestions
+from app.modules.dashboard_report.summary import SummaryError
+from app.modules.kpi import suggestions, survey_figures
 from app.modules.kpi.service import (WEB_SOURCE, AggregateDimension, AggregateKpi,  # noqa: F401
                                       AggregateSource, KpiAggregateRequest,
                                       aggregate_for_survey, execute_proposal,
@@ -440,6 +441,33 @@ def kpi_catalog(
             for e in entries
         ],
     }
+
+
+@router.get("/indicators", responses=errors(e404="The survey has nothing merged."))
+def survey_indicators(
+    survey_id: int = Query(description="Which survey's merged data to list.", examples=[101]),
+    theme: str | None = Query(default=None, description="Only this theme."),
+    source: str | None = Query(default=None, description="Only figures whose `source` starts with "
+                               "this, e.g. `Website`, `Uploaded file`, `HMIS`, `Census`."),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Every figure this survey has, from any source (Census, HMIS, Website tables, uploaded
+    files, live feeds, added KPIs), grouped by theme: the Template Indicators tab's
+    "This survey's indicators" view. Figures hidden in the Dashboard's Configure are left out.
+
+    The names, themes and numbers are the Dashboard's own: `value` is for `scope_text`
+    (All India, or the survey's only state; the Dashboard's default period, else the latest
+    period with a value). Nothing here is "unavailable": a figure with no value in any period
+    has `value: null` and a `reason`.
+
+    `{survey_id, themes: {theme: count}, indicators: [{figure_id, key, name, theme, unit, kind,
+    direction, source, formula, meaning, value, value_text, scope_text, available, reason?,
+    data_quality_flag?}]}`.
+    """
+    try:
+        return survey_figures.indicators(db, survey_id, theme=theme, source=source)
+    except SummaryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/compute")
