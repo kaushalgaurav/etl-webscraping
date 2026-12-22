@@ -16,6 +16,7 @@ from app.db.init_db import init_db
 from app.modules.agent.rag.indexer import start_background_indexing
 from app.modules.jobs.service import shutdown as shutdown_jobs
 from app.modules.merging.store import StoreShapeError
+from app.modules.sectors import repair as sector_repair
 from app.modules.workflows import lifecycle as workflows
 from app.routes import api_router
 
@@ -28,9 +29,11 @@ async def lifespan(app: FastAPI):
     init_db()
     log_startup()
     workflows.start()
+    sector_repair.start()        # sectors built while the assistant was down
     start_background_indexing()  # Nima's shared search lists, when missing or out of date
     yield
     workflows.stop()
+    sector_repair.stop()
     shutdown_jobs()
 
 

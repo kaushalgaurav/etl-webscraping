@@ -41,7 +41,7 @@ log = get_logger("app.access")
 class Rule:
     """What an endpoint asks of the note.
 
-    kind: open | signed_in | survey | object | own | admin | list
+    kind: open | signed_in | survey | object | own | admin | list | sector
     access: view | edit (what the note's access must allow)
     obj, param: the owners kind of the object in the path, and the path parameter holding its key
     body_objects / query_objects: (field, owners kind) pairs; each named object must be the
@@ -83,6 +83,15 @@ def obj_edit(kind: str, param: str, **kw) -> Rule:
     return Rule("object", access="edit", obj=kind, param=param, **kw)
 
 
+def sector_view() -> Rule:
+    """A sector insights call: the path's {sector_id} must be the note's sector."""
+    return Rule("sector", access="view")
+
+
+def sector_edit() -> Rule:
+    return Rule("sector", access="edit")
+
+
 def own(kind: str | None = None, param: str | None = None, access: str | None = None) -> Rule:
     return Rule("own", access=access, obj=kind, param=param)
 
@@ -94,6 +103,7 @@ class Facts:
     surveys: set[int] = field(default_factory=set)
     path_object: tuple[str, str] | None = None
     other_objects: list[tuple[str, str]] = field(default_factory=list)
+    sector: int | None = None
 
 
 def decide(rule: Rule, caller: Caller, facts: Facts,
@@ -104,6 +114,10 @@ def decide(rule: Rule, caller: Caller, facts: Facts,
         return None
     if rule.kind == "admin":
         return "admin_only"
+    if rule.kind == "sector":
+        if facts.sector is None or caller.sector != facts.sector:
+            return "sector_mismatch"
+        return "edit_required" if rule.access == "edit" and caller.access != "edit" else None
     if rule.kind == "signed_in":
         if rule.survey_if_named and any(survey != caller.survey for survey in facts.surveys):
             return "survey_mismatch"
@@ -140,6 +154,7 @@ STATUS = {"auth_required": 401, "auth_invalid": 401, "auth_expired": 401,
           "auth_not_configured": 503, "access_unavailable": 503}
 DETAILS = {
     "survey_mismatch": "This call is about a survey the portal didn't give access to.",
+    "sector_mismatch": "This call is about a sector the portal didn't give access to.",
     "survey_required": "This call needs a survey.",
     "edit_required": "You can view this survey but not change it.",
     "admin_only": "Only an administrator can do this.",
@@ -244,6 +259,7 @@ async def _facts(request: Request, rule: Rule) -> Facts:
         if isinstance(body.get("config"), dict):  # Auto refresh takes its survey from config
             named.append(body["config"].get("survey_id"))
     found.surveys = {n for n in map(_survey_number, named) if n is not None}
+    found.sector = _survey_number(request.path_params.get("sector_id"))
     if rule.param and rule.obj and request.path_params.get(rule.param) is not None:
         found.path_object = (rule.obj, str(request.path_params[rule.param]))
     if isinstance(body, dict):
