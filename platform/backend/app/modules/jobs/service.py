@@ -27,7 +27,9 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
 _report_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report")
 # Predictive estimates run the Chronos model for minutes: their own single worker too.
 _forecast_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="forecast")
-_OWN_POOL = {"state_reports": _report_executor, "dashboard_forecast": _forecast_executor}
+# Sector builds run Chronos too (app/modules/sectors/pipeline.py): the same worker, never two at once.
+_OWN_POOL = {"state_reports": _report_executor, "dashboard_forecast": _forecast_executor,
+             "sector_build": _forecast_executor}
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
 
@@ -135,6 +137,8 @@ def _run(job_id: str, payload: dict | None = None) -> None:
                 _run_dashboard_prepare_job(db, job, payload or {})
             elif job.job_type == "dashboard_forecast":
                 _run_dashboard_forecast_job(db, job, payload or {})
+            elif job.job_type == "sector_build":
+                _run_sector_build_job(db, job, payload or {})
             elif job.job_type == "kpi_template_match":
                 _run_kpi_template_match_job(db, job, payload or {})
             elif job.job_type in KPI_JOBS:
@@ -415,6 +419,22 @@ def _run_dashboard_forecast_job(db: Session, job: Job, payload: dict) -> None:
     status = "failed" if summary["status"] == "failed" else "succeeded"
     _update(db, job, status=status, result={"request": payload, **summary},
             progress=f"Done: {summary['status']}", finished_at=_now())
+
+
+def _run_sector_build_job(db: Session, job: Job, payload: dict) -> None:
+    """One data of a sector reworked from all its files (sector insights). People read its error, so an
+    unexpected failure is logged and they get a fixed sentence, never the exception's text."""
+    from app.modules.sectors import pipeline
+
+    try:
+        result = pipeline.run(db, job, payload["data_id"], lambda m: _update(db, job, progress=m))
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.exception("sector build %s failed", job.id)
+        result = {"status": "failed",
+                  "error": "The build stopped on an unexpected error; it has been logged for the developers."}
+    _update(db, job, status="failed" if result["status"] == "failed" else "succeeded",
+            result={"request": payload, **result}, progress=f"Done: {result['status']}", finished_at=_now())
 
 
 KPI_JOBS = ("kpi_prompt", "kpi_generate", "kpi_suggest")
