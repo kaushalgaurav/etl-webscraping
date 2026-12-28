@@ -46,6 +46,9 @@ class Caller:
     # The person's old id in the calling service, signed by the portal, for moving history once
     # (Nima's chats were stored under user names). Optional; never trusted from anywhere else.
     legacy_user: str | None = None
+    # The sector the note is about (sector insights), instead of a survey: a note names one or
+    # the other, and `access` is the person's access to whichever it names.
+    sector: int | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -131,11 +134,16 @@ def _caller(claims: dict) -> Caller:
         raise _invalid("The note's role is not known.")
     if survey is not None and (not isinstance(survey, int) or isinstance(survey, bool)):
         raise _invalid("The note's survey must be a number.")
+    sector = claims.get("sector")
+    if sector is not None and (not isinstance(sector, int) or isinstance(sector, bool)):
+        raise _invalid("The note's sector must be a number.")
+    if sector is not None and survey is not None:
+        raise _invalid("A note names a survey or a sector, not both.")
     if access is not None and access not in ACCESS:
         raise _invalid("The note's access must be view or edit.")
-    if (survey is None) != (access is None):
-        raise _invalid("The note's survey and access go together.")
-    if role == "system" and survey is None:
+    if (survey is None and sector is None) != (access is None):
+        raise _invalid("The note's survey (or sector) and access go together.")
+    if role == "system" and survey is None and sector is None:
         raise _invalid("A system note must name its survey.")
     if not isinstance(jti, str) or not jti:
         raise _invalid("The note has no id.")
@@ -146,4 +154,4 @@ def _caller(claims: dict) -> Caller:
     if partner is not None and (not isinstance(partner, int) or isinstance(partner, bool)):
         raise _invalid("The note's partner must be a number.")
     return Caller(sub=sub, role=role, survey=survey, access=access, jti=jti, partner=partner,
-                  legacy_user=legacy)
+                  legacy_user=legacy, sector=sector)

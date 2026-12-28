@@ -113,6 +113,13 @@ def run(chunks: list[list[Series]], timeout_seconds: float):
     return result, stopped
 
 
+def predict(frame: pd.DataFrame, timeout_seconds: float):
+    """Run the worker (or the test backend) on a prepared input frame (`COLUMNS`) ->
+    (item_id/step/lo/mid/hi frame, Stopped or None). Used by sector insights, whose series are
+    not dashboard figures."""
+    return (_backend or _default_backend)(frame, timeout_seconds)
+
+
 def enabled() -> bool:
     """Estimates are on: the setting, or a test backend in its place."""
     return _backend is not None or settings.forecast_enabled

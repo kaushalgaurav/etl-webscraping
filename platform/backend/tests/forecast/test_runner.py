@@ -69,12 +69,14 @@ def test_input_frame_shape(fake_backend):
     assert set(q["horizon"]) == {6} and set(yearly["horizon"]) == {2}
 
 
-def test_worker_crash_is_unavailable_with_its_message(monkeypatch):
-    """The real subprocess path: the app's own Python has no chronos, so the worker dies."""
-    import sys
+def test_worker_crash_is_unavailable_with_its_message(monkeypatch, tmp_path):
+    """The real subprocess path, with a Python that has no chronos (the app's own may have it)."""
+    bare = tmp_path / "python"
+    bare.write_text("#!/bin/sh\necho \"ModuleNotFoundError: No module named 'chronos'\" >&2\nexit 1\n")
+    bare.chmod(0o755)
     runner.set_backend(None)
     monkeypatch.setattr(settings, "forecast_enabled", True)
-    monkeypatch.setattr(settings, "forecast_python", sys.executable)
+    monkeypatch.setattr(settings, "forecast_python", str(bare))
     with pytest.raises(runner.ForecastUnavailable, match="chronos"):
         runner.run([[_yearly("s1")]], 60)
 

@@ -8,6 +8,7 @@ from app.models.job import Job
 from app.models.kpi import KpiRequest
 from app.models.report_translation import ReportTranslation
 from app.models.scrape import ScrapeFinding, ScrapeScan
+from app.models.sectors import SecData, SecFile, SecSector, SecValue
 from app.models.source import Source
 from app.models.upload import (UploadBatch, UploadClean, UploadFile, UploadFinding,
                                UploadMaster, UploadRaw, UploadTable)
@@ -21,6 +22,10 @@ __all__ = [
     "AgentMessage",
     "LlmCall",
     "CleanScore",
+    "SecData",
+    "SecFile",
+    "SecSector",
+    "SecValue",
     "DashConfig",
     "DashFigureMeta",
     "DashPrepareRun",

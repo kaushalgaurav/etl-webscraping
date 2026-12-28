@@ -33,6 +33,7 @@ Written 21 December 2026, at handover. It covers everything built in this reposi
 25. [Known gaps, open items and traps](#25-known-gaps-open-items-and-traps)
 26. [Where to find the other documents](#26-where-to-find-the-other-documents)
 27. [Glossary](#27-glossary)
+28. [Sector insights](#28-sector-insights)
 
 ---
 
@@ -1350,6 +1351,8 @@ Decisions made by the developer (or with the client and CEO), newest first. "Aut
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 23 Dec | A sector holds any number of independent data, one per upload, each with its own dashboard, estimates and links (`sec_data`) | Developer: the dashboard follows the data uploaded, not the sector (section 28) |
+| 21–22 Dec | Sector insights for any sector's uploaded files, as a module of this backend (`/sectors`, its own `sec_*` tables); dashboard and estimates appear with **no human review**; estimates by a contest of three methods on the sector's own data; what-if through exact arrows first, pattern arrows only forward along a results chain; three tables only, builds are ordinary jobs | Client: multi-sector, isolated, decisions on which factor to work on; nobody available to approve (section 28) |
 | 17 Dec | KPIs page follows each survey's data; template matches shown at once, labelled, correctable; Compute filled with the 227 template indicators from this survey | Website/upload surveys saw "unavailable" everywhere |
 | 16 Dec | Authentication by a note signed by Laravel (EdDSA), three locks, Laravel decides survey access; ETL backend only, Surveypointmaster later | The backend was open to the internet |
 | 16 Dec | Uploaded tables with the same name but different states are different tables | Bihar and UP teams' files replaced each other |
@@ -1564,3 +1567,104 @@ Each spec file name starts with `2026-` and its date. Each plan has the same dat
 | **Surveypointmaster** | A separate survey service on the same server, not part of this repository |
 | **`test_main`** | The development branch, with the local test portal |
 | **Test portal (`/ui`)** | A plain local page for trying features; never deployed |
+
+---
+
+## 28. Sector insights
+
+### What it is
+
+A new section of Nimbli for **any sector** (health, education, agriculture…). A person creates a
+sector in the portal and uploads Excel/CSV files whenever they like. Every upload is a **data** of its own
+(a heading in the sector's list) and at once has its own dashboard: trends, rankings,
+maps, a total's parts, fixed-sentence insights and estimates of the coming years with ranges.
+It also answers what-ifs ("cut haemorrhage deaths 30%: what happens to maternal deaths?") and
+"which factor to work on".
+
+Spec: `docs/superpowers/specs/2026-12-21-sector-insights-design.md`. Plan:
+`docs/superpowers/plans/2026-12-22-sector-insights.md`. Portal guide: `docs/sectors-frontend-guide.md`.
+Sample file the client sent: `ihme_data.xlsx` (IHME maternal causes of death, India + 31 states,
+2010–2023), copied into `tests/sectors/fixtures/`.
+
+### How it is built (21–22 Dec)
+
+- **No human review, anywhere** (client's constraint): the system reads every file by itself and
+  shows what it decided in "How we read your data" (`GET /sectors/{id}/data/{data_id}` → `summary`).
+- **A module of this backend** (developer, 22 Dec: a separate app was over-engineering):
+  `app/modules/sectors/`, routes under `/sectors`, its own tables `sec_sectors`, `sec_data`,
+  `sec_files`, `sec_values` (migrations `c5d8e2a7f914`, `e8b3f6a1d942`), files stored by the uploads module, builds run as
+  ordinary jobs (`sector_build`) on the single forecast worker, chronos through the forecast runner.
+- **Laravel owns sectors and access**: the usual note names a `sector` (with `survey: null`)
+  instead of a survey (`docs/service-auth-contract.md` §7).
+
+- **Any shape of sheet, formulas, All India** (23 Dec; spec §5.15–5.17): `shape.py` makes any layout plain first, the
+  assistant is shown a sheet's first rows only when the rules aren't sure, months become years, and what can't be read is
+  said above the dashboard. Totals in separate columns, products and weighted indexes are found (`formulas.py`). India is
+  worked out from ≥ 25 states when the files have none, and says so (`national.py`). Not done: several tables in one
+  sheet, counting survey answers (one row per person), a monthly trend.
+- **Each data stands alone** (developer, 23 Dec): a dashboard follows the data uploaded, not the sector. One
+  upload = one data; files that belong together go in one upload (relations are only looked for inside one
+  data). Until 23 Dec all of a sector's files made one dashboard; the migration turned that into its first data.
+
+### How a build works (`app/modules/sectors/pipeline.py`)
+
+Every upload, delete or rebuild queues a build of that one data, from all its own files:
+1. **Read** (`reading.py`, `figures.py`): header rows below titles, layouts (long / wide by year /
+   matrix), column roles, low/high bounds, derived columns ("Change 2010–23"), units (a fraction
+   of 1 is shown ×100 as %). Sheets that only repeat another sheet's numbers are skipped as views
+   (the sample keeps only "Data"). Tables the rules can't read with confidence (two header rows,
+   the same figure/place/year twice with different numbers) are skipped with the reason. A figure
+   belongs to the data, not a file; the newest upload wins where two files overlap.
+2. **Unusual years** (`unusual.py`): years where most series dip and bounce back (2020–2021 on the
+   sample) are shaded on charts and never used for estimates. Files that share no figure are judged
+   apart, so a second file without the dip can't hide it in the first. The spec's starting rule was tuned
+   on the sample (the module's docstring says how and why).
+3. **Exact "sum" arrows** (`arrows.py`): totals that equal the sum of parts on ≥ 99% of rows (the
+   10 causes add up to "Maternal disorders").
+   Then the **assistant** (`assistant.py`) reads the figures' names, never their values: which step of
+   the results chain each is on, whether higher or lower is better, and which category is part of
+   which. Code checks every answer; answers are kept, so rebuilds don't ask again. With them come the
+   other exact links: **contains** (a part of a bigger total whose rest isn't in the file) and
+   **ratio** (a rate from two counts). If the assistant is down, the build still finishes and an hourly
+   check (`repair.py`) rebuilds the data later, at most every 6 hours.
+   Last come **pattern** arrows (`patterns.py`): figures with no arithmetic between them that moved
+   together in past years (more hospital births, fewer deaths). Only from an earlier step of the
+   results chain to a later one, only where at least 8 places share 6 years, only when four tests on
+   the data pass and the assistant knows a way one can affect the other. Always worded as a
+   pattern, never as proof. A file whose figures are all on one step (the sample) has none.
+4. **Estimates** (`estimates.py`): per figure, three methods compete from five start years:
+   the trend of all years (recent years counting more, starting from the latest value), the same
+   trend slowing down, and chronos-3-mini. Recent years also count more when picking the winner. A place
+   whose estimate leaves its own recent path is marked "less certain". The winner estimates up to two years past the
+   current year; ranges = estimate ± the 80th percentile of its misses (they held 79.6% of the
+   time on the sample). A total's estimate is the sum of its parts' (unless it has newer data).
+5. **Save**: all numbers under the build's job id, then the data switches to it in one commit
+   and the previous numbers are deleted. The dashboard keeps showing the previous build meanwhile.
+
+### The dashboard (`dashboard.py`)
+
+Under `/sectors/{id}/data/{data_id}`: `GET /filters`, `POST /view`, `GET /export.csv`. Panels use
+the survey Dashboard's format and chart builders, so the portal's existing chart box draws them;
+map outlines are the Dashboard's own (`GET /dashboards/maps/{name}.geojson`).
+
+### What-if and which factor (`whatif.py`, `levers.py`, `web.py`)
+
+- `POST …/what-if`: change up to 5 figures at a place; the links carry the change on for
+  today and the estimate years. Sample: 30% less haemorrhage in Bihar takes maternal deaths from
+  0.390% to 0.353% of all deaths. No model runs.
+- `POST …/levers`: the figures behind a chosen one, ranked by what they would gain at the pace
+  the best quarter of places managed; with a goal, the pace each would need and whether any place has
+  ever moved that fast.
+- `GET …/web`: every link, as a table.
+
+### Where it stands
+
+- **Stage 1 built (22 Dec)**: sectors, upload, reading, unusual years, sum arrows, estimates,
+  dashboard, insights, CSV, guide. Not yet deployed: needs migrations up to `e8b3f6a1d942` applied and
+  Laravel's screens and `/etl-ingest/sectors/...` routes.
+- **Stage 2 built (22 Dec)**: the assistant's answers, "contains" and "ratio" arrows, the what-if,
+  levers and goals, the `web` table. No new migration.
+- **Stage 3 built (22 Dec)**: pattern arrows, used by the what-if, levers and the `web` table. No new
+  migration. Checked on a made-up sector only: no real file with several steps of the chain yet.
+- **Open**: the unusual-year rule
+  was tuned on one file (2020 cleared the 60% bar at 65%).

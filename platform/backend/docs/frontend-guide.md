@@ -1294,6 +1294,22 @@ A call not listed here doesn't exist; a new endpoint is added here in the same c
 | `POST /ingest/probe` | any valid note (`survey` may be null) |
 | `POST /ingest/url` | any valid note (`survey` may be null) |
 | `POST /ingest/upload` | any valid note (`survey` may be null) |
+| `PUT /sectors/{sector_id}` | `sector` = the sector in the call (`survey: null`), `edit` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `GET /sectors/{sector_id}` | `sector` = the sector in the call (`survey: null`), `view` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `POST /sectors/{sector_id}/uploads` | `sector` = the sector in the call (`survey: null`), `edit` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `POST /sectors/{sector_id}/uploads/{upload_id}/files/{n}/local` | `sector` = the sector in the call (`survey: null`), `edit` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `POST /sectors/{sector_id}/uploads/{upload_id}/start` | `sector` = the sector in the call (`survey: null`), `edit` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `GET /sectors/{sector_id}/data/{data_id}` | `sector` = the sector in the call (`survey: null`), `view` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `PATCH /sectors/{sector_id}/data/{data_id}` | `sector` = the sector in the call (`survey: null`), `edit` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `DELETE /sectors/{sector_id}/data/{data_id}` | `sector` = the sector in the call (`survey: null`), `edit` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `DELETE /sectors/{sector_id}/data/{data_id}/files/{file_id}` | `sector` = the sector in the call (`survey: null`), `edit` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `POST /sectors/{sector_id}/data/{data_id}/rebuild` | `sector` = the sector in the call (`survey: null`), `edit` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `GET /sectors/{sector_id}/data/{data_id}/filters` | `sector` = the sector in the call (`survey: null`), `view` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `POST /sectors/{sector_id}/data/{data_id}/view` | `sector` = the sector in the call (`survey: null`), `view` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `POST /sectors/{sector_id}/data/{data_id}/what-if` | `sector` = the sector in the call (`survey: null`), `view` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `POST /sectors/{sector_id}/data/{data_id}/levers` | `sector` = the sector in the call (`survey: null`), `view` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `GET /sectors/{sector_id}/data/{data_id}/web` | `sector` = the sector in the call (`survey: null`), `view` (sector insights, `docs/sectors-frontend-guide.md`) |
+| `GET /sectors/{sector_id}/data/{data_id}/export.csv` | `sector` = the sector in the call (`survey: null`), `view` (sector insights, `docs/sectors-frontend-guide.md`) |
 | `POST /dashboards/{survey_id}/view` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
 | `POST /dashboards/{survey_id}/panel` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |
 | `GET /dashboards/{survey_id}/filters` | `survey` = the survey in the call (or the page's survey when the call names none), `view` |

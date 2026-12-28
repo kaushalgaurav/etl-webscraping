@@ -118,3 +118,18 @@ eyJhbGciOiJFZERTQSIsImtpZCI6InRlc3QtY29udHJhY3QiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJua
  "access": "view", "partner": null, "iat": 1797000000, "exp": 1797000060,
  "jti": "6f1c2a9e-3b7d-4e58-9a10-2c4d8e7f5b31"}
 ```
+
+## 7. Sector insights (`/sectors/...`)
+
+Sector insights calls (`docs/sectors-frontend-guide.md`) take **the same note**, naming a
+**`sector`** (the portal's sector id, a number) instead of a survey, with `survey: null`. `access`
+(`view` | `edit`) is the person's access to that sector. A note names a survey or a sector, never
+both; an admin note may name neither.
+
+```json
+{"iss": "nimbli-portal", "aud": "etl", "sub": "113", "role": "user", "survey": null,
+ "sector": 41, "access": "edit", "iat": 1766300000, "exp": 1766300060, "jti": "…"}
+```
+
+Laravel decides who may open a sector, as for surveys. A call for another sector is refused with
+403 `sector_mismatch`.

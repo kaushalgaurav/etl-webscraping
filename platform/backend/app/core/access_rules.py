@@ -6,7 +6,8 @@ admin-only at run time (fail closed). Rules: app/core/access.py.
 """
 from __future__ import annotations
 
-from app.core.access import ADMIN, LIST, OPEN, SIGNED_IN, SIGNED_IN_SURVEY, Rule, edit, obj_edit, obj_view, own, view
+from app.core.access import (ADMIN, LIST, OPEN, SIGNED_IN, SIGNED_IN_SURVEY, Rule, edit, obj_edit, obj_view, own,
+                             sector_edit, sector_view, view)
 
 RULES: dict[tuple[str, str], Rule] = {
     # --- no survey data: open, or the same for everyone ------------------------------------------
@@ -25,6 +26,24 @@ RULES: dict[tuple[str, str], Rule] = {
     ("POST", "/ingest/probe"): SIGNED_IN,
     ("POST", "/ingest/url"): SIGNED_IN,
     ("POST", "/ingest/upload"): SIGNED_IN,
+
+    # --- Sector insights (the note names a sector instead of a survey) ------------------------------
+    ("PUT", "/sectors/{sector_id}"): sector_edit(),
+    ("GET", "/sectors/{sector_id}"): sector_view(),
+    ("POST", "/sectors/{sector_id}/uploads"): sector_edit(),
+    ("POST", "/sectors/{sector_id}/uploads/{upload_id}/files/{n}/local"): sector_edit(),
+    ("POST", "/sectors/{sector_id}/uploads/{upload_id}/start"): sector_edit(),
+    ("GET", "/sectors/{sector_id}/data/{data_id}"): sector_view(),
+    ("PATCH", "/sectors/{sector_id}/data/{data_id}"): sector_edit(),
+    ("DELETE", "/sectors/{sector_id}/data/{data_id}"): sector_edit(),
+    ("DELETE", "/sectors/{sector_id}/data/{data_id}/files/{file_id}"): sector_edit(),
+    ("POST", "/sectors/{sector_id}/data/{data_id}/rebuild"): sector_edit(),
+    ("GET", "/sectors/{sector_id}/data/{data_id}/filters"): sector_view(),
+    ("POST", "/sectors/{sector_id}/data/{data_id}/view"): sector_view(),
+    ("POST", "/sectors/{sector_id}/data/{data_id}/what-if"): sector_view(),
+    ("POST", "/sectors/{sector_id}/data/{data_id}/levers"): sector_view(),
+    ("GET", "/sectors/{sector_id}/data/{data_id}/web"): sector_view(),
+    ("GET", "/sectors/{sector_id}/data/{data_id}/export.csv"): sector_view(),
 
     # --- Dashboard ----------------------------------------------------------------------------------
     ("POST", "/dashboards/{survey_id}/view"): view(),
